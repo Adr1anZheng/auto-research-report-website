@@ -88,3 +88,14 @@ and wheel SHA256. Install the wheel in a new website-only environment and verify
 receipt before a reviewed transition. Build the frontend at the same final website SHA
 with the existing workbench builder; preserve both receipts and each separate engine SHA.
 This creates artifacts only, never starts/promotes a service or edits private config.
+
+## CI trust boundary
+
+The backend job runs the standalone website suite with no upstream checkout. A
+separate engine-integration job pins the reviewed engine SHA and runs the real
+HTTP controlled pair. It uses the existing DAILY_REPORT_ARTIFACT_TOKEN for
+upstream Contents read; the website-scoped default token cannot read a private
+research repository. Missing or insufficient access fails that integration job
+explicitly; it is never reported as a passed test. The ordinary frontend checks
+still run, while Pages deployment additionally requires engine-integration success.
+This change creates no token and expands no existing token permission.
