@@ -59,6 +59,9 @@ Website uses configured origin, fixed ID, allowlisted format, no redirects; vali
 version/size/SHA256 and archives bytes after checking tombstone/expiry/ownership.
 Each artifact max 64 MiB. Duplicate results never cause another charge.
 
+Cancelling a never-accepted UUID atomically stores cancelled/started=false with the
+supplied digest; a delayed matching PUT returns that cancellation and cannot start.
+Unknown cancellation is a successful status object, not a 404. Different digest is 409.
 Queued cancel never starts. Running cancel is cooperative at progress/final commit;
 cancelRequested can stay true while computation unwinds. Late completion is discarded.
 Cleanup retains ID/digest/started facts. Engine restart preserves queued; old running
