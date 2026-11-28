@@ -7,3 +7,10 @@ dist/
 
 # Local verification and withdrawn public-history audit
 .qa/
+
+# Private Python backend environment and build metadata
+server/.venv/
+server/*.egg-info/
+server/src/*.egg-info/
+server/.pytest_cache/
+server/.ruff_cache/

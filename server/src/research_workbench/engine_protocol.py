@@ -40,6 +40,9 @@ class EngineConfig:
         parsed = urlsplit(self.origin)
         try:
             parsed.port
+        except ValueError:
+            raise ValueError("engine origin has an invalid port") from None
+        try:
             ip = ipaddress.ip_address(parsed.hostname or "")
         except ValueError:
             ip = None
