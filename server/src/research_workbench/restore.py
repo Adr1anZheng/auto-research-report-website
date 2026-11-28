@@ -81,6 +81,30 @@ def _validate_current_journal(current, journal):
             raise ValueError("deletion journal is stale or incomplete")
 
 
+def _remote_dispatch_changed(current, restored):
+    """An old snapshot must not roll back execution attempts, revisions or cancellations."""
+    name = "wb_research_deliveries"
+
+    def rows(connection):
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        if not exists:
+            return set(), []
+        columns = [
+            row[1] for row in connection.execute("PRAGMA table_info(wb_research_deliveries)")
+        ]
+        return {
+            tuple(row) for row in connection.execute("SELECT * FROM wb_research_deliveries")
+        }, columns
+
+    latest, latest_columns = rows(current)
+    backup, backup_columns = rows(restored)
+    if not latest and not backup:
+        return False
+    return latest_columns != backup_columns or latest != backup
+
+
 def _newer_research_exists(current, restored):
     current.row_factory = sqlite3.Row
     restored.row_factory = sqlite3.Row
@@ -203,6 +227,10 @@ def stage_restore(
             _validate_current_journal(latest, journal)
             if _newer_research_exists(latest, restored):
                 raise ValueError("newer research exists; reconcile it before any restore promotion")
+            if _remote_dispatch_changed(latest, restored):
+                raise ValueError(
+                    "remote execution mappings changed; reconcile before restore promotion"
+                )
             members = _rows(latest, "wb_auth_members")
             old_members = _rows(restored, "wb_auth_members")
             by_user = {row["user_id"]: row for row in members}
