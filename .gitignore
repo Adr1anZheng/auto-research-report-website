@@ -16,3 +16,4 @@ server/.pytest_cache/
 server/.ruff_cache/
 .test-engine/
 .backend-venv/
+server/build/
