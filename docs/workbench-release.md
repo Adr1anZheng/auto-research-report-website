@@ -21,8 +21,8 @@ It never pushes, publishes Pages, changes DNS or starts a backend.
 
 The output contains a `workbench-release.json` receipt with
 `format=research-workbench-web-v1`, `api=same-origin`, root base, source SHA
-and every file hash. The upstream private app validates this receipt and serves
-only listed assets. Keep the artifact read-only after review and transfer it
+and every file hash. The website backend in server/src/research_workbench validates this receipt
+and serves only listed assets. Keep the artifact read-only after review and transfer it
 through the approved deployment channel. A regular Pages build cannot be used
 in its place.
 
@@ -39,8 +39,10 @@ suite and real workbench build must pass after any dependency change.
 
 Validation uses controlled identities, actual backend sessions and generated
 fixtures; it does not claim real GitHub OAuth or public-domain acceptance.
-See the upstream `docs/workbench-server.md` for persistence, safe logging,
-backup/restore, old anonymous shutdown and rollback instructions.
+See [the independent website backend guide](../server/README.md) for current
+startup, persistence, safe logging, migration and rollback instructions, and
+[the internal protocol](../server/INTERNAL_EXECUTION_V1.md) for the engine boundary.
+Old upstream workbench-server instructions are historical migration provenance.
 
 ## Navigation acceptance for a release candidate
 
@@ -49,11 +51,12 @@ The private entry is `/#/research`; administration is a separate
 in the global header. The enabled build shares one same-origin session
 provider across these pages. The public build must not request that session.
 
-Before approving an artifact, use the upstream local-only acceptance harness
-with a new isolated state directory and the exact receipt-bearing artifact.
+Before approving an artifact, run the standalone website backend and a separate
+authenticated controlled engine, with new isolated state directories and the
+exact receipt-bearing artifact. Never use a controlled provider for a real entry.
 Keep any existing preview and its state until review is complete. Record the
-backend commit, receipt sourceCommit, artifact path, origin, process ID and
-controlled-identity limitation separately from production configuration.
+website and engine commits, both build receipts, artifact paths, origin, process
+IDs and controlled-identity limitation separately from production configuration.
 
 Check the following against the composed backend, in addition to the frontend
 interaction suite:
