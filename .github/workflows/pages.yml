@@ -48,7 +48,16 @@ jobs:
           python3 -m venv .backend-venv
           .backend-venv/bin/python -m pip install -e 'server[dev]'
           .backend-venv/bin/python -m pip check
+      - name: Check out the reviewed minimal engine for controlled integration only
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: intellistream/auto-research-report
+          ref: 16a8b5392eeb56e6de9755d2a72e7e3065be454c
+          path: .test-engine
+          persist-credentials: false
       - name: Verify website backend without SAGE or upstream package
+        env:
+          T04_ENGINE_REPO: ${{ github.workspace }}/.test-engine
         run: |
           .backend-venv/bin/python -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
           .backend-venv/bin/python -m pytest -c server/pyproject.toml server/tests

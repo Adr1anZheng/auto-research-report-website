@@ -14,3 +14,4 @@ server/*.egg-info/
 server/src/*.egg-info/
 server/.pytest_cache/
 server/.ruff_cache/
+.test-engine/\n.backend-venv/\n

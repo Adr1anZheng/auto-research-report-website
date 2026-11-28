@@ -72,3 +72,16 @@ If a previous binary cannot understand current schema, retain it as history, not
 rollback. Never reset data, resurrect sessions/deletions, reopen anonymous routes or
 physically stop another service automatically. Disaster restore revokes all sessions;
 ordinary program migration intentionally preserves compatible valid sessions.
+
+## Reviewed backend release artifact
+
+From clean final source use:
+python server/scripts/build-backend.py --output /absolute/new/backend-release
+
+The tool runs uv build --wheel, rejects dirty source and existing output, checks the wheel
+contains no execution/database/private files and no upstream/SAGE dependency, and writes
+workbench-backend-release.json with exact source SHA, declared dependencies, module hashes
+and wheel SHA256. Install the wheel in a new website-only environment and verify the
+receipt before a reviewed transition. Build the frontend at the same final website SHA
+with the existing workbench builder; preserve both receipts and each separate engine SHA.
+This creates artifacts only, never starts/promotes a service or edits private config.

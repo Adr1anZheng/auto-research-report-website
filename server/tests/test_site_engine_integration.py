@@ -1,0 +1,538 @@
+"""Full website HTTP routes + actual TCP engine; set T04_ENGINE_REPO explicitly."""
+
+import contextlib
+import importlib.util
+import json
+import os
+import secrets
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from research_workbench.app import create_app
+from research_workbench.auth import AuthConfig, GitHubIdentity, GitHubUnavailable
+from research_workbench.config import WorkbenchConfig
+from research_workbench.engine_protocol import EngineConfig
+
+ORIGIN = "https://dual.example.test"
+STUDIES = "/api/research/studies"
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Provider:
+    def __init__(self):
+        self.codes = {}
+        self.accounts = {
+            name: GitHubIdentity(identity, "controlled-" + name)
+            for name, identity in [("admin", 1101), ("alice", 1201), ("bob", 1301)]
+        }
+
+    def authorization_url(self, state, challenge):
+        return "https://github.com/login/oauth/authorize?state=" + state
+
+    async def identity_from_code(self, code, verifier):
+        try:
+            return self.codes.pop(code)
+        except KeyError:
+            raise GitHubUnavailable() from None
+
+    async def resolve_identity(self, login):
+        for name, value in self.accounts.items():
+            if login in {name, value.github_login}:
+                return value
+        raise GitHubUnavailable()
+
+
+def login(client, provider, account):
+    start = client.get("/auth/github/login", params={"return_to": "/#/research"})
+    assert start.status_code == 302
+    state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+    code = secrets.token_urlsafe(24)
+    provider.codes[code] = provider.accounts[account]
+    callback = client.get("/auth/github/callback", params={"state": state, "code": code})
+    assert callback.status_code == 303
+    return client.get("/api/session")
+
+
+def headers(client, key=None):
+    session = client.get("/api/session")
+    assert session.status_code == 200
+    result = {"Origin": ORIGIN, "X-CSRF-Token": session.json()["csrf_token"]}
+    if key:
+        result["Idempotency-Key"] = key
+    return result
+
+
+def create_study(client, name="controlled private study"):
+    response = client.post(
+        STUDIES, json={"name": name}, headers=headers(client, secrets.token_hex(16))
+    )
+    assert response.status_code in {200, 201}
+    return response.json()["id"]
+
+
+def submit(client, study, query="controlled private question", key=None):
+    response = client.post(
+        STUDIES + "/" + study + "/jobs",
+        json={"query": query, "days": 30},
+        headers=headers(client, key or secrets.token_hex(16)),
+    )
+    assert response.status_code == 202
+    return response.json()["id"]
+
+
+def wait_job(client, study, identity, status="complete"):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        response = client.get(STUDIES + "/" + study + "/jobs/" + identity)
+        assert response.status_code == 200
+        row = response.json()
+        if row["status"] == status:
+            return row
+        if row["status"] == "failed" and status != "failed":
+            pytest.fail("controlled job failed: " + str(row.get("errorCode")))
+        time.sleep(0.05)
+    pytest.fail("website did not reach expected controlled execution state")
+
+
+class Engine:
+    def __init__(self, root):
+        source = os.getenv("T04_ENGINE_REPO")
+        if not source:
+            pytest.skip("Explicit reviewed T04_ENGINE_REPO required for actual TCP integration")
+        self.repo = Path(source).resolve()
+        self.script = self.repo / "tests/serve_internal_engine_acceptance.py"
+        assert self.script.is_file()
+        self.root = root
+        self.state = root / "execution-state"
+        self.token = secrets.token_urlsafe(48)
+        self.token_file = root / "token.private"
+        self.token_file.write_text(self.token)
+        self.token_file.chmod(0o600)
+        self.port = free_port()
+        self.origin = "http://127.0.0.1:" + str(self.port)
+        self.log = (root / "engine.log").open("ab")
+        self.proc = None
+        self.start()
+
+    def start(self, resume=False):
+        command = [
+            os.sys.executable,
+            "-u",
+            str(self.script),
+            "--state-dir",
+            str(self.state),
+            "--token-file",
+            str(self.token_file),
+            "--port",
+            str(self.port),
+        ]
+        if resume:
+            command.append("--resume-isolated")
+        self.proc = subprocess.Popen(
+            command,
+            cwd=self.repo,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        with httpx.Client(base_url=self.origin, timeout=0.2, trust_env=False) as client:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                assert self.proc.poll() is None
+                try:
+                    if client.get("/healthz").status_code == 200:
+                        return
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.05)
+        raise AssertionError("controlled engine did not start")
+
+    def release(self):
+        (self.state / "release-worker").touch()
+
+    def get(self, identity):
+        with httpx.Client(base_url=self.origin, timeout=1, trust_env=False) as client:
+            return client.get(
+                "/internal/v1/executions/" + identity,
+                headers={"Authorization": "Bearer " + self.token},
+            ).json()
+
+    def crash_restart(self):
+        assert self.proc.poll() is None
+        self.proc.kill()
+        self.proc.wait(timeout=5)
+        self.start(True)
+
+    def close(self):
+        self.release()
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        self.log.close()
+
+
+class WireFaults:
+    """Local test-only proxy: real HTTP forwards, no logs, no credential persistence."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.drop_put = False
+        self.offline = False
+        self.corrupt = False
+        self.gate_put = False
+        self.received = threading.Event()
+        self.release = threading.Event()
+        self.calls = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def forward(self):
+                content = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                owner.calls.append((self.command, self.path))
+                if owner.offline:
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                if self.command == "PUT" and owner.gate_put:
+                    owner.gate_put = False
+                    owner.received.set()
+                    owner.release.wait(5)
+                with httpx.Client(base_url=engine.origin, trust_env=False, timeout=2) as client:
+                    response = client.request(
+                        self.command,
+                        self.path,
+                        content=content,
+                        headers={
+                            key: value
+                            for key, value in self.headers.items()
+                            if key.lower() not in {"host", "connection", "content-length"}
+                        },
+                    )
+                if self.command == "PUT" and owner.drop_put:
+                    owner.drop_put = False
+                    self.close_connection = True
+                    with contextlib.suppress(OSError):
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                data = response.content
+                if owner.corrupt and "/artifacts/" in self.path and data:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+                try:
+                    self.send_response(response.status_code)
+                    for key, value in response.headers.items():
+                        if key.lower() not in {"connection", "transfer-encoding", "content-length"}:
+                            self.send_header(key, value)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            do_GET = forward
+            do_PUT = forward
+            do_POST = forward
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.origin = "http://127.0.0.1:" + str(self.server.server_port)
+
+    def close(self):
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+
+@pytest.fixture
+def pair(tmp_path):
+    assert importlib.util.find_spec("sage_vllm_daily") is None
+    engine = Engine(tmp_path)
+    wire = WireFaults(engine)
+    provider = Provider()
+    offset = [0]
+    config = WorkbenchConfig(
+        ORIGIN,
+        tmp_path / "website-state",
+        minimum_free_bytes=0,
+        engine=EngineConfig(wire.origin, engine.token, timeout_seconds=0.4),
+    )
+    auth = AuthConfig(
+        ORIGIN,
+        "controlled-client",
+        "controlled-secret",
+        bootstrap_github_id=1101,
+        default_daily_generation_limit=100,
+        default_active_job_limit=5,
+    )
+    env = {
+        "engine": engine,
+        "wire": wire,
+        "provider": provider,
+        "config": config,
+        "auth": auth,
+        "clockOffset": offset,
+    }
+    context = [None]
+
+    def start(cookies=None):
+        app = create_app(
+            config=config, auth_config=auth, github=provider, clock=lambda: time.time() + offset[0]
+        )
+        admin = TestClient(app, base_url=ORIGIN, follow_redirects=False)
+        admin.__enter__()
+        context[0] = admin
+        alice = TestClient(app, base_url=ORIGIN, follow_redirects=False)
+        bob = TestClient(app, base_url=ORIGIN, follow_redirects=False)
+        env.update(app=app, admin=admin, alice=alice, bob=bob)
+        if cookies:
+            for name in ["admin", "alice", "bob"]:
+                env[name].cookies.update(cookies[name])
+            return
+        assert login(admin, provider, "admin").status_code == 200
+        members = {}
+        for account in ["alice", "bob"]:
+            resolved = admin.post(
+                "/api/admin/members/resolve", json={"github_login": account}, headers=headers(admin)
+            )
+            admitted = admin.post(
+                "/api/admin/members",
+                json={"confirmation_token": resolved.json()["confirmation_token"]},
+                headers=headers(admin),
+            )
+            assert admitted.status_code == 200
+            members[account] = admitted.json()["member"]
+        env["members"] = members
+        assert login(alice, provider, "alice").status_code == 200
+        assert login(bob, provider, "bob").status_code == 200
+
+    def stop():
+        for name in ["alice", "bob"]:
+            if name in env:
+                env[name].close()
+        if context[0] is not None:
+            context[0].__exit__(None, None, None)
+            context[0] = None
+
+    def restart():
+        cookies = {name: dict(env[name].cookies) for name in ["admin", "alice", "bob"]}
+        stop()
+        start(cookies)
+
+    env["restartWebsite"] = restart
+    try:
+        start()
+        yield env
+    finally:
+        wire.release.set()
+        wire.offline = False
+        wire.corrupt = False
+        engine.release()
+        try:
+            stop()
+        finally:
+            wire.close()
+            engine.close()
+
+
+def test_actual_engine_owned_multi_report_and_all_format_boundaries(pair):
+    a, b, m = pair["alice"], pair["bob"], pair["admin"]
+    first = create_study(a)
+    second = create_study(a, "second controlled study")
+    other = create_study(b)
+    one = submit(a, first)
+    row = wait_job(a, first, one)
+    before = {fmt: a.get(path).content for fmt, path in row["report"].items()}
+    two = submit(a, first, "second controlled report")
+    wait_job(a, first, two)
+    three = submit(b, other)
+    wait_job(b, other, three)
+    assert len({one, two, three}) == 3
+    for fmt, path in row["report"].items():
+        response = a.get(path)
+        assert response.status_code == 200 and response.content == before[fmt]
+        assert b.get(path).status_code == 404 and m.get(path).status_code == 404
+        assert a.get(path.replace(first, second)).status_code == 404
+    queue = m.get("/api/admin/research/queue").json()
+    assert "controlled private" not in json.dumps(queue)
+    assert a.get("/api/research/usage").json()["charged"] == 2
+    assert b.get("/api/research/usage").json()["charged"] == 1
+    assert pair["engine"].get(one)["started"] is True
+
+
+def test_lost_internal_receipt_does_not_duplicate_execution_or_charge(pair):
+    a = pair["alice"]
+    study = create_study(a)
+    pair["wire"].drop_put = True
+    identity = submit(a, study, key="controlled-stable-request")
+    row = wait_job(a, study, identity)
+    assert row["status"] == "complete"
+    assert submit(a, study, key="controlled-stable-request") == identity
+    assert a.get("/api/research/usage").json()["charged"] == 1
+    deliveries = [
+        path for method, path in pair["wire"].calls if method == "PUT" and identity in path
+    ]
+    assert deliveries and all(path.endswith(identity) for path in deliveries)
+
+
+def test_disable_during_unknown_delivery_cancels_before_late_accept_and_refunds_once(pair):
+    a, m = pair["alice"], pair["admin"]
+    study = create_study(a)
+    pair["wire"].gate_put = True
+    identity = submit(a, study)
+    assert pair["wire"].received.wait(3)
+    target = pair["members"]["alice"]["user_id"]
+    disabled = m.patch(
+        "/api/admin/members/" + target, json={"status": "disabled"}, headers=headers(m)
+    )
+    assert disabled.status_code == 200
+    assert a.get(STUDIES).status_code in {401, 403}
+    deadline = time.monotonic() + 8
+    cancelled = None
+    while time.monotonic() < deadline:
+        cancelled = pair["engine"].get(identity)
+        if cancelled.get("status") == "cancelled":
+            break
+        time.sleep(0.05)
+    assert cancelled["status"] == "cancelled" and cancelled["started"] is False
+    pair["wire"].release.set()
+    time.sleep(0.6)
+    assert pair["engine"].get(identity)["started"] is False
+    enabled = m.patch("/api/admin/members/" + target, json={"status": "active"}, headers=headers(m))
+    assert enabled.status_code == 200 and a.get(STUDIES).status_code in {401, 403}
+    assert login(a, pair["provider"], "alice").status_code == 200
+    wait_job(a, study, identity, "failed")
+    usage = a.get("/api/research/usage").json()
+    assert usage["accepted"] == 1 and usage["charged"] == 0 and usage["refunded"] == 1
+    time.sleep(0.4)
+    assert a.get("/api/research/usage").json()["refunded"] == 1
+
+
+def test_actual_engine_crash_keeps_started_charge_and_explicit_retry_creates_new_attempt(pair):
+    a = pair["alice"]
+    study = create_study(a)
+    identity = submit(a, study, "HOLD controlled interruption")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if pair["engine"].get(identity).get("status") == "running":
+            break
+        time.sleep(0.05)
+    assert pair["engine"].get(identity)["started"]
+    pair["engine"].crash_restart()
+    failed = wait_job(a, study, identity, "failed")
+    assert failed["status"] == "failed" and a.get("/api/research/usage").json()["charged"] == 1
+    pair["engine"].release()
+    retried = a.post(
+        STUDIES + "/" + study + "/jobs/" + identity + "/retry",
+        json={},
+        headers=headers(a, secrets.token_hex(16)),
+    )
+    assert retried.status_code == 202
+    new = retried.json()["id"]
+    assert new != identity
+    wait_job(a, study, new)
+    assert a.get("/api/research/usage").json()["charged"] == 2
+
+
+def test_website_restart_and_engine_disconnect_keep_history_and_same_mapping(pair):
+    a = pair["alice"]
+    study = create_study(a)
+    original = submit(a, study)
+    row = wait_job(a, study, original)
+    path = row["report"]["html"]
+    original_bytes = a.get(path).content
+    waiting = submit(a, study, "HOLD controlled across website restart")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if pair["engine"].get(waiting).get("status") == "running":
+            break
+        time.sleep(0.05)
+    assert pair["engine"].get(waiting)["started"]
+    pair["wire"].offline = True
+    pair["restartWebsite"]()
+    a = pair["alice"]
+    assert a.get("/api/session").status_code == 200
+    assert a.get(path).status_code == 200 and a.get(path).content == original_bytes
+    assert a.get("/api/research/usage").json()["charged"] == 2
+    pair["engine"].release()
+    time.sleep(0.4)
+    assert pair["engine"].get(waiting)["status"] == "complete"
+    assert a.get("/api/research/usage").json()["refunded"] == 0
+    pair["wire"].offline = False
+    wait_job(a, study, waiting)
+    listing = a.get(STUDIES + "/" + study + "/jobs").json()
+    assert listing["total"] == 2 and {item["id"] for item in listing["jobs"]} == {original, waiting}
+    assert a.get(path).content == original_bytes
+    assert a.get("/api/research/usage").json()["charged"] == 2
+
+
+def test_tampered_artifact_is_never_archived_as_a_complete_report(pair):
+    a = pair["alice"]
+    study = create_study(a)
+    pair["wire"].corrupt = True
+    identity = submit(a, study)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        current = a.get(STUDIES + "/" + study + "/jobs/" + identity).json()
+        if current["status"] == "failed":
+            break
+        time.sleep(0.05)
+    current = a.get(STUDIES + "/" + study + "/jobs/" + identity).json()
+    assert current["status"] != "complete"
+    for fmt in ["html", "json", "pdf"]:
+        assert (
+            a.get(STUDIES + "/" + study + "/jobs/" + identity + "/report." + fmt).status_code != 200
+        )
+    assert a.get("/api/research/usage").json()["charged"] == 1
+
+
+def test_late_completed_report_does_not_extend_expired_retention(pair):
+    a = pair["alice"]
+    study = create_study(a)
+    identity = submit(a, study, "HOLD controlled expired delivery")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if pair["engine"].get(identity).get("started"):
+            break
+        time.sleep(0.05)
+    pair["wire"].offline = True
+    pair["engine"].release()
+    time.sleep(0.4)
+    assert pair["engine"].get(identity)["status"] == "complete"
+    pair["clockOffset"][0] = 91 * 86400
+    assert login(a, pair["provider"], "alice").status_code == 200
+    pair["wire"].offline = False
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        current = a.get(STUDIES + "/" + study + "/jobs/" + identity).json()
+        if current.get("status") in {"complete", "failed"}:
+            break
+        time.sleep(0.05)
+    assert current.get("status") in {"complete", "failed"}
+    for fmt in ["html", "json", "pdf"]:
+        assert (
+            a.get(STUDIES + "/" + study + "/jobs/" + identity + "/report." + fmt).status_code != 200
+        )
+    # The receipt remains charged on its original acceptance day; current day is separate.
+    assert a.get(STUDIES + "/" + study + "/jobs/" + identity).status_code == 200
