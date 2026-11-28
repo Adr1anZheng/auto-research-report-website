@@ -665,3 +665,14 @@ it("keeps login, the draft and saved reports usable after a definite website rea
   fireEvent(window, new Event("focus")); await screen.findByLabelText("账号菜单 @controlled-a");
   expect(fetcher.mock.calls.filter(([path, options]) => path === "/api/research/studies/s1/jobs" && options.method === "POST")).toHaveLength(1);
 });
+
+
+it("reads the detached engine's text quality reasons while keeping the original report readable", async () => {
+  hook = (path) => path === "/api/research/studies/s1/jobs/j1" ? Promise.resolve(json({ ...jobs[0], reviewStatus: "needs_revision" }))
+    : path === "/api/research/studies/s1/jobs/j1/report.json" ? Promise.resolve(json({ coverage: { startDate: "2026-10-30", endDate: "2026-11-29" }, review: { status: "needs_revision", issues: ["Controlled evidence limitation"] } })) : undefined;
+  show("/research?study=s1&job=j1"); await screen.findByText("Controlled evidence limitation");
+  expect(within(screen.getByRole("region", { name: "报告质量说明" })).queryByText("报告未提供具体问题或依据。")).toBeNull();
+  expect(screen.getByText("需修订", { selector: "dd" })).toBeTruthy(); await screen.findByTitle("当前报告预览");
+  expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy();
+  expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
+});

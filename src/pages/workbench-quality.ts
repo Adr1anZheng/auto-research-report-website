@@ -30,6 +30,7 @@ export function parseReportInfo(value: unknown): ReportInfo {
     reviewOutcome: typeof review.status === "string" ? review.status : undefined,
     synthesisOutcome: typeof report.synthesisStatus === "string" ? report.synthesisStatus : undefined,
     issues: Array.isArray(issues) ? issues.flatMap((value: unknown) => {
+      if (typeof value === "string") return value.trim() ? [{ reason: value, sourceIds: [] as string[] }] : [];
       const issue = object(value);
       if (typeof issue.reason !== "string" || !issue.reason.trim()) return [];
       return [{ reason: issue.reason, claim: typeof issue.claim === "string" ? issue.claim : undefined,
