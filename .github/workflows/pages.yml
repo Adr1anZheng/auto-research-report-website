@@ -35,7 +35,28 @@ env:
   VITE_CHAT_API_URL: ${{ vars.VITE_CHAT_API_URL }}
 
 jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the independent website backend
+        run: |
+          python3 -c "import sys; assert sys.version_info >= (3, 11)"
+          python3 -m venv .backend-venv
+          .backend-venv/bin/python -m pip install -e 'server[dev]'
+          .backend-venv/bin/python -m pip check
+      - name: Verify website backend without SAGE or upstream package
+        run: |
+          .backend-venv/bin/python -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
+          .backend-venv/bin/python -m pytest -c server/pyproject.toml server/tests
+          .backend-venv/bin/ruff check server/src server/tests
+          .backend-venv/bin/ruff format --check server/src server/tests
+
   build:
+    needs: backend
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
