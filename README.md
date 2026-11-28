@@ -32,25 +32,20 @@ npm run dev
 
 ### 研究查询
 
-在「研究查询」输入研究方向，选择最近 7、30、90、180 或 365 天，生成包含论文进展、近期 PR 时间线及 Research Gap 的调研报告。完成后可在页内预览、单独打开或下载 HTML。服务提供 PDF 时页面也提供下载，HTML 同样可通过浏览器的打印功能另存为 PDF。
+公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
+GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
+多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验，管理员没有
+读取其他成员正文的旁路。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
 
-组内模式在当前页显示生成进度和结果。公开模式（`VITE_RESEARCH_MODE=public`）提交后立即提供任务链接，重新打开 `/#/research?task=<任务 UUID>` 可继续查看进度和报告。任务页只读取已有任务，提交新查询使用「发起新调研」。
+工作台的独立安装、配置检查、运行和迁移步骤见 [server/README.md](server/README.md)，
+前端构建与发布边界见 [docs/workbench-release.md](docs/workbench-release.md)。使用
+`node scripts/build-workbench.mjs --output /absolute/new/web` 创建带准确版本回执的工作台，
+再由网站 Python 后端同域提供；普通 `npm run dev` 仍用于公开网站。
 
-本地联调时，先启动上游调研服务，再在网站仓库根目录运行：
-
-```powershell
-$env:RESEARCH_API_PROXY = "http://127.0.0.1:8765"
-npm run dev -- --host 127.0.0.1
-```
-
-打开 `http://127.0.0.1:5173/#/research`。Vite 将 `/api/research` 转发给调研服务。同源部署可通过网关转发此路径。
-
-GitHub Pages 使用独立的 HTTPS 调研服务。将服务地址设为网站仓库的 Actions 变量 `VITE_RESEARCH_API_BASE`，在后端通过 `RESEARCH_ALLOWED_ORIGINS` 放行站点的 Origin（如 `https://lab.sage.org.ai`），再从 `main` 运行 Website 工作流重建页面。GitHub 和模型凭据由后端配置。
-Pages 工作流在该接口变量存在时启用公开模式；组内构建默认使用当前页等待模式。
-
-服务地址会变化时，可另设 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL`，指向受维护的公开 HTTPS JSON 文件（例如 `https://lab.sage.org.ai/auto-research-report-runtime/research-api.json`）。文件格式为 `{"version":1,"apiBase":"https://example-tunnel.trycloudflare.com","updatedAt":"2026-11-23T00:00:00Z"}`，只接受 HTTPS Quick Tunnel 根地址。配置文件不能包含凭据，更新权限只应交给负责发布服务地址的维护者。首次启用后从 `main` 重建一次页面；此后隧道重启只需更新该文件，不需要重建网站，原任务链接保持不变。该变量也会启用 Pages 公开模式。
-
-页面请求任务时，服务地址最多缓存 10 秒；读取配置超时或失败时沿用最近的有效地址，没有有效缓存时使用构建时的接口地址。任务状态查询断线后会自动重连，持续约四分钟仍不可用时可手动重试；任务提交不会自动重发。重新打开已完成任务或切回该标签页时会读取服务地址，并更新报告预览和下载链接。
+公开 Pages 使用 `VITE_WORKBENCH_MODE=public`，`VITE_WORKBENCH_ORIGIN` 仅填写已核实的
+固定 HTTPS 工作台入口。内部引擎 origin、服务器凭据、OAuth 和模型配置只留在私有服务配置，
+不放入 VITE 或公开构建。网站后端使用受认证的持久内部协议调用研究引擎；浏览器不直连引擎，
+不通过临时隧道发现、跨域代理或旧匿名接口回退。
 
 ### 贡献者
 
