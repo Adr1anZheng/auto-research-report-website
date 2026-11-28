@@ -26,3 +26,10 @@ describe("factual report quality and historical scope", () => {
     expect(parseReportInfo({ review: { status: "needs_revision", issues: [{ claim: "没有原因的表述" }] } }).issues).toEqual([]);
   });
 });
+
+
+it("preserves plain-text producer issue lists as well as structured reasons without inventing missing evidence", () => {
+  const info = parseReportInfo({ review: { status: "needs_revision", issues: ["Controlled evidence limitation", "  ", null, 4, { claim: "没有原因" }, { reason: "原结构化原因", sourceIds: ["S1"] }], checks: [{ issues: ["已被最终审查替代的原因"] }] } });
+  expect(info.issues).toEqual([{ reason: "Controlled evidence limitation", sourceIds: [] }, { reason: "原结构化原因", claim: undefined, sourceIds: ["S1"] }]);
+  expect(parseReportInfo({ review: { checks: [{ issues: ["末次审查的文字原因"] }] } }).issues).toEqual([{ reason: "末次审查的文字原因", sourceIds: [] }]);
+});
