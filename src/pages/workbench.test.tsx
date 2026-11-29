@@ -245,8 +245,8 @@ describe("independent management navigation and header account", () => {
     expect((within(screen.getByTestId("member-row-member-a")).getByRole("spinbutton", { name: /每日生成上限/ }) as HTMLInputElement).value).toBe("7");
     expect(fetcher.mock.calls.filter(([path, opts]) => opts.method === "PATCH").map(([path]) => path)).toEqual(["/api/admin/members/member-b"]);
   });
-  it("does not request a private session or show account controls in the public build", async () => {
-    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await screen.findByText("工作台入口尚未配置，请联系管理员。");
+  it("does not request a private session or share account identity in the public build", async () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", ""); show("/research"); await within(screen.getByRole("region", { name: "研究查询" })).findByText("登录暂不可用，请联系管理员。");
     expect(fetcher.mock.calls.some(([path]) => path === "/api/session")).toBe(false); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
   });
 });
