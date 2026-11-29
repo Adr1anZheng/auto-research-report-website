@@ -53,7 +53,10 @@
 .wb-metadata div { min-width: 0; }
 .wb-metadata dt { color: var(--ink-secondary, #54665e); }
 .wb-metadata dd { margin: .2rem 0; overflow-wrap: anywhere; }
-.wb-reader { min-width: 0; margin-top: 1.5rem; }
+.wb-reader { min-width: 0; }
+.wb-report-toolbar { margin: 0 0 .75rem; align-items: center; }
+.wb-report-downloads { display: flex; flex-wrap: wrap; min-width: 0; gap: .5rem; }
+.wb-report-details { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border-default, #d0ded5); }
 .wb-reader iframe { width: 100%; height: 75vh; min-height: 24rem; border: 1px solid var(--border-default, #d0ded5); border-radius: .5rem; margin-top: 1rem; background: white; }
 .wb-admin-list > li { border-top: 1px solid var(--border-default, #d0ded5); padding: 1rem 0; }
 .wb-backdrop { position: fixed; inset: 0; z-index: 1000; padding: 1rem; background: #14271f80; display: grid; place-items: center; }

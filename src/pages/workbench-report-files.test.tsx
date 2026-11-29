@@ -33,9 +33,9 @@ describe("single-format report reading with owner deadline",()=>{
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledOnce();
   });
   it("clears an open preview, revokes its blob and removes downloads exactly at expiry",async()=>{
-    vi.setSystemTime(Date.parse(deadline)-1);render(display());await settle();expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    vi.setSystemTime(Date.parse(deadline)-1);render(display({ actions: <button>返回本研究的报告与生成记录</button> }));await settle();expect(screen.getByTitle("当前报告预览")).toBeTruthy();
     await act(async()=>{await vi.advanceTimersByTimeAsync(1);});expect(screen.queryByTitle("当前报告预览")).toBeNull();expect(screen.queryByRole("button",{name:/下载/})).toBeNull();expect(revokeUrl).toHaveBeenCalledWith("blob:controlled");
-    expect(screen.getByText(/报告已到期并存档/)).toBeTruthy();
+    expect(screen.getByText(/报告已到期并存档/)).toBeTruthy();expect(screen.getByRole("button",{name:"返回本研究的报告与生成记录"})).toBeTruthy();
   });
   it("does not restore a late HTML response or finish an in-flight download after expiry",async()=>{
     const pending:((blob:Blob)=>void)[]=[];reader.mockImplementation(()=>new Promise<Blob>(done=>pending.push(done)));

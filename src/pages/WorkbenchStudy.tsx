@@ -96,6 +96,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
   const keyword = draft.query.trim(), valid = [...keyword].length >= 2 && [...keyword].length <= 120 && /[\p{L}\p{N}]/u.test(keyword);
   const unavailableQuota = !!usage && (usage.charged >= usage.dailyGenerationLimit || usage.active >= usage.activeJobLimit);
   const blocked = !available || !!operation || unavailableQuota;
+  const reportActions = <><button onClick={() => openJob()}>返回本研究的报告与生成记录</button><button onClick={() => void copy(jobId)}>复制报告链接</button></>;
   return <>
     <section className="wb-study-summary" aria-label="当前研究概览">
       <div className="wb-study-toolbar"><h2 title={study.name}>{study.name}</h2>
@@ -111,8 +112,8 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     {deletionMessage && <Notice>{deletionMessage}</Notice>}
     {Object.values(deleteAttempts).map(attempt => <Notice key={attempt.job.id} error={attempt.state === "unknown"}>报告 #{attempt.job.number}：{attempt.state === "pending" ? purgePendingNotice : "删除结果尚未确认；检查将沿用原报告和同一删除操作。"}<button disabled={!available || busy} onClick={() => void deleteContent(attempt.job)}>{attempt.state === "pending" ? "检查清理状态" : "检查删除结果"}</button></Notice>)}
     {error && <Notice error>状态暂未更新：{error}<button onClick={() => setRefresh((v) => v + 1)}>恢复读取</button></Notice>}{actionError && <Notice error>{actionError}</Notice>}
-    {jobId ? <section className="wb-card"><div className="wb-actions"><button onClick={() => openJob()}>返回本研究的报告与生成记录</button><button onClick={() => void copy(jobId)}>复制报告链接</button></div>
-      {deletedReports.has(jobId) ? <Notice>报告删除已确认，内容不可再读。</Notice> : jobError ? <Notice error>{jobError}<button onClick={() => setRefresh((v) => v + 1)}>重新读取记录</button></Notice> : !reportJob ? <Notice>正在读取这份生成记录…</Notice> : <WorkbenchReport key={reportJob.id} api={api} job={reportJob} available={available} />}</section>
+    {jobId ? <section className="wb-card">{(deletedReports.has(jobId) || jobError || !reportJob) && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{reportActions}</div>}
+      {deletedReports.has(jobId) ? <Notice>报告删除已确认，内容不可再读。</Notice> : jobError ? <Notice error>{jobError}<button onClick={() => setRefresh((v) => v + 1)}>重新读取记录</button></Notice> : !reportJob ? <Notice>正在读取这份生成记录…</Notice> : <WorkbenchReport key={reportJob.id} api={api} job={reportJob} available={available} actions={reportActions} />}</section>
       : <><section className="wb-card wb-generator" aria-labelledby="wb-generate-title"><h3 id="wb-generate-title">生成报告</h3><form className="wb-form wb-generation-form" onSubmit={(e) => { e.preventDefault(); if (valid && !blocked) onGenerate(draft); }}>
         <label><span className="wb-sr-only">报告内容</span><textarea name="query" value={draft.query} placeholder="请输入你想生成的报告内容" rows={3} maxLength={120} required disabled={!!operation} aria-describedby="wb-query-guidance" aria-invalid={draft.query.length > 0 && !valid ? true : undefined} onChange={(e) => onDraft({ ...draft, query: e.target.value })} /></label>
         <p id="wb-query-guidance" className={`wb-query-guidance ${draft.query.length > 0 && !valid ? "wb-warning" : "wb-meta"}`}>{draft.query.length > 0 && !valid ? "请输入 2–120 字，且包含文字或数字。" : "2–120 字"}</p>

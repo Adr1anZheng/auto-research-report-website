@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WorkbenchError, errorMessage, isAbort } from "./workbench-api";
 import { Notice } from "./workbench-ui";
 import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
@@ -8,12 +8,12 @@ export type ReportFileReader = (format: ReportFormat, signal?: AbortSignal) => P
 /** The caller supplies an authorized same-origin reader, never a disk path or arbitrary URL. */
 type ReportFilesProps = {
   id: string; formats: ReportFormat[]; readFile: ReportFileReader; readableUntil?: string;
-  enforceDeadline?: boolean; readAllowed?: boolean; available: boolean;
+  enforceDeadline?: boolean; readAllowed?: boolean; available: boolean; actions?: ReactNode;
 };
 export default function WorkbenchReportFiles(props: ReportFilesProps) {
   return <ReportFiles key={`${props.id}:${props.enforceDeadline !== false}`} {...props} />;
 }
-function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available }: ReportFilesProps) {
+function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available, actions }: ReportFilesProps) {
   const timedOut = useReportDeadline(readableUntil, enforceDeadline);
   const [serverArchived, setServerArchived] = useState(false), serverExpiry = useRef(false);
   const expired = timedOut || serverArchived;
@@ -54,11 +54,12 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
     } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) failureMessage(failure); }
     finally { if (alive.current) setBusy(false); if (download.current === controller) download.current = undefined; }
   }
-  if (enforceDeadline && (!readableUntil || !Number.isFinite(Date.parse(readableUntil)))) return <Notice>报告在线期限尚未提供，请刷新记录后再读取。</Notice>;
-  if (expired) return <Notice>{archivedReportNotice}</Notice>;
-  if (!readAllowed || !formats.length) return <Notice>报告文件不可用，请刷新记录或联系管理员。</Notice>;
+  const navigation = actions && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}</div>;
+  if (enforceDeadline && (!readableUntil || !Number.isFinite(Date.parse(readableUntil)))) return <>{navigation}<Notice>报告在线期限尚未提供，请刷新记录后再读取。</Notice></>;
+  if (expired) return <>{navigation}<Notice>{archivedReportNotice}</Notice></>;
+  if (!readAllowed || !formats.length) return <>{navigation}<Notice>报告文件不可用，请刷新记录或联系管理员。</Notice></>;
   return <>
-    <div className="wb-actions" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div>
+    <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}<div className="wb-report-downloads" role="group" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div></div>
     {!formats.includes("pdf") && html && <p className="wb-muted">PDF 暂不可用，HTML 仍可阅读和下载。</p>}
     {preview ? <iframe title="当前报告预览" src={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <Notice>正在读取报告正文…</Notice>}
     {error && <Notice error>{error}<button disabled={!available} onClick={() => setAttempt(value => value + 1)}>重新读取报告</button></Notice>}
