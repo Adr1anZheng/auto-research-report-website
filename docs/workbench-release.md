@@ -74,6 +74,9 @@ interaction suite:
 - The research guest notice is exactly "研究查询须由管理员开通，访客无权限使用。".
   Remove the old public-content explanation without moving it elsewhere;
   anonymous access to the actual public pages remains available.
+- Every shared content page, including MOD data validation, must render under
+  the website backend's existing strict script policy. Preserve its CSP; runtime
+  schema compilation must not require unsafe-eval to expose the global header.
 - An anonymous direct visit to administration requires login; an ordinary
   member cannot see the admin menu or load admin data. The admin APIs still
   reject that member directly. An administrator cannot fetch another member's
