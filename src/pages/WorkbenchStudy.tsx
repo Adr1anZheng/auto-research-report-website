@@ -5,16 +5,19 @@ import { ConfirmDialog, Notice, dateText, generationWait, pending } from "./work
 import type { Draft, Operation } from "./WorkbenchWorkspace";
 import WorkbenchReport from "./WorkbenchReport";
 import WorkbenchJobCard from "./WorkbenchJobCard";
-export default function WorkbenchStudy({ api, id, jobId, revision, available, draft, onDraft, operation, operationError, onGenerate, onChanged, onJob, onDeleted }: {
+import { deletionAcceptedNotice, purgePendingNotice, reportDeletionScope, reportRetentionNotice, studyDeletionScope } from "./workbench-retention";
+export default function WorkbenchStudy({ api, id, jobId, revision, available, draft, onDraft, operation, operationError, onGenerate, onChanged, onJob, onDeleted, deletedReports, onReportDeleted }: {
   api: WorkbenchApi; id: string; jobId?: string; revision: number; available: boolean; draft: Draft; onDraft: (draft: Draft) => void;
   operation?: Operation; operationError?: string; onGenerate: (draft?: Draft, retryOf?: string) => void;
-  onChanged: () => void; onJob: (id?: string) => void; onDeleted: () => void;
+  onChanged: () => void; onJob: (id?: string) => void; onDeleted: (message: string) => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;
 }) {
   const [study, setStudy] = useState<Study>(), [jobs, setJobs] = useState<Job[]>([]), [total, setTotal] = useState(0), [usage, setUsage] = useState<Usage>();
   const [error, setError] = useState(""), [usageError, setUsageError] = useState(""), [loading, setLoading] = useState(true), [refresh, setRefresh] = useState(0);
   const [reportJob, setReportJob] = useState<Job>(), [jobError, setJobError] = useState("");
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [rename, setRename] = useState(false), [name, setName] = useState(""), [remove, setRemove] = useState<Job | "study">();
+  const [deletionMessage, setDeletionMessage] = useState("");
+  const [deleteAttempts, setDeleteAttempts] = useState<Record<string, { job: Job; state: "pending" | "unknown" }>>({});
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState(""), [copyMessage, setCopyMessage] = useState("");
   const historyPosition = useRef<number | undefined>(undefined);
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -60,13 +63,28 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     try { await api.renameStudy(id, name.trim()); if (mounted.current) { setRename(false); onChanged(); } }
     catch (error) { if (mounted.current) setActionError(errorMessage(error)); } finally { if (mounted.current) setBusy(false); }
   }
-  async function deleteContent() {
-    if (!remove || busy) return; setBusy(true); setActionError("");
+  async function deleteContent(target: Job | "study" | undefined = remove) {
+    if (!target || busy || !available) return; setBusy(true); setActionError("");
     try {
-      if (remove === "study") { await api.deleteStudy(id); if (mounted.current) onDeleted(); }
-      else { await api.deleteJob(id, remove.id); if (mounted.current) { if (jobId === remove.id) onJob(); setRemove(undefined); onChanged(); } }
-    } catch (error) { if (mounted.current) { setRemove(undefined); setActionError(errorMessage(error)); } }
-    finally { if (mounted.current) setBusy(false); }
+      if (target === "study") { await api.deleteStudy(id); if (mounted.current) onDeleted(deletionAcceptedNotice); }
+      else {
+        const receipt = target.reportId ? await api.deleteArchive(target.reportId) : (await api.deleteJob(id, target.id), undefined);
+        if (mounted.current) {
+          if (receipt) {
+            onReportDeleted(receipt.reportId);
+            setDeleteAttempts(old => { const next = { ...old }; if (receipt.deleteState === "pending") next[target.id] = { job: target, state: "pending" }; else delete next[target.id]; return next; });
+          }
+          setDeletionMessage(receipt?.deleteState === "complete" ? "删除及文件清理已完成。" : receipt ? "" : target.status === "complete" ? deletionAcceptedNotice : "生成记录删除已确认。");
+          if (jobId === target.id) onJob(); setRemove(undefined); onChanged();
+        }
+      }
+    } catch (error) {
+      if (mounted.current) {
+        setRemove(undefined);
+        if (target !== "study" && target.reportId && error instanceof WorkbenchError && error.uncertain) setDeleteAttempts(old => ({ ...old, [target.id]: { job: target, state: "unknown" } }));
+        else setActionError(errorMessage(error));
+      }
+    } finally { if (mounted.current) setBusy(false); }
   }
   async function copy(job?: string) {
     const url = new URL(window.location.href); url.search = ""; url.hash = privateLocation(id, job);
@@ -90,9 +108,11 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
       {rename && <form className="wb-inline-form" onSubmit={saveName}><label>新的研究名称<input value={name} maxLength={120} required onChange={(e) => setName(e.target.value)} /></label><button disabled={busy || !available || !name.trim()}>保存名称</button></form>}
       {copyMessage && <p role="status" className="wb-meta">{copyMessage}</p>}
     </section>
+    {deletionMessage && <Notice>{deletionMessage}</Notice>}
+    {Object.values(deleteAttempts).map(attempt => <Notice key={attempt.job.id} error={attempt.state === "unknown"}>报告 #{attempt.job.number}：{attempt.state === "pending" ? purgePendingNotice : "删除结果尚未确认；检查将沿用原报告和同一删除操作。"}<button disabled={!available || busy} onClick={() => void deleteContent(attempt.job)}>{attempt.state === "pending" ? "检查清理状态" : "检查删除结果"}</button></Notice>)}
     {error && <Notice error>状态暂未更新：{error}<button onClick={() => setRefresh((v) => v + 1)}>恢复读取</button></Notice>}{actionError && <Notice error>{actionError}</Notice>}
     {jobId ? <section className="wb-card"><div className="wb-actions"><button onClick={() => openJob()}>返回本研究的报告与生成记录</button><button onClick={() => void copy(jobId)}>复制报告链接</button></div>
-      {jobError ? <Notice error>{jobError}<button onClick={() => setRefresh((v) => v + 1)}>重新读取记录</button></Notice> : !reportJob ? <Notice>正在读取这份生成记录…</Notice> : <WorkbenchReport key={reportJob.id} api={api} job={reportJob} available={available} />}</section>
+      {deletedReports.has(jobId) ? <Notice>报告删除已确认，内容不可再读。</Notice> : jobError ? <Notice error>{jobError}<button onClick={() => setRefresh((v) => v + 1)}>重新读取记录</button></Notice> : !reportJob ? <Notice>正在读取这份生成记录…</Notice> : <WorkbenchReport key={reportJob.id} api={api} job={reportJob} available={available} />}</section>
       : <><section className="wb-card wb-generator" aria-labelledby="wb-generate-title"><h3 id="wb-generate-title">生成报告</h3><form className="wb-form wb-generation-form" onSubmit={(e) => { e.preventDefault(); if (valid && !blocked) onGenerate(draft); }}>
         <label><span className="wb-sr-only">报告内容</span><textarea name="query" value={draft.query} placeholder="请输入你想生成的报告内容" rows={3} maxLength={120} required disabled={!!operation} aria-describedby="wb-query-guidance" aria-invalid={draft.query.length > 0 && !valid ? true : undefined} onChange={(e) => onDraft({ ...draft, query: e.target.value })} /></label>
         <p id="wb-query-guidance" className={`wb-query-guidance ${draft.query.length > 0 && !valid ? "wb-warning" : "wb-meta"}`}>{draft.query.length > 0 && !valid ? "请输入 2–120 字，且包含文字或数字。" : "2–120 字"}</p>
@@ -107,18 +127,18 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
           {usage?.resetsAt && <p>北京时间 <time dateTime={usage.resetsAt}>{dateText(usage.resetsAt)}</time> 恢复日额度。</p>}
           {usageError && <p className="wb-warning">{usageError}</p>}
         </div>
-        <p className="wb-wait">{generationWait}</p>
+        <p className="wb-wait">{generationWait}</p><p className="wb-meta wb-retention-note">{reportRetentionNotice}</p>
         {unavailableQuota && usage && <Notice>{usage.active >= usage.activeJobLimit ? "你有生成尚未结束，请在我的研究列表查看对应研究和进度，结束后再提交。" : "今日生成额度不足，可继续阅读已有报告，等待恢复或联系管理员。"}</Notice>}
         {operationError && <Notice error>{operationError}</Notice>}{operation?.state === "unknown" && <Notice error>{operation.error}<button type="button" disabled={!available} onClick={() => onGenerate()}>检查本次提交结果</button><p>检查沿用原研究、原参数和同一次操作标记，不另建生成。</p></Notice>}
       </form></section>
       <section className="wb-card wb-history" aria-labelledby="wb-history-title"><div className="wb-section-heading"><h3 id="wb-history-title">报告与生成记录</h3><button className="wb-refresh" aria-label="刷新状态" title="刷新状态" onClick={() => setRefresh((v) => v + 1)}><RefreshCw size={17} aria-hidden="true" /></button></div>
         {!jobs.length && <p className="wb-empty">这项研究还没有报告。填写上方内容后可生成第一份。</p>}
-        <ol className="wb-job-list">{[...jobs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number).map((job) => <WorkbenchJobCard key={job.id} job={job} available={available} busy={busy} interrupted={!!error}
+        <ol className="wb-job-list">{jobs.filter(job => !deletedReports.has(job.reportId ?? job.id)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number).map((job) => <WorkbenchJobCard key={job.id} job={job} available={available} busy={busy} interrupted={!!error}
           retryDisabled={!available || !!operation || unavailableQuota} onOpen={() => openJob(job.id)} onRemove={() => setRemove(job)} onRetry={() => onGenerate(undefined, job.id)} />)}</ol>
         {jobs.length < total && <button disabled={busy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
       </section></>}
     {remove && <ConfirmDialog title={remove === "study" ? "删除整项研究" : remove.status === "complete" ? "删除这份报告" : "删除这条生成记录"} busy={busy} onCancel={() => setRemove(undefined)} onConfirm={() => void deleteContent()}>
-      {remove === "study" ? <p>将删除本研究、{study.reportCount} 份可读报告及 {total} 条生成记录，在线内容将无法访问。</p> : <p>只删除选中的这份报告及对应终态生成记录。当前研究和其他报告继续保留。</p>}<p>已登记的生成用量和不含正文的操作记录继续保留。</p>
+      {remove === "study" ? <><p>{study.name}</p><p>{studyDeletionScope}</p></> : <><p>#{remove.number} · {remove.query}</p><p>{remove.status === "complete" ? reportDeletionScope : "只删除选中的终态生成记录及其提问。本研究和其他报告保留。"}</p></>}<p>已登记的生成用量和不含正文的操作记录继续保留。</p>
     </ConfirmDialog>}
   </>;
 }

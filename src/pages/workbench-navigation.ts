@@ -1,5 +1,6 @@
 import { privateLocation, validId } from "./workbench-api";
 export const adminLocation = "/research/admin";
+export const archivesLocation = "/research/archives";
 export type ResearchContext = { path: string; scrollY: number };
 export function researchPath(search = "") {
   const params = new URLSearchParams(search);
@@ -18,7 +19,7 @@ export function safeResearchContext(value: unknown): ResearchContext | undefined
 
 /** OAuth returns only to a known route inside this site's hash router. */
 export function siteLoginReturn(pathname: string, search = ""): string {
-  if (pathname === adminLocation) return "/#" + adminLocation;
+  if (pathname === adminLocation || pathname === archivesLocation) return "/#" + pathname;
   if (pathname === "/research") return "/#" + researchPath(search);
   if (!/^\/(?:$|(?:reports|topics|group-mods|contributors|statistics|items|runs)(?:\/|$))/.test(pathname)) return "/#/";
   const safe = (path: string) => {

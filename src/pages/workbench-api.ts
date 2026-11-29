@@ -1,4 +1,5 @@
 import type { ResearchJob } from "./research-api";
+import { parseReportInfo, type ReportInfo } from "./workbench-quality";
 
 export type Member = {
   user_id: string; github_id: number; github_login: string; is_admin: boolean; status: string;
@@ -13,6 +14,7 @@ export type Job = ResearchJob & {
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
   reviewOutcome?: string; synthesisOutcome?: string;
+  reportId?: string; userReadableUntil?: string; reportArchived?: boolean; deleteState?: DeleteState; quality?: CatalogQuality; coverage?: CatalogCoverage;
   report?: { html: string; pdf?: string; json?: string };
 };
 export type Page<T> = { items: T[]; offset: number; total: number; limit: number };
@@ -22,9 +24,22 @@ export type Usage = {
 };
 export type QueueItem = { id: string; studyId: string; ownerUserId: string; githubLogin?: string; status: string; stage?: string; createdAt?: string; updatedAt?: string; waitSeconds?: number; runningSeconds?: number | null };
 export type AdminUsage = { day: string; items: { userId: string; githubLogin?: string; usage: Partial<Pick<Usage, "accepted" | "charged" | "refunded" | "succeeded" | "failed">> }[] };
-export type AuditItem = { id?: string; userId?: string; actorUserId?: string; actorType?: "member" | "system" | "unknown"; actorGithubLogin?: string; targetUserId?: string; targetGithubLogin?: string; action: string; studyId?: string; jobId?: string; createdAt?: string; result?: string };
+export type AuditItem = { id?: string; userId?: string; actorUserId?: string; actorType?: "member" | "system" | "unknown"; actorGithubLogin?: string; targetUserId?: string; targetGithubLogin?: string; action: string; studyId?: string; jobId?: string; createdAt?: string; result?: string; format?: "html" | "pdf" | "json" };
 export type AuditPage = { items: AuditItem[]; total?: number; nextOffset?: number };
 export type MemberResolution = { github_id: number; github_login: string; confirmation_token: string };
+
+export type DeleteState = "none" | "pending" | "complete";
+export type CatalogCoverage = { startDate: string | null; endDate: string | null };
+export type CatalogQuality = ReportInfo & { issuesTruncated: boolean };
+export type CursorPage<T> = { items: T[]; nextCursor?: string };
+export type ArchivedReport = { reportId: string; studyId: string; studyName?: string; number: number; finishedAt?: string; userReadableUntil: string; archivedAt?: string; deleteState: DeleteState };
+export type DeleteReceipt = { reportId: string; deleteState: "pending" | "complete"; operationId?: string };
+export type AdminRecord = { id: string; userId: string; githubLogin?: string; studyId: string; studyName?: string; number: number; query: string; days: number;
+  status: Job["status"]; stage?: string; stageHistory?: string[]; createdAt: string; updatedAt?: string; startedAt?: string; finishedAt?: string; errorCode?: string; retryable?: boolean; reportId?: string };
+export type AdminReport = { id: string; reportId: string; jobId: string; userId: string; githubLogin?: string; studyId: string; studyName?: string; number: number;
+  query: string; days: number; finishedAt: string; userReadableUntil: string; reportArchived: boolean; contentState: "ready" | "unavailable" | "deleting"; reportVersion: string;
+  quality?: CatalogQuality; coverage?: CatalogCoverage; formats: Partial<Record<"html" | "pdf" | "json", string>> };
+export type ResearchFilters = { userId?: string; studyId?: string; status?: Job["status"]; archive?: "all" | "online" | "archived"; from?: string; until?: string };
 
 const unavailable = "工作台暂时无法连接，请稍后重新读取。";
 const uncertain = "连接中断，提交结果尚未确认。请检查本次提交结果，不要新建另一次生成。";
@@ -84,18 +99,23 @@ export function parseJob(value: unknown, studyId: string): Job {
   const id = identifier(data.id);
   const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering"];
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
-    updatedAt: str(data.updatedAt) || undefined, completedAt: str(data.generatedAt || data.finishedAt || data.completedAt) || undefined,
-    query: data.query, days: data.days, reportExpiresAt: str(data.reportExpiresAt) || undefined,
+    updatedAt: str(data.updatedAt) || undefined, completedAt: str(data.finishedAt || data.generatedAt || data.completedAt) || undefined,
+    query: data.query, days: data.days, reportExpiresAt: str(data.userReadableUntil || data.reportExpiresAt) || undefined,
+    reportId: data.reportId == null ? undefined : identifier(data.reportId), userReadableUntil: optionalDate(data.userReadableUntil),
+    reportArchived: data.reportArchived === true, deleteState: parseDeleteState(data.deleteState), quality: parseCatalogQuality(data.quality), coverage: parseCatalogCoverage(data.coverage),
     reviewOutcome: str(data.reviewStatus) || undefined, synthesisOutcome: str(data.synthesisStatus) || undefined,
     reportExpired: data.reportExpired === true, retryable: typeof data.retryable === "boolean" ? data.retryable : undefined, retryOf: str(data.retryOf) || undefined };
+  if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
+  if (job.userReadableUntil && job.completedAt && Date.parse(job.userReadableUntil) !== Date.parse(job.completedAt) + 30 * 86400000) throw new WorkbenchError("报告期限信息不一致，请刷新核对。", "invalid_report_deadline");
+  if (job.reportArchived || (job.userReadableUntil && Date.now() >= Date.parse(job.userReadableUntil))) job.reportExpired = true;
   if (stages.includes(data.stage)) job.stage = data.stage;
   if (Array.isArray(data.stageHistory)) job.stageHistory = data.stageHistory.filter((v: unknown) => stages.includes(String(v))).slice(-32);
   if (typeof data.error === "string") job.error = data.error;
-  // The report producer calls this outcome needs_revision; preserve its meaning in the reader.
+  // Preserve the exact producer outcome above and normalize needs_revision for the existing reader.
   const reviewStatus = data.reviewStatus === "needs_revision" ? "needs_review" : data.reviewStatus;
   if (["approved", "needs_review", "unavailable", "insufficient_evidence"].includes(reviewStatus)) job.reviewStatus = reviewStatus;
   if (["generated", "unavailable", "insufficient_evidence"].includes(data.synthesisStatus)) job.synthesisStatus = data.synthesisStatus;
-  if (data.report && !job.reportExpired) {
+  if (data.report && !job.reportExpired && job.deleteState === "none") {
     const formats = obj(data.report);
     const report: Record<string, string> = {};
     for (const format of ["html", "pdf", "json"]) {
@@ -121,6 +141,82 @@ export function parseUsage(value: unknown): Usage {
     succeeded: count(data.succeeded), failed: count(data.failed), active: count(data.active),
     dailyGenerationLimit: count(data.dailyGenerationLimit), activeJobLimit: count(data.activeJobLimit),
     resetsAt: str(data.resetsAt) || undefined };
+}
+
+const optionalDate = (value: unknown): string | undefined => {
+  if (value == null || value === "") return undefined;
+  if (typeof value !== "string" || !value.endsWith("Z") || !Number.isFinite(Date.parse(value))) throw new WorkbenchError(unavailable, "invalid_response");
+  return value;
+};
+function requiredDate(value: unknown) { const date = optionalDate(value); if (!date) throw new WorkbenchError(unavailable, "invalid_response"); return date; }
+function parseDeleteState(value: unknown): DeleteState {
+  if (value == null || value === "none") return "none";
+  if (value === "pending" || value === "complete") return value;
+  throw new WorkbenchError(unavailable, "invalid_response");
+}
+function parseCatalogCoverage(value: unknown): CatalogCoverage | undefined {
+  if (value == null) return undefined;
+  const data = obj(value);
+  if ((data.startDate != null && !validUsageDay(data.startDate)) || (data.endDate != null && !validUsageDay(data.endDate))) throw new WorkbenchError(unavailable, "invalid_response");
+  return { startDate: data.startDate ?? null, endDate: data.endDate ?? null };
+}
+function parseCatalogQuality(value: unknown): CatalogQuality | undefined {
+  if (value == null) return undefined;
+  const data = obj(value);
+  if (!Array.isArray(data.issues) || data.issues.length > 8 || typeof data.issuesTruncated !== "boolean") throw new WorkbenchError(unavailable, "invalid_response");
+  const info = parseReportInfo({ review: { status: data.reviewStatus, issues: data.issues }, synthesisStatus: data.synthesisStatus });
+  if (info.issues.some(issue => [...issue.reason].length > 512) || new TextEncoder().encode(JSON.stringify(info)).byteLength > 16384) throw new WorkbenchError(unavailable, "invalid_response");
+  return { ...info, issuesTruncated: data.issuesTruncated };
+}
+const cursorValue = (value: unknown) => {
+  if (value == null) return undefined;
+  if (typeof value !== "string" || !value || value.length > 2048 || /[\u0000-\u0020\u007f]/.test(value)) throw new WorkbenchError(unavailable, "invalid_response");
+  return value;
+};
+function parseCursorPage<T>(value: unknown, key: string, parse: (value: unknown) => T): CursorPage<T> {
+  const data = obj(value); if (!Array.isArray(data[key]) || !("next_cursor" in data)) throw new WorkbenchError(unavailable, "invalid_response");
+  return { items: data[key].map(parse), nextCursor: cursorValue(data.next_cursor) };
+}
+export function parseArchivedReport(value: unknown): ArchivedReport {
+  const data = obj(value);
+  if (!Number.isInteger(data.number) || data.number < 1) throw new WorkbenchError(unavailable, "invalid_response");
+  return { reportId: identifier(data.reportId), studyId: identifier(data.studyId), studyName: str(data.studyName) || undefined, number: data.number,
+    finishedAt: optionalDate(data.finishedAt), userReadableUntil: requiredDate(data.userReadableUntil), archivedAt: optionalDate(data.archivedAt), deleteState: parseDeleteState(data.deleteState) };
+}
+export function adminReportPath(id: string, format?: "html" | "pdf" | "json") {
+  if (format !== undefined && !["html","pdf","json"].includes(format)) throw new WorkbenchError(unavailable, "invalid_report_path");
+  return `/api/admin/research/reports/${identifier(id)}${format ? `/report.${format}` : ""}`;
+}
+export function parseAdminRecord(value: unknown): AdminRecord {
+  const data = obj(value);
+  if (!["queued", "running", "failed", "complete"].includes(data.status) || !Number.isInteger(data.number) || data.number < 1 || !str(data.query) || ![7,30,90,180,365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
+  return { id: identifier(data.id), userId: identifier(data.userId), githubLogin: loginName(data.githubLogin), studyId: identifier(data.studyId), studyName: str(data.studyName) || undefined,
+    number: data.number, query: data.query, days: data.days, status: data.status, stage: str(data.stage) || undefined,
+    stageHistory: Array.isArray(data.stageHistory) ? data.stageHistory.filter((v: unknown) => typeof v === "string").slice(-32) : undefined,
+    createdAt: requiredDate(data.createdAt), updatedAt: optionalDate(data.updatedAt), startedAt: optionalDate(data.startedAt), finishedAt: optionalDate(data.finishedAt),
+    errorCode: typeof data.errorCode === "string" && /^[a-z0-9_]{1,80}$/.test(data.errorCode) ? data.errorCode : undefined, retryable: typeof data.retryable === "boolean" ? data.retryable : undefined,
+    reportId: data.reportId == null ? undefined : identifier(data.reportId) };
+}
+export function parseAdminReport(value: unknown): AdminReport {
+  const data = obj(value), id = identifier(data.id);
+  if (data.reportId !== id || data.jobId !== id || !Number.isInteger(data.number) || data.number < 1 || !str(data.query) || ![7,30,90,180,365].includes(data.days)
+    || !["ready","unavailable","deleting"].includes(data.contentState) || typeof data.reportArchived !== "boolean" || !str(data.reportVersion)) throw new WorkbenchError(unavailable, "invalid_response");
+  const formats = obj(data.formats), clean: AdminReport["formats"] = {};
+  for (const format of ["html","pdf","json"] as const) if (formats[format] != null) {
+    const expected = adminReportPath(id, format); if (formats[format] !== expected) throw new WorkbenchError(unavailable, "invalid_report_path"); clean[format] = expected;
+  }
+  return { id, reportId: id, jobId: id, userId: identifier(data.userId), githubLogin: loginName(data.githubLogin), studyId: identifier(data.studyId), studyName: str(data.studyName) || undefined,
+    number: data.number, query: data.query, days: data.days, finishedAt: requiredDate(data.finishedAt), userReadableUntil: requiredDate(data.userReadableUntil), reportArchived: data.reportArchived,
+    contentState: data.contentState, reportVersion: data.reportVersion, quality: parseCatalogQuality(data.quality), coverage: parseCatalogCoverage(data.coverage), formats: clean };
+}
+function researchFilterQuery(filters: ResearchFilters, cursor?: string) {
+  const query = new URLSearchParams({ limit: "20" });
+  if (filters.userId) query.set("user_id", identifier(filters.userId)); if (filters.studyId) query.set("study_id", identifier(filters.studyId));
+  if (filters.status) { if (!["queued","running","failed","complete"].includes(filters.status)) throw new WorkbenchError("生成状态筛选无效。", "invalid_filter"); query.set("status", filters.status); }
+  if (filters.archive) { if (!["all","online","archived"].includes(filters.archive)) throw new WorkbenchError("存档范围筛选无效。", "invalid_filter"); query.set("archive", filters.archive); }
+  if (filters.from) query.set("from", requiredDate(filters.from)); if (filters.until) query.set("until", requiredDate(filters.until));
+  if (filters.from && filters.until && Date.parse(filters.from) >= Date.parse(filters.until)) throw new WorkbenchError("开始日期须早于结束日期。", "invalid_filter");
+  if (cursor) query.set("cursor", cursorValue(cursor)!); return query;
 }
 
 /** Only same-origin, authenticated endpoints. No dynamic endpoint discovery or anonymous fallback. */
@@ -157,7 +253,7 @@ export class WorkbenchApi {
       if (response.status === 204) return undefined;
       if (file && response.ok) {
         const expected = path.endsWith(".pdf") ? "application/pdf" : path.endsWith(".json") ? "application/json" : "text/html";
-        if (!response.headers.get("content-type")?.split(";")[0].trim().includes(expected)) throw new WorkbenchError("报告格式暂不可用，请重新读取记录。", "invalid_report_format");
+        if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== expected) throw new WorkbenchError("报告格式暂不可用，请重新读取记录。", "invalid_report_format");
         const blob = await response.blob();
         if (epoch !== this.epoch || signal?.aborted) throw new DOMException("Aborted", "AbortError");
         return blob;
@@ -189,6 +285,36 @@ export class WorkbenchApi {
       return data;
     } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.controllers.delete(controller); }
   }
+  async archives(cursor?: string, studyId?: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ limit: "20" }); if (cursor) query.set("cursor", cursorValue(cursor)!); if (studyId) query.set("study_id", identifier(studyId));
+    return parseCursorPage(await this.request(`/api/research/archives?${query}`, "GET", undefined, undefined, signal), "reports", parseArchivedReport);
+  }
+  async deleteArchive(reportId: string): Promise<DeleteReceipt> {
+    let raw: unknown;
+    try { raw = await this.request(`/api/research/archives/${identifier(reportId)}`, "DELETE"); }
+    catch (failure) {
+      if (failure instanceof WorkbenchError && failure.uncertain) throw new WorkbenchError("删除结果尚未确认，请检查原报告的删除结果。", failure.code, failure.status, true);
+      throw failure;
+    }
+    let data: Record<string, any>; try { data = obj(raw); } catch { throw new WorkbenchError("删除结果待确认，请检查原删除结果。", "invalid_delete_response", 0, true); }
+    if (data.reportId !== reportId || !["pending","complete"].includes(data.deleteState) || (data.operationId != null && !validId(data.operationId))) throw new WorkbenchError("删除结果待确认，请检查原删除结果。", "invalid_delete_response", 0, true);
+    return { reportId, deleteState: data.deleteState, operationId: data.operationId };
+  }
+  async adminRecords(filters: ResearchFilters = {}, cursor?: string, signal?: AbortSignal) {
+    return parseCursorPage(await this.request(`/api/admin/research/records?${researchFilterQuery(filters, cursor)}`, "GET", undefined, undefined, signal), "jobs", parseAdminRecord);
+  }
+  async adminRecord(id: string, signal?: AbortSignal) {
+    const data = await this.request(`/api/admin/research/records/${identifier(id)}`, "GET", undefined, undefined, signal);
+    const record = parseAdminRecord(data.job ?? data); if (record.id !== id) throw new WorkbenchError(unavailable, "invalid_response"); return record;
+  }
+  async adminReports(filters: ResearchFilters = {}, cursor?: string, signal?: AbortSignal) {
+    return parseCursorPage(await this.request(`/api/admin/research/reports?${researchFilterQuery(filters, cursor)}`, "GET", undefined, undefined, signal), "reports", parseAdminReport);
+  }
+  async adminReport(id: string, signal?: AbortSignal) {
+    const data = await this.request(adminReportPath(id), "GET", undefined, undefined, signal);
+    const report = parseAdminReport(data.report ?? data); if (report.id !== id) throw new WorkbenchError(unavailable, "invalid_response"); return report;
+  }
+  adminReportFile(id: string, format: "html" | "pdf" | "json", signal?: AbortSignal): Promise<Blob> { return this.request(adminReportPath(id, format), "GET", undefined, undefined, signal, true); }
   async session(signal?: AbortSignal): Promise<Session> {
     const epoch = this.epoch;
     const data = await this.request("/api/session", "GET", undefined, undefined, signal);
@@ -298,7 +424,7 @@ export class WorkbenchApi {
       const item = obj(value);
       return { id: str(item.id) || undefined, userId: optionalId(item.userId), action: str(item.action), actorType: ["member", "system", "unknown"].includes(item.actorType) ? item.actorType : undefined,
         actorUserId: optionalId(item.actorUserId), actorGithubLogin: loginName(item.actorGithubLogin), targetUserId: optionalId(item.targetUserId), targetGithubLogin: loginName(item.targetGithubLogin),
-        studyId: optionalId(item.studyId), jobId: optionalId(item.jobId), createdAt: str(item.createdAt) || undefined, result: str(item.result) || undefined };
+        studyId: optionalId(item.studyId), jobId: optionalId(item.jobId), createdAt: str(item.createdAt) || undefined, result: str(item.result) || undefined, format: ["html","pdf","json"].includes(item.format) ? item.format : undefined };
     }) };
   }
 }

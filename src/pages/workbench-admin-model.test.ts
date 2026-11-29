@@ -25,4 +25,14 @@ describe("management semantics", () => {
     expect(auditResult({ action: "login", result: "member_disabled" })).toBe("账号已停用");
     expect(auditResult({ action: "unknown", result: "traceback/private" })).toBe("结果未识别");
   });
+  it("separates catalog reads, durable deletion and physical purge with actual actor and target", () => {
+    const base = { actorType: "member" as const, actorUserId: "administrator", targetUserId: "owner", jobId: "report", result: "ok" };
+    expect(auditActor({ ...base, action: "report.admin_read" })).toBe("账号 administrator");
+    expect(auditTarget({ ...base, action: "report.admin_read" }).member).toBe("账号 owner");
+    expect(auditResult({ ...base, action: "job.admin_read" })).toBe("已读取");
+    expect(auditResult({ ...base, action: "report.delete" })).toBe("删除已确认");
+    expect(auditResult({ ...base, actorType: "system", action: "report.purge" })).toBe("已清理");
+    expect(auditActor({ ...base, actorType: "system", action: "report.archive" })).toBe("系统");
+    expect(auditResult({ ...base, action: "report.purge", result: "failed" })).not.toBe("已清理");
+  });
 });
