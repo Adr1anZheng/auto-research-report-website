@@ -17,6 +17,16 @@ beforeEach(() => {
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();});
 const settle=()=>act(async()=>{await Promise.resolve();await Promise.resolve();});
 describe("single-format report reading with owner deadline",()=>{
+  it("previews legacy UTF-8 HTML with an explicit charset and downloads the original blob",async()=>{
+    const source="<p>受控 PRIVATE_RESULT</p>";
+    const original=await new Response(source,{headers:{"content-type":"text/html"}}).blob();
+    reader.mockResolvedValue(original);
+    render(display());await settle();
+    expect((createUrl.mock.calls[0][0] as Blob).type).toBe("text/html;charset=utf-8");
+    fireEvent.click(screen.getByRole("button",{name:"下载 HTML"}));await settle();
+    expect(createUrl.mock.calls.at(-1)?.[0]).toBe(original);
+    expect(await original.text()).toBe(source);
+  });
   it("opens only HTML and reads JSON or PDF only after explicit download",async()=>{
     render(display());await settle();expect(reader.mock.calls.map(call=>call[0])).toEqual(["html"]);expect(screen.getByTitle("当前报告预览")).toBeTruthy();
     fireEvent.click(screen.getByRole("button",{name:"下载 JSON"}));await settle();expect(reader.mock.calls.map(call=>call[0])).toEqual(["html","json"]);

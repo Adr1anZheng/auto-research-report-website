@@ -38,8 +38,8 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
       if (controller.signal.aborted || expiredNow()) return;
       const text = await blob.text();
       if (controller.signal.aborted || expiredNow()) return;
-      const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
-      url = URL.createObjectURL(new Blob([policy, text], { type: "text/html" })); setPreview(url);
+      const policy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
+      url = URL.createObjectURL(new Blob([policy, text], { type: "text/html;charset=utf-8" })); setPreview(url);
     }).catch(failure => { if (!controller.signal.aborted && !isAbort(failure)) failureMessage(failure); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
   }, [id, readFile, readableUntil, enforceDeadline, expired, readAllowed, html, attempt]);
