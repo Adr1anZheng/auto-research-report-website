@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { List, Plus } from "lucide-react";
 import { WorkbenchError, errorMessage, isAbort, validId, type WorkbenchApi, type Study } from "./workbench-api";
-import { dateText, Notice } from "./workbench-ui";
+import { Notice } from "./workbench-ui";
+import { deletionAcceptedNotice } from "./workbench-retention";
+import WorkbenchStudyCard from "./WorkbenchStudyCard";
 import WorkbenchStudy from "./WorkbenchStudy";
 export type Draft = { query: string; days: number };
 export type Operation = { key: string; query: string; days: number; retryOf?: string; state: "pending" | "unknown"; error?: string };
@@ -18,6 +20,7 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
   const [creating, setCreating] = useState(!selected), [mobileList, setMobileList] = useState(false);
   const [studies, setStudies] = useState<Study[]>([]), [total, setTotal] = useState(0), [search, setSearch] = useState("");
   const [deletionMessage, setDeletionMessage] = useState("");
+  const [currentStudy, setCurrentStudy] = useState<Study>();
   const [loading, setLoading] = useState(true), [listError, setListError] = useState(""), [revision, setRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [operations, setOperations] = useState<Record<string, Operation | undefined>>({});
   const [opError, setOpError] = useState<Record<string, string>>({}), [createOp, setCreateOp] = useState<CreateOperation>();
@@ -60,29 +63,44 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
       else { operationRef.current[studyId] = undefined; setOperations((old) => ({ ...old, [studyId]: undefined })); setOpError((old) => ({ ...old, [studyId]: errorMessage(error) })); }
     }
   }
-  return <>
-    <header className="wb-top"><div><span className="wb-eyebrow">个人研究工作台</span><h1>研究查询</h1></div><button onClick={onArchives}>已归档报告</button></header>
-    {deletionMessage && <Notice>{deletionMessage}</Notice>}
-      <button className="wb-mobile-toggle" aria-expanded={mobileList} aria-controls="wb-studies" onClick={() => setMobileList((v) => !v)}><List size={17} />我的研究 · 选择研究</button>
-      <div className="wb-layout"><aside id="wb-studies" className={`wb-studies${mobileList ? " wb-list-open" : ""}`} aria-label="我的研究列表">
-        <div className="wb-study-tools"><input aria-label="搜索本人研究" type="search" value={search} onChange={(e) => { setStudies([]); setSearch(e.target.value); }} placeholder="按研究名称搜索" />
+  function studyDeleted(id: string) {
+    delete operationRef.current[id];
+    setStudies(old => old.filter(study => study.id !== id));
+    setDrafts(old => { const next = { ...old }; delete next[id]; return next; });
+    setOperations(old => { const next = { ...old }; delete next[id]; return next; });
+    setOpError(old => { const next = { ...old }; delete next[id]; return next; });
+    setDeletionMessage(deletionAcceptedNotice);
+    if (id === selected) { setCurrentStudy(undefined); setParameters({}); setCreating(true); }
+    change();
+  }
+  const pinnedStudy = !creating && currentStudy?.id === selected && !studies.some(study => study.id === selected) ? currentStudy : undefined;
+  const visibleStudies = pinnedStudy ? [pinnedStudy, ...studies] : studies;
+  return <div className="wb-layout wb-workspace-layout">
+    <div className="wb-sidebar">
+      <header className="wb-top wb-workspace-heading"><div><span className="wb-eyebrow">个人研究工作台</span><div className="wb-sidebar-title"><h1>研究查询</h1><button className="wb-archive-button" onClick={onArchives}>已归档报告</button></div></div></header>
+      <button className="wb-mobile-toggle" aria-label="我的研究 · 选择研究" aria-expanded={mobileList} aria-controls="wb-studies" onClick={() => setMobileList(value => !value)}><List size={17} />我的研究 · {(!creating && currentStudy && currentStudy.id === selected) ? currentStudy.name : "选择研究"}</button>
+      <aside id="wb-studies" className={`wb-studies${mobileList ? " wb-list-open" : ""}`} aria-label="我的研究列表">
+        <div className="wb-study-tools"><input aria-label="搜索本人研究" type="search" value={search} onChange={(event) => { setStudies([]); setSearch(event.target.value); }} placeholder="按研究名称搜索" />
           <button aria-label="新建研究" onClick={() => { setCreating(true); setMobileList(false); }}><Plus size={18} />新建</button></div>
         {loading && !studies.length && <Notice>正在读取研究列表…</Notice>}{listError && <Notice error>{listError}<button onClick={change}>重新读取列表</button></Notice>}
         {!loading && !listError && !studies.length && <p className="wb-empty">{search ? "没有匹配的本人研究" : "还没有研究"}</p>}
-        <ul>{studies.map((study) => <li key={study.id}><button aria-current={!creating && selected === study.id ? "page" : undefined} onClick={() => choose(study.id)}>
-          <strong>{study.name}</strong><span>{study.reportCount ? `${study.reportCount} 份报告` : "暂无可读报告"}{study.activeJobCount > 0 && ` · ${study.activeJobCount} 项生成中`}</span>
-          <small>最近活动 {dateText(study.updatedAt)}</small></button></li>)}</ul>
+        <ul>{visibleStudies.map(study => <WorkbenchStudyCard key={study.id} api={api} study={study} selected={!creating && selected === study.id} pinned={study.id === pinnedStudy?.id}
+          available={available} onChoose={() => choose(study.id)} onChanged={change} onDeleted={studyDeleted} />)}</ul>
         {studies.length < total && <button onClick={() => void moreStudies()} disabled={loading}>{loading ? "正在读取…" : "加载更多研究"}</button>}
-      </aside><main className="wb-content" aria-label="研究工作区">
-        {invalid ? <Notice error>内容不存在、已到期或当前账号无法访问。<button onClick={() => { setParameters({}); setCreating(true); }}>返回我的研究</button></Notice>
-          : creating || !selected ? <CreateStudy api={api} available={available} operation={createOp} onOperation={setCreateOp} onCreated={(study) => { change(); choose(study.id); }} onCancel={selected ? () => setCreating(false) : undefined} />
-          : <WorkbenchStudy key={selected} api={api} id={selected} jobId={selectedJob} revision={revision} available={available} deletedReports={deletedReports} onReportDeleted={onReportDeleted}
-            draft={drafts[selected] ?? { query: "", days: 30 }} onDraft={(draft) => setDrafts((old) => ({ ...old, [selected]: draft }))}
-            operation={operations[selected]} operationError={opError[selected]} onGenerate={(draft, retryOf) => void generate(selected, draft, retryOf)}
-            onChanged={change} onJob={(id) => choose(selected, id)} onDeleted={(message) => { setDeletionMessage(message); setParameters({}); setCreating(true); change(); }} />}
-      </main></div>
-  </>;
+      </aside>
+    </div>
+    <main className="wb-content" aria-label="研究工作区">
+      {deletionMessage && <Notice>{deletionMessage}</Notice>}
+      {invalid ? <Notice error>内容不存在、已到期或当前账号无法访问。<button onClick={() => { setParameters({}); setCreating(true); }}>返回我的研究</button></Notice>
+        : creating || !selected ? <CreateStudy api={api} available={available} operation={createOp} onOperation={setCreateOp} onCreated={(study) => { change(); choose(study.id); }} onCancel={selected ? () => setCreating(false) : undefined} />
+        : <WorkbenchStudy key={selected} api={api} id={selected} jobId={selectedJob} revision={revision} available={available} deletedReports={deletedReports} onReportDeleted={onReportDeleted} onLoaded={setCurrentStudy}
+          draft={drafts[selected] ?? { query: "", days: 30 }} onDraft={draft => setDrafts(old => ({ ...old, [selected]: draft }))}
+          operation={operations[selected]} operationError={opError[selected]} onGenerate={(draft, retryOf) => void generate(selected, draft, retryOf)}
+          onChanged={change} onJob={id => choose(selected, id)} />}
+    </main>
+  </div>;
 }
+
 function CreateStudy({ api, available, operation, onOperation, onCreated, onCancel }: {
   api: WorkbenchApi; available: boolean; operation?: CreateOperation; onOperation: (op?: CreateOperation) => void;
   onCreated: (study: Study) => void; onCancel?: () => void;
