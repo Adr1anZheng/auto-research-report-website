@@ -54,6 +54,11 @@ describe("owner archive lifecycle views",()=>{
     isAdmin=false;show("/research?study=s1&job=r1");await screen.findByTitle("当前报告预览");expect(screen.getByText("真实目录质量原因")).toBeTruthy();expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(0);
     fireEvent.click(screen.getByRole("button",{name:"下载 JSON"}));await waitFor(()=>expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(1));
   });
+  it("does not label an online item from the shared deletion directory as an archive", async () => {
+    hook = path => new URL(path, "http://localhost").pathname === "/api/research/archives" ? Promise.resolve(json({ reports: [archive, { ...archive, reportId: "online", studyName: "在线报告不冒称归档", userReadableUntil: "2099-01-01T00:00:00Z" }], next_cursor: null })) : undefined;
+    isAdmin = false; show("/research/archives"); await screen.findByTestId("archive-cold-1");
+    expect(screen.queryByTestId("archive-online")).toBeNull();
+  });
   it("deletes an archive after parent cleanup, reflects pending purge, and confirms completion explicitly",async()=>{
     isAdmin=false;show("/research/archives");await screen.findByRole("table",{name:"本人归档报告删除目录"});expect(document.body.textContent).not.toContain("must not show private archive question");expect(document.body.textContent).not.toContain("真实目录质量原因");
     fireEvent.click(screen.getByRole("button",{name:/删除归档报告 #12/}));const dialog=screen.getByRole("dialog",{name:"删除归档报告"});expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy();fireEvent.click(within(dialog).getByRole("button",{name:"确认"}));

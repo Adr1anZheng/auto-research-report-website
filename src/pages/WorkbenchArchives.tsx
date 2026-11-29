@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { WorkbenchError, errorMessage, isAbort, type ArchivedReport, type DeleteReceipt, type WorkbenchApi } from "./workbench-api";
 import WorkbenchArchiveDirectory, { type ArchiveDeletionEntry } from "./WorkbenchArchiveDirectory";
 import { ConfirmDialog, Notice } from "./workbench-ui";
-import { purgePendingNotice, reportDeletionScope } from "./workbench-retention";
+import { deadlineReached, purgePendingNotice, reportDeletionScope, useReportDeadline } from "./workbench-retention";
 type Removal = DeleteReceipt | { reportId: string; deleteState: "unknown" };
 export default function WorkbenchArchives({ api, available, onDeleteConfirmed }: { api: WorkbenchApi; available: boolean; onDeleteConfirmed: (id: string) => void }) {
   const [reports, setReports] = useState<ArchivedReport[]>([]), [cursor, setCursor] = useState<string>(), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0);
@@ -40,7 +40,11 @@ export default function WorkbenchArchives({ api, available, onDeleteConfirmed }:
       setSelection(undefined);
     } finally { if (alive.current) setBusy(false); }
   }
-  const rows: ArchiveDeletionEntry[] = reports.filter(row => row.deleteState !== "complete" && results[row.reportId]?.deleteState !== "complete").map(row => ({ id: row.reportId, studyId: row.studyId, studyName: row.studyName, number: row.number,
+  // The shared deletion API can also contain online reports; this view is the archive directory.
+  const nextDeadline = reports.filter(row => !deadlineReached(row.userReadableUntil)).map(row => row.userReadableUntil).sort()[0];
+  useReportDeadline(nextDeadline);
+  const rows: ArchiveDeletionEntry[] = reports.filter(row => row.deleteState !== "complete" && results[row.reportId]?.deleteState !== "complete"
+    && (row.deleteState === "pending" || !!row.archivedAt || deadlineReached(row.userReadableUntil))).map(row => ({ id: row.reportId, studyId: row.studyId, studyName: row.studyName, number: row.number,
     finishedAt: row.finishedAt, readableUntil: row.userReadableUntil, archivedAt: row.archivedAt,
     deleting: row.deleteState === "pending" || results[row.reportId]?.deleteState === "pending", deletionUncertain: results[row.reportId]?.deleteState === "unknown" }));
   return <>
