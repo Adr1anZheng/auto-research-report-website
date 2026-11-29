@@ -6,6 +6,7 @@ authorization, migration or purge function is stubbed in these checks.
 
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from research_workbench.app import create_app
 from research_workbench.archive_contract import ARCHIVE_MIGRATION_PENDING
 from research_workbench.archive_retirement import retire_archive_backup
 from research_workbench.archive_transition import REHEARSAL_MARKER, finalize_archive, stage_archive
-from research_workbench.archive_validation import verify_archive
+from research_workbench.archive_validation import permission_probe, verify_archive
 from research_workbench.auth import AuthConfig, AuthStore, GitHubIdentity
 from research_workbench.auth.security import csrf_token
 from research_workbench.config import WorkbenchConfig
@@ -384,3 +385,44 @@ def test_backup_retirement_requires_intact_replacement_then_resumes_partial_clea
     assert result["state"] == "complete" and not old_directory.exists()
     assert retire_archive_backup(*args, execute=True)["state"] == "complete"
     assert archive_backup._verified_backup(replacement["receipt"])[1]["artifacts"]
+
+
+def test_fresh_process_umask_does_not_make_copied_catalog_directories_public(tmp_path):
+    target, info, _ = migrate(tmp_path)
+
+    def clock():
+        return info["now"]
+
+    previous = os.umask(0o022)
+    try:
+        proof = permission_probe(
+            target / "workbench.sqlite3",
+            target / "report-artifacts",
+            target / "revocations/research-deletions.jsonl",
+            ORIGIN,
+            clock=clock,
+        )
+        assert proof["sampleReports"] == 2
+        saved = archive_backup.backup_archive(
+            target,
+            tmp_path / "backups",
+            source_commit=SOURCE_SHA,
+            execute=True,
+            clock=clock,
+        )
+        restored = tmp_path / "restored"
+        archive_backup.restore_archive(
+            saved["receipt"],
+            target / "workbench.sqlite3",
+            target / "revocations/research-deletions.jsonl",
+            restored,
+            execute=True,
+            clock=clock,
+        )
+        for root in (
+            Path(saved["receipt"]).parent / "report-artifacts",
+            restored / "report-artifacts",
+        ):
+            assert all(path.stat().st_mode & 0o077 == 0 for path in root.rglob("*"))
+    finally:
+        os.umask(previous)

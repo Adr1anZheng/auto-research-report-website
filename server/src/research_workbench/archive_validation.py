@@ -196,7 +196,10 @@ def permission_probe(database, artifact_root, journal, origin, *, clock=time):
             ).fetchall()
         for row in rows:
             path = copied_root / row["storage_key"]
-            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            folder = copied_root
+            for component in path.relative_to(copied_root).parts[:-1]:
+                folder = explicit_path(folder / component)
+                private_directory(folder)
             shutil.copyfile(catalog_file(artifact_root, row["storage_key"]), path)
             path.chmod(0o600)
         auth_store = AuthStore(copied_db, clock=lambda: moment[0])

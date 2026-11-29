@@ -52,7 +52,12 @@ def _copy_format(root, entry, destination_root):
     if source.stat().st_size != entry["bytes"] or file_sha256(source) != entry["sha256"]:
         raise ValueError("a referenced immutable report format is missing or corrupt")
     destination = destination_root / entry["key"]
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # parents=True applies mode only to the final directory; protect every
+    # private catalog component even in a fresh process with umask022.
+    folder = destination_root
+    for component in destination.relative_to(destination_root).parts[:-1]:
+        folder = explicit_path(folder / component)
+        private_directory(folder)
     descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with source.open("rb") as original, os.fdopen(descriptor, "wb") as copied:
         shutil.copyfileobj(original, copied, length=1024 * 1024)
