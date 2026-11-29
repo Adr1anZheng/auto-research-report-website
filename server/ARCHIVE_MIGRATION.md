@@ -22,6 +22,22 @@ A private `workbench-quiescence-v1` receipt must be fresh within 15 minutes and 
 
 Missing conditions refuse before candidate writes. Original writers must remain stopped through verification and a separately authorized cutover. Keep original database, journal, private config and execution state. New work after cutover cannot be overwritten by an old snapshot or processed by an old local worker.
 
+## Operator review before a separately authorized real migration
+
+Implementation and controlled rehearsal do not authorize changing the live entry.
+Record actual values for every item before approving a maintenance window:
+
+1. Record the reviewed website/frontend/backend/engine commits and both sealed release receipts. Inventory the current private database, artifact root, independent deletion journal, OAuth callback/origin, every writer service/timer/socket and automatic restart mechanism. Keep secrets out of this record.
+2. Stop new business writes and maintenance writes. Drain queued/running work and all unfinalized/uncleaned deliveries; this implementation refuses unverified in-flight handover. Stop and prevent restart of every old writer. Verify service states and no open SQLite/WAL/SHM writer descriptors, then bind the fresh quiescence receipt to the current source table and journal hashes.
+3. Run archive-inspect and review archive-stage in exclusive dry-run mode. Execute only after separately authorized, while the original instance lock and stopped-writer conditions can be maintained. Keep the latest consistent source backup, original journal and private configuration; the candidate must be new and outside the source.
+4. Run archive-verify on the candidate. Require unchanged IDs, original format hashes, sessions/CSRF, membership/limits, the sole ledger/confirmation/execution facts, deletion facts and actual role/cutoff permissions. Any failure keeps the candidate blocked and the source untouched. Run archive-finalize only with its matching validation receipt and unchanged source/journal.
+5. Before cutover, preserve the independent engine execution state and verify every original delivery using the authenticated original ID. Never let an older engine snapshot turn a known paid execution into an unknown executable request. Missing or regressed execution facts keep new generation blocked.
+6. Transfer the website instance lock only after all old writers remain stopped. Start the new website with its matching private configuration and sealed frontend, first in a reviewed read-only state. Check schema3/19 tables, owner/admin/disabled/anonymous GET/HEAD, exact cutoff, known format hashes, admin question history and readiness. Open business writes only under the separately approved cutover procedure.
+
+Before cutover, rollback means retaining the unchanged source and its original program/configuration; do not start two writers. After new work or deletion has been accepted, do not restore the pre-migration snapshot or start schema2 code against schema3. Freeze business writes, retain the latest metadata/journal/files and original execution facts, and use the matching v3 recovery workflow. If the latest authoritative metadata is unavailable, automatic recovery refuses; reconstruct and verify current facts in isolation before another approval.
+
+The controlled fixtures, preview accounts and loopback ports in the task evidence are not production configuration. No implementation command in this task stopped, masked, restarted or migrated the real services.
+
 ## Backup and restore
 
 Old SQLite-only backup and transition commands explicitly reject a file-backed v3 catalog. V3 backup must contain the catalog snapshot, referenced format files and hashes, latest deletion/revocation facts and execution metadata. Restore applies newer deletion, membership, ledger/confirmation and execution facts first. Disaster restore revokes old sessions; normal migration preserves them. Previously cleared old content is not reconstructed or made readable.
