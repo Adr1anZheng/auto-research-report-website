@@ -9,15 +9,18 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 from pathlib import Path
 from time import time
 from uuid import uuid4
 
+from ..archive_contract import ARCHIVE_SCHEMA_VERSION, require_archive_schema
+from .catalog import CatalogStoreMixin
+from .common import _day, _field, _hash, _iso, _json, _reset
 from .config import ResearchConfig
 from .delivery import DeliveryStoreMixin
 from .errors import ResearchError, missing
-from .schema import DELIVERY_SCHEMA, SCHEMA
+from .files import ReportFiles
+from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA
 
 ACTIVE = ("queued", "running")
 STAGES = {
@@ -45,42 +48,12 @@ FAILURES = {
 BEIJING = timezone(timedelta(hours=8))
 
 
-def _json(value):
-    return json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    )
-
-
-def _hash(value):
-    return sha256(_json(value).encode()).hexdigest()
-
-
-def _iso(value):
-    return (
-        None
-        if value is None
-        else datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
-    )
-
-
-def _day(now):
-    return datetime.fromtimestamp(now, BEIJING).date().isoformat()
-
-
-def _reset(now):
-    dt = datetime.fromtimestamp(now, BEIJING)
-    return (dt.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).timestamp()
-
-
-def _field(member, key, default=None):
-    return member.get(key, default) if isinstance(member, dict) else getattr(member, key, default)
-
-
-class ResearchStore(DeliveryStoreMixin):
+class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
     def __init__(self, database_path, *, member_resolver=None, config=None, clock=time):
         self.path = Path(database_path).expanduser()
         if not self.path.is_absolute():
             raise ValueError("Research requires an absolute database path")
+        require_archive_schema(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.config = config or ResearchConfig()
         self.member_resolver = member_resolver
@@ -93,6 +66,7 @@ class ResearchStore(DeliveryStoreMixin):
         )
         if not self.journal.is_absolute() or self.journal == self.path:
             raise ValueError("Invalid deletion journal path")
+        self.files = ReportFiles(self.config.artifact_root or self.path.parent / "report-artifacts")
         self.initialize()
 
     @contextmanager
@@ -122,8 +96,9 @@ class ResearchStore(DeliveryStoreMixin):
                 raise ValueError("Workbench requires a separate database from anonymous research")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.executescript(CATALOG_SCHEMA)
             versions = [r[0] for r in conn.execute("SELECT version FROM wb_research_meta")]
-            if versions not in ([], [1], [2]):
+            if versions not in ([], [ARCHIVE_SCHEMA_VERSION]):
                 raise ValueError("Unsupported workbench research schema")
             conn.executescript(DELIVERY_SCHEMA)
             with conn:
@@ -138,11 +113,9 @@ class ResearchStore(DeliveryStoreMixin):
                     "Legacy active research requires an explicit handoff before migration"
                 )
             if not versions:
-                conn.execute("INSERT INTO wb_research_meta VALUES (2)")
-            elif versions == [1]:
-                conn.execute("UPDATE wb_research_meta SET version=2")
+                conn.execute("INSERT INTO wb_research_meta VALUES (?)", (ARCHIVE_SCHEMA_VERSION,))
+
         os.chmod(self.path, 0o600)
-        self.prune()
 
     def _member(self, conn, user):
         user_id = user if isinstance(user, str) else _field(user, "user_id")
@@ -168,10 +141,30 @@ class ResearchStore(DeliveryStoreMixin):
             raise ResearchError("admin_required", "此操作需要管理员权限。", 403)
         return member
 
-    def _audit(self, conn, user_id, action, study_id=None, job_id=None):
+    def _audit(
+        self,
+        conn,
+        user_id,
+        action,
+        study_id=None,
+        job_id=None,
+        *,
+        target=None,
+        fmt=None,
+        system=False,
+    ):
         conn.execute(
-            "INSERT INTO wb_research_audit(actor_user_id,action,study_id,job_id,at,result) VALUES (?,?,?,?,?,'ok')",
-            (user_id, action, study_id, job_id, self.clock()),
+            "INSERT INTO wb_research_audit(actor_user_id,action,study_id,job_id,at,result,actor_kind,target_user_id,artifact_format) VALUES (?,?,?,?,?,'ok',?,?,?)",
+            (
+                user_id,
+                action,
+                study_id,
+                job_id,
+                self.clock(),
+                "system" if system else "member",
+                target or user_id,
+                fmt,
+            ),
         )
 
     def _journal_fact(self, conn, kind, object_id, owner, study_id, reason, *, at=None):
@@ -182,8 +175,9 @@ class ResearchStore(DeliveryStoreMixin):
         if kind == "study":
             children = conn.execute(
                 "SELECT id AS job_id FROM wb_research_jobs WHERE study_id=? UNION "
-                "SELECT job_id FROM wb_research_deliveries WHERE study_id=?",
-                (study_id, study_id),
+                "SELECT job_id FROM wb_research_deliveries WHERE study_id=? UNION "
+                "SELECT report_id FROM wb_research_reports WHERE study_id=? AND owner_user_id=?",
+                (study_id, study_id, study_id, owner),
             ).fetchall()
             for child in children:
                 self._journal_fact(conn, "job", child["job_id"], owner, study_id, reason, at=at)
@@ -280,27 +274,21 @@ class ResearchStore(DeliveryStoreMixin):
                 fact["reason"],
             ),
         )
+        self._catalog_deletion(conn, fact)
         if fact["kind"] == "study":
             conn.execute(
                 "DELETE FROM wb_research_studies WHERE id=? AND owner_user_id=?",
                 (fact["objectId"], fact["ownerUserId"]),
             )
-        elif fact["kind"] == "job":
+        elif fact["kind"] == "report" and fact["reason"] == "expired":
             conn.execute(
-                "DELETE FROM wb_research_jobs WHERE id=? AND owner_user_id=? AND study_id=?",
+                "UPDATE wb_research_jobs SET report_id=NULL,report_json=NULL,html=NULL,pdf=NULL WHERE id=? AND owner_user_id=? AND study_id=?",
                 (fact["objectId"], fact["ownerUserId"], fact["studyId"]),
             )
         else:
             conn.execute(
-                """UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL,
-                status='complete',stage=NULL,error_code=NULL,retryable=0,
-                report_expires_at=MIN(COALESCE(report_expires_at,?),?)
-                WHERE id=? AND owner_user_id=? AND study_id=?""",
-                (fact["at"], fact["at"], fact["objectId"], fact["ownerUserId"], fact["studyId"]),
-            )
-            conn.execute(
-                "UPDATE wb_research_usage SET outcome='complete' WHERE job_id=? AND owner_user_id=?",
-                (fact["objectId"], fact["ownerUserId"]),
+                "DELETE FROM wb_research_jobs WHERE id=? AND owner_user_id=? AND study_id=?",
+                (fact["objectId"], fact["ownerUserId"], fact["studyId"]),
             )
 
     def _replay(self, conn):
@@ -313,27 +301,32 @@ class ResearchStore(DeliveryStoreMixin):
         now = self.clock()
         self._replay(conn)
         expired = conn.execute(
-            "SELECT * FROM wb_research_jobs WHERE report_expires_at<=? AND report_json IS NOT NULL",
+            "SELECT report_id,owner_user_id,study_id FROM wb_research_reports WHERE archived_at IS NULL AND delete_requested_at IS NULL AND user_readable_until<=? ORDER BY user_readable_until,report_id LIMIT 100",
             (now,),
         ).fetchall()
         for row in expired:
-            self._journal_fact(
-                conn,
-                "report",
-                row["id"],
-                row["owner_user_id"],
-                row["study_id"],
-                "expired",
-                at=row["report_expires_at"],
+            conn.execute(
+                "UPDATE wb_research_reports SET archive_state='archived',archived_at=?,updated_at=? WHERE report_id=? AND delete_requested_at IS NULL",
+                (now, now, row["report_id"]),
             )
+            self._audit(
+                conn,
+                "system",
+                "report.archive",
+                row["study_id"],
+                row["report_id"],
+                target=row["owner_user_id"],
+                system=True,
+            )
+        # Natural parent/history expiry is not a deletion fact and never purges a report.
         studies = conn.execute(
-            """SELECT * FROM wb_research_studies s WHERE updated_at<=?
-            AND NOT EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=s.id
-                AND (j.status IN ('queued','running') OR (j.report_json IS NOT NULL AND j.report_expires_at>?)))""",
+            """SELECT id FROM wb_research_studies s WHERE updated_at<=?
+            AND NOT EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=s.id AND j.status IN ('queued','running'))
+            AND NOT EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.study_id=s.id AND r.delete_requested_at IS NULL AND r.user_readable_until>?)""",
             (now - self.config.study_retention_seconds, now),
         ).fetchall()
         for row in studies:
-            self._journal_fact(conn, "study", row["id"], row["owner_user_id"], row["id"], "expired")
+            conn.execute("DELETE FROM wb_research_studies WHERE id=?", (row["id"],))
         conn.execute(
             "DELETE FROM wb_research_audit WHERE at<=?",
             (now - self.config.audit_retention_seconds,),
@@ -358,7 +351,7 @@ class ResearchStore(DeliveryStoreMixin):
             raise missing()
         protected = conn.execute(
             """SELECT 1 FROM wb_research_jobs WHERE study_id=? AND
-            (status IN ('queued','running') OR (report_json IS NOT NULL AND report_expires_at>?)) LIMIT 1""",
+            (status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=wb_research_jobs.report_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?)) LIMIT 1""",
             (study_id, self.clock()),
         ).fetchone()
         if (
@@ -371,7 +364,7 @@ class ResearchStore(DeliveryStoreMixin):
     def _job(self, conn, owner, study_id, job_id):
         self._study(conn, owner, study_id)
         row = conn.execute(
-            "SELECT * FROM wb_research_jobs WHERE id=? AND study_id=? AND owner_user_id=?",
+            JOB_SELECT + "WHERE j.id=? AND j.study_id=? AND j.owner_user_id=?",
             (job_id, study_id, owner),
         ).fetchone()
         if row is None:
@@ -380,34 +373,40 @@ class ResearchStore(DeliveryStoreMixin):
 
     def _study_payload(self, conn, row):
         now = self.clock()
-        counts = conn.execute(
-            """SELECT COALESCE(SUM(status='complete' AND report_json IS NOT NULL AND report_expires_at>?),0),
-            COALESCE(SUM(status IN ('queued','running')),0),MAX(report_expires_at)
-            FROM wb_research_jobs WHERE study_id=?""",
-            (now, row["id"]),
+        reports = conn.execute(
+            "SELECT COUNT(*),MAX(user_readable_until) FROM wb_research_reports WHERE study_id=? AND owner_user_id=? AND content_state='ready' AND delete_requested_at IS NULL AND user_readable_until>?",
+            (row["id"], row["owner_user_id"], now),
         ).fetchone()
-        expires = max(row["updated_at"] + self.config.study_retention_seconds, counts[2] or 0)
+        active = conn.execute(
+            "SELECT COUNT(*) FROM wb_research_jobs WHERE study_id=? AND status IN ('queued','running')",
+            (row["id"],),
+        ).fetchone()[0]
+        expires = max(row["updated_at"] + self.config.study_retention_seconds, reports[1] or 0)
         return dict(
             id=row["id"],
             name=row["name"],
             description=row["description"],
             createdAt=_iso(row["created_at"]),
             updatedAt=_iso(row["updated_at"]),
-            expiresAt=None if counts[1] else _iso(expires),
-            reportCount=counts[0],
-            activeJobCount=counts[1],
+            expiresAt=None if active else _iso(expires),
+            reportCount=reports[0],
+            activeJobCount=active,
         )
 
     def _job_payload(self, row):
+        values = dict(row)
+        cutoff = values.get("user_readable_until")
         readable = (
             row["status"] == "complete"
-            and row["report_json"] is not None
-            and row["report_expires_at"] > self.clock()
+            and values.get("report_content_state") == "ready"
+            and values.get("delete_requested_at") is None
+            and cutoff is not None
+            and cutoff > self.clock()
         )
+        archived = cutoff is not None and cutoff <= self.clock()
         prefix = f"/api/research/studies/{row['study_id']}/jobs/{row['id']}"
-        formats = {fmt: f"{prefix}/report.{fmt}" for fmt in ("html", "json")} if readable else {}
-        if readable and row["pdf"] is not None:
-            formats["pdf"] = f"{prefix}/report.pdf"
+        available = (values.get("report_formats") or "").split(",")
+        formats = {fmt: f"{prefix}/report.{fmt}" for fmt in available if fmt} if readable else {}
         return dict(
             id=row["id"],
             studyId=row["study_id"],
@@ -422,7 +421,14 @@ class ResearchStore(DeliveryStoreMixin):
             updatedAt=_iso(row["updated_at"]),
             finishedAt=_iso(row["finished_at"]),
             generatedAt=_iso(row["finished_at"]) if row["status"] == "complete" else None,
-            reportExpiresAt=_iso(row["report_expires_at"]),
+            reportExpiresAt=_iso(cutoff or row["report_expires_at"]),
+            reportId=row["report_id"],
+            userReadableUntil=_iso(cutoff),
+            reportArchived=archived,
+            deleteState="pending" if values.get("delete_requested_at") else None,
+            quality=json.loads(values["quality_summary_json"])
+            if values.get("quality_summary_json")
+            else None,
             reportExpired=row["status"] == "complete" and not readable,
             reportVersion=row["report_version"],
             synthesisStatus=row["synthesis_status"],
@@ -509,7 +515,7 @@ class ResearchStore(DeliveryStoreMixin):
             # SQL filters owner and visibility before returning any row to the caller.
             predicate = """owner_user_id=? AND instr(lower(name),lower(?))>0 AND
             (updated_at>? OR EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=wb_research_studies.id
-            AND (j.status IN ('queued','running') OR (j.report_json IS NOT NULL AND j.report_expires_at>?))))"""
+            AND (j.status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=j.report_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?))))"""
             args = (owner, search, self.clock() - self.config.study_retention_seconds, self.clock())
             total = conn.execute(
                 f"SELECT COUNT(*) FROM wb_research_studies WHERE {predicate}", args
@@ -596,6 +602,8 @@ class ResearchStore(DeliveryStoreMixin):
         ready=True,
     ):
         query = self._query(query, days)
+        if len(_json(model).encode()) > 4096:
+            raise ResearchError("policy_unavailable", "生成配置身份过长，请联系管理员。", 503)
         body = dict(studyId=study_id, query=query, days=days, retryOf=retry_of)
         with self._connection(write=True) as conn:
             member = self._member(conn, user)
@@ -619,8 +627,8 @@ class ResearchStore(DeliveryStoreMixin):
                     raise ResearchError("idempotency_conflict", "重试需保留原问题和检索时间。")
             fingerprint = _hash(dict(query=query.casefold(), days=days))
             existing = conn.execute(
-                """SELECT * FROM wb_research_jobs WHERE owner_user_id=? AND study_id=?
-                AND fingerprint=? AND status IN ('queued','running') ORDER BY created_at,id LIMIT 1""",
+                JOB_SELECT
+                + "WHERE j.owner_user_id=? AND j.study_id=? AND j.fingerprint=? AND j.status IN ('queued','running') ORDER BY j.created_at,j.id LIMIT 1",
                 (owner, study_id, fingerprint),
             ).fetchone()
             if existing:
@@ -686,6 +694,10 @@ class ResearchStore(DeliveryStoreMixin):
                 ),
             )
             conn.execute(
+                "UPDATE wb_research_jobs SET study_name_snapshot=? WHERE id=?",
+                (study["name"], job_id),
+            )
+            conn.execute(
                 "UPDATE wb_research_studies SET next_number=next_number+1,updated_at=? WHERE id=?",
                 (now, study_id),
             )
@@ -727,7 +739,8 @@ class ResearchStore(DeliveryStoreMixin):
                 (owner, study_id),
             ).fetchone()[0]
             rows = conn.execute(
-                "SELECT * FROM wb_research_jobs WHERE owner_user_id=? AND study_id=? ORDER BY number DESC LIMIT ? OFFSET ?",
+                JOB_SELECT
+                + "WHERE j.owner_user_id=? AND j.study_id=? ORDER BY j.number DESC LIMIT ? OFFSET ?",
                 (owner, study_id, limit, offset),
             ).fetchall()
             return dict(
@@ -735,21 +748,26 @@ class ResearchStore(DeliveryStoreMixin):
             )
 
     def artifacts(self, user, study_id, job_id, *, raw_json=False):
-        with self._connection(write=True) as conn:
-            owner = _field(self._member(conn, user), "user_id")
-            row = self._job(conn, owner, study_id, job_id)
-            if row["status"] != "complete":
-                raise ResearchError("report_not_ready", "报告尚未生成，请稍后查看。")
-            if row["report_json"] is None or row["report_expires_at"] <= self.clock():
-                raise ResearchError(
-                    "report_expired", "报告文件已到期，生成历史仍按研究期限保留。", 410
-                )
-            self._audit(conn, owner, "report.read", study_id, job_id)
-            return (
-                (row["report_json"] if raw_json else json.loads(row["report_json"])),
-                row["html"],
-                row["pdf"],
+        """Compatibility helper for offline callers. HTTP only opens a selected format."""
+        result = []
+        for fmt in ("json", "html", "pdf"):
+            try:
+                stream, _ = self.open_artifact(user, job_id, fmt, study_id=study_id)
+            except ResearchError as exc:
+                if fmt == "pdf" and exc.code == "format_unavailable":
+                    result.append(None)
+                    continue
+                raise
+            with stream:
+                raw = stream.read()
+            result.append(
+                raw
+                if fmt == "pdf"
+                else raw.decode("utf-8")
+                if fmt == "html" or raw_json
+                else json.loads(raw)
             )
+        return tuple(result)
 
     def delete_job(self, user, study_id, job_id):
         with self._connection(write=True) as conn:
@@ -847,4 +865,7 @@ class ResearchStore(DeliveryStoreMixin):
 
     def healthcheck(self):
         with self._connection() as conn:
-            return conn.execute("SELECT version FROM wb_research_meta").fetchone()[0] == 2
+            return (
+                conn.execute("SELECT version FROM wb_research_meta").fetchone()[0]
+                == ARCHIVE_SCHEMA_VERSION
+            )

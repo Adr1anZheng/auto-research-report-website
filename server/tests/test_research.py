@@ -23,7 +23,8 @@ from research_workbench.research import (
     ResearchService,
     ResearchStore,
 )
-from research_workbench.research.engine_client import EngineClient, EngineError
+from research_workbench.research.artifact_client import EngineClient
+from research_workbench.research.engine_client import EngineError
 
 SECRET = "PRIVATE_QUESTION_928347"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -102,7 +103,7 @@ def env(tmp_path):
         path,
         member_resolver=resolver,
         clock=lambda: clock[0],
-        config=ResearchConfig(report_retention_seconds=100, study_retention_seconds=200),
+        config=ResearchConfig(study_retention_seconds=180 * 86400),
     )
     client = EngineClient(EngineConfig(engine.origin, TOKEN, CONFIG))
     dispatcher = RemoteDispatcher(store, client, clock=lambda: clock[0])
@@ -474,15 +475,21 @@ def test_delete_expire_and_older_backup_replay_never_revive_late_result(env, tmp
     assert restored.usage("A")["accepted"] == 1
     second = env.job(study, query="second")
     env.finish(second)
-    env.clock[0] += 101
-    error("report_expired", lambda: env.store.artifacts("A", study["id"], second["id"]))
+    env.clock[0] += 30 * 86400 + 1
+    error("report_archived", lambda: env.store.artifacts("A", study["id"], second["id"]))
     env.store.prune()
     assert env.store.get_job("A", study["id"], second["id"])["reportExpired"]
     env.store.delete_study("A", study["id"])
     for _ in range(3):
         env.tick()
     assert env.store.list_studies("A")["total"] == 0
-    assert env.store.usage("A")["accepted"] == 2
+    with sqlite3.connect(env.store.path) as c:
+        assert (
+            c.execute("SELECT COUNT(*) FROM wb_research_usage WHERE owner_user_id='A'").fetchone()[
+                0
+            ]
+            == 2
+        )
 
 
 def test_existing_report_and_login_revocation_work_while_engine_offline(env):
@@ -524,6 +531,27 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
         )
 
     config = ResearchConfig(deletion_journal=journal)
+    from research_workbench.archive_contract import ArchiveMigrationRequired
+    from research_workbench.research.catalog_migration import (
+        finalize_legacy_catalog,
+        stage_legacy_catalog,
+        verify_legacy_catalog,
+    )
+
+    path.chmod(0o600)
+    journal.chmod(0o600)
+    tmp_path.chmod(0o700)
+    with pytest.raises(ArchiveMigrationRequired):
+        ResearchStore(path, member_resolver=resolver, config=config)
+    stage_legacy_catalog(
+        path, tmp_path / "report-artifacts", deletion_journal=journal, now=manifest["clock"]
+    )
+    assert (
+        verify_legacy_catalog(
+            path, tmp_path / "report-artifacts", deletion_journal=journal, now=manifest["clock"]
+        )["reports"]
+        == 3
+    )
     store = ResearchStore(
         path, member_resolver=resolver, config=config, clock=lambda: manifest["clock"]
     )
@@ -544,7 +572,7 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
         assert c.execute("PRAGMA user_version").fetchone()[0] == 37
         assert c.execute("SELECT COUNT(*) FROM wb_research_deliveries").fetchone()[0] == 0
         for table, digest in manifest["tableHashes"].items():
-            if table == "wb_research_meta":
+            if table in {"wb_research_meta", "wb_research_jobs", "wb_research_audit"}:
                 continue
             assert (
                 hashlib.sha256(
@@ -554,6 +582,19 @@ def test_old_fixed_program_database_preserves_ids_report_bytes_usage_and_confirm
                 ).hexdigest()
                 == digest
             )
+    for label in ("Legacy first", "Legacy second"):
+        report = store.artifacts("A", manifest["studyA"], manifest[label], raw_json=True)
+        assert report[0] and report[1] and report[2]
+    finalize_legacy_catalog(
+        path, tmp_path / "report-artifacts", deletion_journal=journal, now=manifest["clock"]
+    )
+    with sqlite3.connect(path) as c:
+        assert (
+            c.execute(
+                "SELECT count(*) FROM wb_research_jobs WHERE report_json IS NOT NULL OR html IS NOT NULL OR pdf IS NOT NULL"
+            ).fetchone()[0]
+            == 0
+        )
     # A legacy active attempt is never guessed to be an unexecuted remote request.
     with sqlite3.connect(path) as c:
         c.execute(
