@@ -114,6 +114,55 @@ describe("member workbench interactions using controlled fixtures", () => {
     expect(screen.getByText("PDF 暂不可用，HTML 仍可阅读和下载。")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "返回研究" }));
     await screen.findByText("第二份报告问题"); expect(screen.getByText("第一份报告问题")).toBeTruthy();
   });
+  it.each(["html", "pdf", "json"] as const)("downloads only the chosen %s file from its own card without opening the report or clearing a draft", async format => {
+    jobs[0] = { ...jobs[0], report: { html: "/api/research/studies/s1/jobs/j1/report.html", pdf: "/api/research/studies/s1/jobs/j1/report.pdf", json: "/api/research/studies/s1/jobs/j1/report.json" } };
+    hook = path => path === "/api/research/studies/s1/jobs/j1/report.pdf" ? Promise.resolve(new Response("%PDF-1.7 controlled file", { headers: { "content-type": "application/pdf" } })) : undefined;
+    const saved: HTMLAnchorElement[] = []; vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function(this: HTMLAnchorElement) { saved.push(this); });
+    show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "下载时保留的草稿" } });
+    const card = within(screen.getByTestId("job-j1")); fireEvent.click(card.getByLabelText("生成记录 #1 更多操作"));
+    const button = card.getByRole("button", { name: `下载 ${format.toUpperCase()}` }); fireEvent.click(button); fireEvent.click(button);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].download).toBe(`report-j1.${format}`);
+    expect(fetcher.mock.calls.filter(([path]) => path.includes("/report.")).map(([path]) => path)).toEqual([`/api/research/studies/s1/jobs/j1/report.${format}`]);
+    expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.getByDisplayValue("下载时保留的草稿")).toBeTruthy(); expect(card.getByText("第一份报告问题")).toBeTruthy(); expect(charged).toBe(2);
+    expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
+  });
+  it("shows only existing formats and no downloads for expired, deleting or failed records", async () => {
+    jobs = [
+      { ...jobs[0], reportExpired: true },
+      { ...jobs[1], deleteState: "pending" },
+      makeJob("failed-download", "s1", "失败记录没有下载", 3, "failed"),
+      { ...makeJob("html-only", "s1", "只有 HTML 的报告", 4), report: { html: "/api/research/studies/s1/jobs/html-only/report.html" } },
+    ];
+    show(); await screen.findByText("只有 HTML 的报告");
+    for (const [id, number] of [["j1", 1], ["j2", 2], ["failed-download", 3]] as const) {
+      const card = within(screen.getByTestId(`job-${id}`)); fireEvent.click(card.getByLabelText(`生成记录 #${number} 更多操作`));
+      expect(card.queryByRole("button", { name: /下载/ })).toBeNull();
+    }
+    const card = within(screen.getByTestId("job-html-only")); fireEvent.click(card.getByLabelText("生成记录 #4 更多操作"));
+    expect(card.getByRole("button", { name: "下载 HTML" })).toBeTruthy(); expect(card.queryByRole("button", { name: "下载 JSON" })).toBeNull(); expect(card.queryByRole("button", { name: "下载 PDF" })).toBeNull();
+    expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false);
+  });
+  it.each(["deadline", "session"] as const)("discards a pending card download after its %s becomes invalid", async reason => {
+    let now = Date.parse("2026-11-28T00:00:00Z"); vi.spyOn(Date, "now").mockImplementation(() => now);
+    const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    let resolve!: (response: Response) => void; hook = path => path === "/api/research/studies/s1/jobs/j1/report.html" ? new Promise(done => resolve = done) : undefined;
+    show(); await screen.findByText("第二份报告问题"); const card = within(screen.getByTestId("job-j1")); fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(card.getByRole("button", { name: "下载 HTML" }));
+    await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    if (reason === "deadline") now = Date.parse(jobs[0].userReadableUntil!);
+    else { sessionStatus = 401; fireEvent(window, new Event("focus")); await screen.findByRole("link", { name: "使用 GitHub 登录" }); }
+    await act(async () => { resolve(new Response("<h1>late controlled file</h1>", { headers: { "content-type": "text/html" } })); });
+    expect(saved).not.toHaveBeenCalled(); expect(URL.createObjectURL).not.toHaveBeenCalled();
+    if (reason === "deadline") expect(card.getByText("已到期并存档")).toBeTruthy();
+  });
+  it("respects server archival rejection without saving a file or keeping download choices", async () => {
+    hook = path => path === "/api/research/studies/s1/jobs/j1/report.html" ? Promise.resolve(json({ detail: { code: "report_archived", message: "受控报告已归档" } }, 410)) : undefined;
+    const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    show(); await screen.findByText("第二份报告问题"); const card = within(screen.getByTestId("job-j1"));
+    fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(card.getByRole("button", { name: "下载 HTML" }));
+    await card.findByText(/报告已到期并存档/); expect(saved).not.toHaveBeenCalled();
+    fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); expect(card.queryByRole("button", { name: /下载/ })).toBeNull();
+  });
   it("retries a failed generation in the original study without deleting older reports", async () => {
     jobs.push(makeJob("failed", "s1", "失败的问题", 3, "failed")); show(); await screen.findByText("失败的问题"); fireEvent.click(screen.getByRole("button", { name: "重试（计一次生成）" }));
     await waitFor(() => expect(jobs).toHaveLength(4)); expect(studies).toHaveLength(2); expect(jobs[3].studyId).toBe("s1"); expect(screen.getByText("第一份报告问题")).toBeTruthy();

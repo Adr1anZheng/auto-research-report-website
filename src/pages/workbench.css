@@ -148,8 +148,10 @@
 .wb-job-more summary { display: flex; align-items: center; justify-content: center; width: 2.75rem; min-height: 2.75rem; list-style: none; cursor: pointer; border: 1px solid var(--border-default, #d0ded5); border-radius: .5rem; color: var(--ink-secondary, #54665e); }
 .wb-job-more summary::-webkit-details-marker { display: none; }
 .wb-job-more[open] summary { background: var(--brand-soft, #eaf4ee); }
-.wb-job-menu { position: absolute; z-index: 25; right: 0; top: calc(100% + .3rem); min-width: 12rem; max-width: calc(100vw - 2rem); padding: .35rem; border: 1px solid var(--border-strong, #baccc2); border-radius: .55rem; background: var(--bg-surface, #fff); box-shadow: 0 8px 24px #14271f26; }
+.wb-job-menu { display: grid; gap: .2rem; position: absolute; z-index: 25; right: 0; top: calc(100% + .3rem); min-width: 12rem; max-width: calc(100vw - 2rem); padding: .35rem; border: 1px solid var(--border-strong, #baccc2); border-radius: .55rem; background: var(--bg-surface, #fff); box-shadow: 0 8px 24px #14271f26; }
 .wb-job-menu button { width: 100%; }
+.workbench .wb-job-menu button { justify-content: flex-start; border-color: transparent; }
+.workbench .wb-job-menu .wb-job-delete { border-top-color: var(--border-default, #d0ded5); }
 .wb-report-range { display: block; margin-top: .25rem; }
 .wb-report-quality { padding: .75rem 0; border-top: 1px solid var(--border-default, #d0ded5); }
 .wb-report-quality ul { padding-left: 1.25rem; }

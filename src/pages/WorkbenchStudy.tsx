@@ -118,7 +118,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
       </form></section>
       <section className="wb-card wb-history" aria-labelledby="wb-history-title"><div className="wb-section-heading"><h3 id="wb-history-title">报告与生成记录</h3><button className="wb-refresh" aria-label="刷新状态" title="刷新状态" onClick={() => setRefresh((v) => v + 1)}><RefreshCw size={17} aria-hidden="true" /></button></div>
         {!jobs.length && <p className="wb-empty">这项研究还没有报告。填写上方内容后可生成第一份。</p>}
-        <ol className="wb-job-list">{jobs.filter(job => !deletedReports.has(job.reportId ?? job.id)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number).map((job) => <WorkbenchJobCard key={job.id} job={job} available={available} busy={busy} interrupted={!!error}
+        <ol className="wb-job-list">{jobs.filter(job => !deletedReports.has(job.reportId ?? job.id)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number).map((job) => <WorkbenchJobCard key={job.id} api={api} job={job} available={available} busy={busy} interrupted={!!error}
           retryDisabled={!available || !!operation || unavailableQuota} onOpen={() => openJob(job.id)} onRemove={() => setRemove(job)} onRetry={() => onGenerate(undefined, job.id)} />)}</ol>
         {jobs.length < total && <button disabled={busy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
       </section></>}
