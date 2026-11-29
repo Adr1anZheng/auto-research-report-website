@@ -225,3 +225,5 @@
 .wb-research-filters input, .wb-research-filters select { min-height: 2.75rem; max-width: 100%; padding: .5rem .6rem; border: 1px solid var(--border-default, #d0ded5); border-radius: .4rem; background: var(--bg-surface, #fff); color: inherit; font: inherit; }
 .wb-research-filters select { max-width: 18rem; }
 @media (max-width: 600px) { .wb-research-filters > label { flex: 1 1 9rem; } .wb-research-filters input, .wb-research-filters select { width: 100%; } }
+
+.wb-record-report { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-default, #d0ded5); }
