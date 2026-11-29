@@ -12,7 +12,7 @@ export default function WorkbenchAdminResearch({ api, available }: { api: Workbe
   const [members, setMembers] = useState<Member[]>([]), [memberCursor, setMemberCursor] = useState<number>(), [memberBusy, setMemberBusy] = useState(false), [memberError, setMemberError] = useState("");
   const [selected, setSelected] = useState<{ type: "record" | "report"; id: string }>(), [record, setRecord] = useState<AdminRecord>(), [report, setReport] = useState<AdminReport>(), [detailError, setDetailError] = useState("");
   const [expandedRecord, setExpandedRecord] = useState<string>();
-  useEffect(() => { setExpandedRecord(undefined); }, [selected, available]);
+  useEffect(() => { setExpandedRecord(available && selected?.type === "record" ? selected.id : undefined); }, [selected, available]);
   const alive = useRef(true), epoch = useRef(0), listController = useRef<AbortController | undefined>(undefined), memberController = useRef<AbortController | undefined>(undefined);
   useEffect(() => { alive.current = true; return () => { alive.current = false; epoch.current++; listController.current?.abort(); memberController.current?.abort(); }; }, []);
   useEffect(() => {
@@ -79,7 +79,7 @@ export default function WorkbenchAdminResearch({ api, available }: { api: Workbe
           {expandedRecord === record.id && <section className="wb-record-report" id={`wb-record-report-${record.id}`} aria-label="本条记录的报告"><InlineAdminReport key={record.reportId} api={api} id={record.reportId} available={available} /></section>}</> : <p className="wb-meta">尚无报告。</p>}</>
         : report ? <><p className="wb-meta">所属成员：{report.githubLogin ? "@" + report.githubLogin : report.userId} · 原研究：{report.studyName || report.studyId}</p><AdminReportContent api={api} report={report} available={available} /></>
           : <Notice>正在读取记录…</Notice>}
-    </section> : kind === "records" ? records.length ? <AllGenerationTable entries={records.map(row => ({ ...row, ownerId: row.userId, error: row.status === "failed" ? generationFailureLabel(row.errorCode) : undefined }))} available={available} onReport={id => setSelected({type:"report",id})} onRecord={id => setSelected({type:"record",id})} /> : !loading && !error && <p className="wb-empty">当前筛选没有生成记录</p>
+    </section> : kind === "records" ? records.length ? <AllGenerationTable entries={records.map(row => ({ ...row, ownerId: row.userId, error: row.status === "failed" ? generationFailureLabel(row.errorCode) : undefined }))} available={available} onRecord={id => setSelected({type:"record",id})} /> : !loading && !error && <p className="wb-empty">当前筛选没有生成记录</p>
       : reports.length ? <ReportArchiveTable entries={reports.map(row => ({ ...row, ownerId:row.userId, readableUntil:row.userReadableUntil, archived:row.reportArchived, contentReady:row.contentState === "ready" }))} available={available} onReport={id => setSelected({type:"report",id})} /> : !loading && !error && <p className="wb-empty">当前筛选没有报告</p>}
     {loading && <Notice>正在读取{kind === "records" ? "生成记录" : "报告存档"}…</Notice>}{!selected && cursor && <button disabled={!available || loading} onClick={() => void more()}>加载更多</button>}
   </section>;

@@ -97,12 +97,14 @@ describe("owner archive lifecycle views",()=>{
   });
 });
 describe("explicit read-only admin records and reports",()=>{
-  it("expands the report below the same record and preserves its question, metadata, stages and filters", async () => {
+  it("opens a record and its report together from one action and preserves its question, metadata, stages and filters", async () => {
     await administration(); fireEvent.change(screen.getByLabelText("研究编号", { exact: true }), { target: { value: "s-old" } });
-    fireEvent.click(within(screen.getByTestId("admin-generation-j-complete")).getByRole("button", { name: "查看记录" }));
+    const row = within(screen.getByTestId("admin-generation-j-complete")); expect(row.getAllByRole("button")).toHaveLength(1);
+    expect(row.queryByRole("button", { name: "查看报告" })).toBeNull(); expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false);
+    fireEvent.click(row.getByRole("button", { name: "查看详情" }));
     const question = await screen.findByRole("region", { name: "提问内容" }); expect(within(question).getByText("真实complete提问")).toBeTruthy();
     const stages = screen.getByText("执行阶段记录").closest("details")!; fireEvent.click(within(stages).getByText("执行阶段记录"));
-    fireEvent.click(screen.getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览");
+    await screen.findByTitle("当前报告预览");
     expect(screen.getByRole("region", { name: "提问内容" })).toBe(question); expect(stages.open).toBe(true);
     expect(screen.getByText("@controlled-b")).toBeTruthy(); expect(screen.getByText("他人的研究")).toBeTruthy();
     expect((screen.getByLabelText("研究编号", { exact: true }) as HTMLInputElement).value).toBe("s-old");
@@ -115,8 +117,8 @@ describe("explicit read-only admin records and reports",()=>{
   });
   it("retries an inline report read without replacing or reloading the record", async () => {
     let attempts = 0; hook = path => path === "/api/admin/research/reports/r1" && attempts++ === 0 ? Promise.reject(new TypeError("controlled report metadata unavailable")) : undefined;
-    await administration(); fireEvent.click(within(screen.getByTestId("admin-generation-j-complete")).getByRole("button", { name: "查看记录" }));
-    const question = await screen.findByRole("region", { name: "提问内容" }); fireEvent.click(screen.getByRole("button", { name: "查看报告" }));
+    await administration(); fireEvent.click(within(screen.getByTestId("admin-generation-j-complete")).getByRole("button", { name: "查看详情" }));
+    const question = await screen.findByRole("region", { name: "提问内容" });
     await screen.findByRole("button", { name: "重新读取报告信息" }); expect(screen.getByRole("region", { name: "提问内容" })).toBe(question);
     fireEvent.click(screen.getByRole("button", { name: "重新读取报告信息" })); await screen.findByTitle("当前报告预览");
     expect(screen.getByRole("region", { name: "提问内容" })).toBe(question);
@@ -124,8 +126,8 @@ describe("explicit read-only admin records and reports",()=>{
   });
   it("discards a collapsed report's late content and clears an expanded report when admin access is lost", async () => {
     let resolve!: (response: Response) => void; hook = path => path === "/api/admin/research/reports/r1/report.html" ? new Promise(done => resolve = done) : undefined;
-    await administration(); fireEvent.click(within(screen.getByTestId("admin-generation-j-complete")).getByRole("button", { name: "查看记录" }));
-    await screen.findByRole("region", { name: "提问内容" }); fireEvent.click(screen.getByRole("button", { name: "查看报告" }));
+    await administration(); fireEvent.click(within(screen.getByTestId("admin-generation-j-complete")).getByRole("button", { name: "查看详情" }));
+    await screen.findByRole("region", { name: "提问内容" });
     await waitFor(() => expect(resolve).toBeTypeOf("function")); fireEvent.click(screen.getByRole("button", { name: "收起报告" }));
     await act(async () => { resolve(new Response("<h1>late controlled report</h1>", { headers: { "content-type": "text/html" } })); });
     expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.getByRole("region", { name: "提问内容" })).toBeTruthy();
@@ -134,7 +136,7 @@ describe("explicit read-only admin records and reports",()=>{
     expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.queryByText("真实complete提问")).toBeNull();
   });
   it("shows retained failed questions with no invented report and reads their real detail",async()=>{
-    await administration();const row=within(screen.getByTestId("admin-generation-j-failed"));expect(row.getByText("失败时的提问")).toBeTruthy();expect(row.queryByRole("button",{name:"查看报告"})).toBeNull();fireEvent.click(row.getByRole("button",{name:"查看记录"}));
+    await administration();const row=within(screen.getByTestId("admin-generation-j-failed"));expect(row.getByText("失败时的提问")).toBeTruthy();expect(row.queryByRole("button",{name:"查看报告"})).toBeNull();fireEvent.click(row.getByRole("button",{name:"查看详情"}));
     await screen.findByText(/服务重启中断了生成/);expect(fetcher.mock.calls.some(([path])=>path.includes("/report."))).toBe(false);expect(within(screen.getByRole("region",{name:"研究记录与存档"})).queryByRole("button",{name:/删除|重试（/})).toBeNull();
   });
   it("reads another disabled member's cold report through only the admin namespace",async()=>{
