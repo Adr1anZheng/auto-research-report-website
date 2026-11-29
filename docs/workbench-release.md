@@ -61,6 +61,19 @@ IDs and controlled-identity limitation separately from production configuration.
 Check the following against the composed backend, in addition to the frontend
 interaction suite:
 
+- The shared header offers compact "GitHub 登录" on all public-content and
+  research routes when anonymous, and the existing account menu when signed in.
+  Keep the research page's separate "使用 GitHub 登录" action. Check desktop and
+  mobile home, reports, topics, MOD and research pages, including callback return,
+  failure notices, revocation and sign-out outside the research route.
+- In the same-origin workbench, login safely returns to the initiating local
+  route or original research context. On Pages it uses only a configured,
+  approved fixed HTTPS workbench origin: no Pages session/auth calls, no
+  cross-origin session reads, no anonymous engine or temporary-origin fallback.
+  An unconfigured origin stays safe without claiming a shared Pages cookie.
+- The research guest notice is exactly "研究查询须由管理员开通，访客无权限使用。".
+  Remove the old public-content explanation without moving it elsewhere;
+  anonymous access to the actual public pages remains available.
 - An anonymous direct visit to administration requires login; an ordinary
   member cannot see the admin menu or load admin data. The admin APIs still
   reject that member directly. An administrator cannot fetch another member's
