@@ -198,6 +198,9 @@ class WireFaults:
         self.offline = False
         self.corrupt = False
         self.gate_put = False
+        self.gate_ack = False
+        self.ack_received = threading.Event()
+        self.release_ack = threading.Event()
         self.received = threading.Event()
         self.release = threading.Event()
         self.calls = []
@@ -218,6 +221,9 @@ class WireFaults:
                     owner.gate_put = False
                     owner.received.set()
                     owner.release.wait(5)
+                if self.command == "POST" and self.path.endswith("/ack") and owner.gate_ack:
+                    owner.ack_received.set()
+                    owner.release_ack.wait(15)
                 with httpx.Client(base_url=engine.origin, trust_env=False, timeout=2) as client:
                     response = client.request(
                         self.command,
@@ -260,6 +266,7 @@ class WireFaults:
 
     def close(self):
         self.release.set()
+        self.release_ack.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
@@ -398,6 +405,9 @@ def test_lost_internal_receipt_does_not_duplicate_execution_or_charge(pair):
 
 def test_disable_during_unknown_delivery_cancels_before_late_accept_and_refunds_once(pair):
     a, m = pair["alice"], pair["admin"]
+    # Keep the cancelled state observable before the valid terminal ACK clears it.
+    # This gate affects only the controlled wire; production cleanup stays unchanged.
+    pair["wire"].gate_ack = True
     study = create_study(a)
     pair["wire"].gate_put = True
     identity = submit(a, study)
@@ -419,6 +429,8 @@ def test_disable_during_unknown_delivery_cancels_before_late_accept_and_refunds_
     pair["wire"].release.set()
     time.sleep(0.6)
     assert pair["engine"].get(identity)["started"] is False
+    assert pair["wire"].ack_received.wait(3)
+    pair["wire"].release_ack.set()
     enabled = m.patch("/api/admin/members/" + target, json={"status": "active"}, headers=headers(m))
     assert enabled.status_code == 200 and a.get(STUDIES).status_code in {401, 403}
     assert login(a, pair["provider"], "alice").status_code == 200

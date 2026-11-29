@@ -104,3 +104,31 @@ research repository. Missing or insufficient access fails that integration job
 explicitly; it is never reported as a passed test. The ordinary frontend checks
 still run, while Pages deployment additionally requires engine-integration success.
 This change creates no token and expands no existing token permission.
+
+## Operation records and filters
+
+The management operation table includes member creation (shown as 新增用户),
+disable, re-enable, and limit changes, alongside account and research lifecycle
+events. New member changes write member.disable, member.enable, or
+member.limits.update in the same transaction as the change. One request changing
+both status and limits records both facts. No-op updates record member.update
+with unchanged. Historical member.update rows remain generic: the service does
+not infer or backfill which setting was changed. Existing member.admit rows
+already mean a newly inserted member and are labelled 新增用户.
+
+GET /api/admin/audit keeps current administrator authorization and no-store.
+Optional filters are action (exact recorded action, or member for all member
+management), actor, target, result, from and until. Actor/target accept a stable
+member ID or current GitHub username, optionally prefixed with @; usernames
+match without case sensitivity. Only the Chinese value 系统 denotes a system
+actor, so a GitHub account named system remains filterable as a member.
+Result categories are success, failed, denied, unchanged and unknown; job.fail
+is a failure even when the audit insert result says ok.
+The from/until bounds require timezone-aware datetimes and mean inclusive start,
+exclusive end. The UI converts selected dates to their existing local-day range
+and includes the whole cutoff date. Invalid or reversed ranges are rejected.
+
+Filtering happens across both audit sources before total, limit and offset are
+calculated. Loading more uses the same filters. Responses contain operation
+metadata only, never question/report bodies, OAuth tokens or raw exceptions.
+No schema, retention policy, member permissions or usage accounting changed.

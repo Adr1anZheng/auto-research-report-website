@@ -309,7 +309,7 @@ def test_save_both_limits_keeps_original_target_usage_and_safe_audit(legacy):
     assert response.json()["member"]["active_job_limit"] == 2
     assert rows(database)["migration_unrelated_private_sentinel"] == before_history
     audit = rows(database)["wb_auth_audit"][-1]
-    assert audit[1:4] == (metadata["admin"]["user_id"], "member.update", target)
+    assert audit[1:4] == (metadata["admin"]["user_id"], "member.limits.update", target)
     assert audit[-1] == "success"
     assert metadata["tokens"]["admin"] not in str(audit)
     assert "controlled old private title" not in str(audit)

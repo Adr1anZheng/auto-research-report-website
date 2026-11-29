@@ -232,3 +232,16 @@ is not a browser API proposal and never returns report content. Existing owner
 isolation assertions remain; they are no longer described as a blanket ban on
 explicit administrator reads. Archive file/30-day/delete behavior and actual
 content audit require the separate T02/T04 integration tests.
+
+### Precise member operation facts
+
+The member admission transaction records member.admit only when a member is
+actually inserted; the management UI labels it 新增用户. Existing-member admission
+does not create a false new-member event. New status changes record member.disable
+or member.enable; changed daily/concurrency limits record member.limits.update.
+A patch containing both changed status and limits records both operations
+atomically. An unchanged patch records member.update / unchanged. Existing
+member.update history is retained without guessing the old patch.
+Audit records keep the actual operator and target member, without private
+question/report content, session secrets or access tokens. This adds operation
+values only and does not migrate the auth schema or restore revoked sessions.

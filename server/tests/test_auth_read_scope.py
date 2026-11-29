@@ -261,7 +261,12 @@ def test_principal_and_auth_audit_do_not_copy_private_text_or_session_secret(con
         audit = connection.execute(
             "SELECT actor_user_id,action,target_user_id,result FROM wb_auth_audit ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
-    assert audit == (contract["second_identity"]["user_id"], "member.update", target, "success")
+    assert audit == (
+        contract["second_identity"]["user_id"],
+        "member.limits.update",
+        target,
+        "success",
+    )
     secret = admin.cookies.get(contract["auth"]._name("session"))
     for private in ("CONTROLLED-PRIVATE-ALICE-TITLE", secret, "controlled-client-secret"):
         assert private not in str(audit)

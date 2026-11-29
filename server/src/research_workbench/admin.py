@@ -4,12 +4,6 @@ import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
-_SYSTEM_EVENTS = {
-    ("auth", "administrator.bootstrap"),
-    ("research", "job.complete"),
-    ("research", "job.fail"),
-}
-
 
 @contextmanager
 def _reader(database):
@@ -46,38 +40,100 @@ def with_member_logins(database, payload, row_key):
     }
 
 
-def audit_page(database, *, limit, offset):
-    """Preserve recorded facts, with explicit actor/target roles and real pagination."""
+def audit_page(
+    database,
+    *,
+    limit,
+    offset,
+    action=None,
+    actor=None,
+    target=None,
+    result=None,
+    from_at=None,
+    until_at=None,
+):
+    """Filter recorded facts before counting/paging; never inspect private content."""
+    if result not in {None, "success", "failed", "denied", "unchanged", "unknown"}:
+        raise ValueError("invalid audit result filter")
+    if from_at is not None and until_at is not None and from_at >= until_at:
+        raise ValueError("invalid audit date range")
     with _reader(database) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_research_audit)")}
         actor_kind = "actor_kind" if "actor_kind" in columns else "NULL"
-        target = "target_user_id" if "target_user_id" in columns else "NULL"
+        target_column = "target_user_id" if "target_user_id" in columns else "NULL"
         artifact_format = "artifact_format" if "artifact_format" in columns else "NULL"
+        source = f"""
+            WITH recorded AS (
+                SELECT 'auth' AS source,event_id AS id,actor_user_id AS userId,action,
+                       target_user_id AS targetUserId,NULL AS studyId,NULL AS jobId,
+                       created_at AS at,result,NULL AS actorKind,NULL AS artifactFormat
+                FROM wb_auth_audit
+                UNION ALL
+                SELECT 'research','research:' || sequence,actor_user_id,action,
+                       {target_column},study_id,job_id,at,result,{actor_kind},{artifact_format}
+                FROM wb_research_audit
+            ), classified AS (
+                SELECT *,CASE WHEN actorKind='system' OR (
+                    actorKind IS NULL AND (
+                        (source='auth' AND action='administrator.bootstrap') OR
+                        (source='research' AND action IN ('job.complete','job.fail'))
+                    )) THEN 1 ELSE 0 END AS is_system,
+                    CASE WHEN action='job.fail' OR result IN
+                        ('failed','oauth_failed','github_unavailable') THEN 'failed'
+                    WHEN result IN ('denied','member_not_allowed','member_disabled') THEN 'denied'
+                    WHEN result='unchanged' THEN 'unchanged'
+                    WHEN result IN ('ok','accepted','success','saved','complete') THEN 'success'
+                    ELSE 'unknown' END AS result_group
+                FROM recorded
+            ), facts AS (
+                SELECT *,CASE WHEN is_system=1 THEN NULL ELSE userId END AS actor_id,
+                    COALESCE(targetUserId,CASE WHEN is_system=1 AND source='research'
+                        THEN userId ELSE NULL END) AS target_id
+                FROM classified
+            )
+        """
+        joins = """FROM facts
+            LEFT JOIN wb_auth_members actor ON actor.user_id=facts.actor_id
+            LEFT JOIN wb_auth_members target ON target.user_id=facts.target_id"""
+        conditions, values = [], []
+        if action == "member":
+            conditions.append("facts.action LIKE 'member.%'")
+        elif action:
+            conditions.append("facts.action=?")
+            values.append(action)
+        if actor:
+            identity = actor.strip().removeprefix("@")
+            if identity == "系统":
+                conditions.append("facts.is_system=1")
+            else:
+                conditions.append("(facts.actor_id=? OR actor.github_login=? COLLATE NOCASE)")
+                values.extend((identity, identity))
+        if target:
+            identity = target.strip().removeprefix("@")
+            conditions.append("(facts.target_id=? OR target.github_login=? COLLATE NOCASE)")
+            values.extend((identity, identity))
+        if result:
+            conditions.append("facts.result_group=?")
+            values.append(result)
+        if from_at is not None:
+            conditions.append("facts.at>=?")
+            values.append(from_at)
+        if until_at is not None:
+            conditions.append("facts.at<?")
+            values.append(until_at)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        total = conn.execute(source + "SELECT COUNT(*) " + joins + where, values).fetchone()[0]
         rows = conn.execute(
-            f"""SELECT 'auth' AS source,event_id AS id,actor_user_id AS userId,action,
-               target_user_id AS targetUserId,NULL AS studyId,NULL AS jobId,
-               created_at AS at,result,NULL AS actorKind,NULL AS artifactFormat FROM wb_auth_audit
-               UNION ALL
-               SELECT 'research','research:' || sequence,actor_user_id,action,
-               {target},study_id,job_id,at,result,{actor_kind},{artifact_format} FROM wb_research_audit
-               ORDER BY at DESC,id LIMIT ? OFFSET ?""",
-            (limit, offset),
+            source
+            + """SELECT facts.*,actor.github_login AS actor_login,
+                target.github_login AS target_login """
+            + joins
+            + where
+            + " ORDER BY facts.at DESC,facts.id LIMIT ? OFFSET ?",
+            (*values, limit, offset),
         ).fetchall()
-        total = conn.execute(
-            "SELECT (SELECT COUNT(*) FROM wb_auth_audit) + (SELECT COUNT(*) FROM wb_research_audit)"
-        ).fetchone()[0]
-        identities = []
         events = []
         for row in rows:
-            explicit_kind = row["actorKind"]
-            system = explicit_kind == "system" or (
-                explicit_kind is None and (row["source"], row["action"]) in _SYSTEM_EVENTS
-            )
-            actor_id = None if system else row["userId"]
-            target_id = row["targetUserId"] or (
-                row["userId"] if system and row["source"] == "research" else None
-            )
-            identities.extend((actor_id, target_id))
             events.append(
                 {
                     **{
@@ -87,16 +143,18 @@ def audit_page(database, *, limit, offset):
                     "createdAt": datetime.fromtimestamp(row["at"], timezone.utc)
                     .isoformat()
                     .replace("+00:00", "Z"),
-                    "actorType": "system" if system else "member" if actor_id else "unknown",
-                    "actorUserId": actor_id,
-                    "targetUserId": target_id,
+                    "actorType": "system"
+                    if row["is_system"]
+                    else "member"
+                    if row["actor_id"]
+                    else "unknown",
+                    "actorUserId": row["actor_id"],
+                    "targetUserId": row["target_id"],
+                    "actorGithubLogin": row["actor_login"] or None,
+                    "targetGithubLogin": row["target_login"] or None,
                     "format": row["artifactFormat"],
                 }
             )
-        names = _member_logins(conn, identities)
-        for event in events:
-            event["actorGithubLogin"] = names.get(event["actorUserId"])
-            event["targetGithubLogin"] = names.get(event["targetUserId"])
     return {
         "events": events,
         "total": total,

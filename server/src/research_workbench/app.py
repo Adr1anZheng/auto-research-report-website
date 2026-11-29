@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import stat
 from contextlib import asynccontextmanager, closing, suppress
+from datetime import datetime
 from time import time
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -320,8 +321,33 @@ def create_app(
         user=Depends(require_admin),
         limit: int = Query(default=50, ge=1, le=100),
         offset: int = Query(default=0, ge=0, le=1000000),
+        action: str | None = Query(
+            default=None, min_length=1, max_length=80, pattern=r"^[a-z][a-z0-9_.]*$"
+        ),
+        actor: str | None = Query(default=None, min_length=1, max_length=81),
+        target: str | None = Query(default=None, min_length=1, max_length=81),
+        result: str | None = Query(
+            default=None, pattern=r"^(success|failed|denied|unchanged|unknown)$"
+        ),
+        from_time: datetime | None = Query(default=None, alias="from"),
+        until_time: datetime | None = Query(default=None, alias="until"),
     ):
-        return audit_page(config.database, limit=limit, offset=offset)
+        dates = (from_time, until_time)
+        if any(value is not None and value.utcoffset() is None for value in dates) or (
+            from_time is not None and until_time is not None and from_time >= until_time
+        ):
+            return error_response(422, "invalid_filter", "请选择有效且先后正确的起止日期。")
+        return audit_page(
+            config.database,
+            limit=limit,
+            offset=offset,
+            action=action,
+            actor=actor,
+            target=target,
+            result=result,
+            from_at=from_time.timestamp() if from_time is not None else None,
+            until_at=until_time.timestamp() if until_time is not None else None,
+        )
 
     @application.get("/research", include_in_schema=False)
     async def research_page():

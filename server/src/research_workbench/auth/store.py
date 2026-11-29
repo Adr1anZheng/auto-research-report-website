@@ -386,7 +386,21 @@ class AuthStore:
                     "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason='disabled' WHERE user_id=? AND revoked_at IS NULL",
                     (self.clock(), user_id),
                 )
-            self._audit(connection, actor, "member.update", user_id)
+            previous = _member(row)
+            events = []
+            if changes.get("status", previous.status) != previous.status:
+                events.append(
+                    "member.disable" if changes["status"] == "disabled" else "member.enable"
+                )
+            if any(
+                name in changes and changes[name] != getattr(previous, name)
+                for name in ("daily_generation_limit", "active_job_limit")
+            ):
+                events.append("member.limits.update")
+            for action in events:
+                self._audit(connection, actor, action, user_id)
+            if not events:
+                self._audit(connection, actor, "member.update", user_id, result="unchanged")
             return _member(
                 connection.execute(
                     f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE user_id=?", (user_id,)

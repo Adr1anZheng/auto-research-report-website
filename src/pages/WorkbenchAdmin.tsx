@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { WorkbenchError, errorMessage, isAbort, validUsageDay, type WorkbenchApi, type Member, type MemberResolution, type QueueItem, type AdminUsage, type AuditPage } from "./workbench-api";
+import { WorkbenchError, errorMessage, isAbort, validUsageDay, type WorkbenchApi, type Member, type MemberResolution, type QueueItem, type AdminUsage } from "./workbench-api";
 import { ConfirmDialog, Notice, listDateText } from "./workbench-ui";
-import { AuditTable, QueueTable, UsageTable } from "./WorkbenchAdminTables";
+import { QueueTable, UsageTable } from "./WorkbenchAdminTables";
 import { beijingDay } from "./workbench-admin-model";
 import WorkbenchAdminResearch from "./WorkbenchAdminResearch";
+import WorkbenchAudit from "./WorkbenchAudit";
 type MemberDraft = { daily: string; active: string; baselineDaily: number; baselineActive: number };
 type MemberResult = { error: boolean; message: string; uncertain?: boolean };
 type MemberPatch = { status?: string; daily_generation_limit?: number; active_job_limit?: number };
@@ -13,7 +14,7 @@ const titles: Record<Tab, string> = { members: "成员与额度", queue: "生成
 export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; available: boolean }) {
   const [tab, setTab] = useState<Tab>("members"), [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, setRevision] = useState(0);
   const [members, setMembers] = useState<Member[]>([]), [queue, setQueue] = useState<QueueItem[]>([]);
-  const [usage, setUsage] = useState<AdminUsage>(), [audit, setAudit] = useState<AuditPage>({ items: [] });
+  const [usage, setUsage] = useState<AdminUsage>();
   const [usageDay, setUsageDay] = useState(() => beijingDay()), [readAt, setReadAt] = useState<Partial<Record<Tab, string>>>({});
   const [login, setLogin] = useState(""), [resolution, setResolution] = useState<MemberResolution>(), [busy, setBusy] = useState(false), [moreBusy, setMoreBusy] = useState(false);
   const [toggle, setToggle] = useState<Member>();
@@ -37,14 +38,13 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
   useEffect(() => {
     const epoch = ++readEpoch.current, controller = new AbortController();
     readController.current = controller; moreController.current?.abort(); setMoreBusy(false);
-    if (tab === "research") { setLoading(false); setError(""); return () => controller.abort(); }
+    if (tab === "research" || tab === "audit") { setLoading(false); setError(""); return () => controller.abort(); }
     if (!available || (tab === "usage" && !validUsageDay(usageDay))) { setLoading(false); return () => controller.abort(); }
     setLoading(true); setError("");
     const current = () => alive.current && !controller.signal.aborted && epoch === readEpoch.current;
     const request = tab === "members" ? api.members(0, controller.signal).then((page) => { if (current()) { acceptMembers(page.items); setMemberOffset(page.nextOffset); } })
       : tab === "queue" ? api.queue(0, controller.signal).then((page) => { if (current()) { setQueue(page.items); setQueueTotal(page.total); } })
-      : tab === "usage" ? api.adminUsage(usageDay, controller.signal).then((page) => { if (current()) setUsage(page); })
-      : api.audit(0, controller.signal).then((page) => { if (current()) setAudit(page); });
+      : api.adminUsage(usageDay, controller.signal).then((page) => { if (current()) setUsage(page); });
     request.then(() => { if (current()) setReadAt((old) => ({ ...old, [tab]: new Date().toISOString() })); })
       .catch((failure) => { if (current() && !isAbort(failure)) setError(errorMessage(failure)); })
       .finally(() => { if (current()) setLoading(false); });
@@ -104,7 +104,6 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
     try {
       if (tab === "members" && memberOffset !== undefined) { const page = await api.members(memberOffset, controller.signal); if (current()) { acceptMembers(page.items, true); setMemberOffset(page.nextOffset); } }
       if (tab === "queue") { const page = await api.queue(queue.length, controller.signal); if (current()) { setQueue((old) => [...old.filter((item) => !page.items.some((next) => next.id === item.id)), ...page.items]); setQueueTotal(page.total); } }
-      if (tab === "audit" && audit.nextOffset !== undefined) { const page = await api.audit(audit.nextOffset, controller.signal); if (current()) setAudit((old) => ({ ...page, items: [...old.items.filter((item) => !item.id || !page.items.some((next) => next.id === item.id)), ...page.items] })); }
     } catch (failure) { if (current() && !isAbort(failure)) setError(errorMessage(failure)); } finally { if (current()) setMoreBusy(false); }
   }
   async function resolve(event: FormEvent) {
@@ -115,7 +114,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
   const moreButton = (label: string) => <button disabled={!available || moreBusy || loading} onClick={() => void more()}>{moreBusy ? "正在加载…" : label}</button>;
   return <section className="wb-card wb-admin"><h2>工作台管理</h2><p className="wb-muted">管理成员资格、生成上限和运行状态，并只读查看研究记录与未删除的报告存档。</p>
     <nav className="wb-tabs" aria-label="管理分类">{(Object.keys(titles) as Tab[]).map((key) => <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{titles[key]}</button>)}</nav>
-    {tab !== "research" && <div className="wb-section-heading"><h3>{titles[tab]}</h3><div className="wb-admin-tools">
+    {tab !== "research" && tab !== "audit" && <div className="wb-section-heading"><h3>{titles[tab]}</h3><div className="wb-admin-tools">
       {tab === "usage" && <label className="wb-admin-date">统计日期<input type="date" value={usageDay} onChange={(event) => setUsageDay(event.target.value)} /><span>北京时间</span></label>}
       {tab === "queue" && readAt.queue && <small className="wb-muted">读取于 {listDateText(readAt.queue)}</small>}
       <button disabled={!available || loading} onClick={() => setRevision((v) => v + 1)}>刷新</button></div></div>}
@@ -140,10 +139,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
     </> : tab === "usage" ? <>
       {!validUsageDay(usageDay) && <Notice error>请选择有效的统计日期。</Notice>}
       {usage?.day === usageDay && <><p className="wb-meta">{usage.day} 受理的任务 · 北京时间</p>{!usage.items.length && !loading && !error && <p className="wb-empty">该日没有生成用量</p>}{!!usage.items.length && <UsageTable usage={usage} />}</>}
-    </> : <>
-      {!audit.items.length && !loading && !error && <p className="wb-empty">当前没有操作记录</p>}
-      {!!audit.items.length && <AuditTable items={audit.items} />}{audit.nextOffset !== undefined && moreButton("加载更多操作记录")}
-    </>}
+    </> : <WorkbenchAudit api={api} available={available} />}
     {toggle && <ConfirmDialog title={toggle.status === "disabled" ? "重新启用成员" : "停用成员"} busy={busy || !!memberActions[toggle.user_id]} onCancel={() => setToggle(undefined)} onConfirm={() => { const member = toggle; setToggle(undefined); void updateMember(member.user_id, { status: member.status === "disabled" ? "active" : "disabled" }, "status"); }}>
       <p>@{toggle.github_login}（GitHub ID {toggle.github_id}）</p><p>{toggle.status === "disabled" ? "重新启用后须重新登录。原研究和用量按保留规则继续，旧会话不会恢复。" : "保存后撤销该成员所有会话并拒绝新的研究访问。停用不会把其研究转交管理员。"}</p>
     </ConfirmDialog>}

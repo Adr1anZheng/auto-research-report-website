@@ -25,6 +25,7 @@ export type Usage = {
 export type QueueItem = { id: string; studyId: string; ownerUserId: string; githubLogin?: string; status: string; stage?: string; createdAt?: string; updatedAt?: string; waitSeconds?: number; runningSeconds?: number | null };
 export type AdminUsage = { day: string; items: { userId: string; githubLogin?: string; usage: Partial<Pick<Usage, "accepted" | "charged" | "refunded" | "succeeded" | "failed">> }[] };
 export type AuditItem = { id?: string; userId?: string; actorUserId?: string; actorType?: "member" | "system" | "unknown"; actorGithubLogin?: string; targetUserId?: string; targetGithubLogin?: string; action: string; studyId?: string; jobId?: string; createdAt?: string; result?: string; format?: "html" | "pdf" | "json" };
+export type AuditFilters = { action?: string; actor?: string; target?: string; result?: "success" | "failed" | "denied" | "unchanged" | "unknown"; from?: string; until?: string };
 export type AuditPage = { items: AuditItem[]; total?: number; nextOffset?: number };
 export type MemberResolution = { github_id: number; github_login: string; confirmation_token: string };
 
@@ -417,8 +418,14 @@ export class WorkbenchApi {
       } };
     }) };
   }
-  async audit(offset = 0, signal?: AbortSignal): Promise<AuditPage> {
-    const data = await this.request(`/api/admin/audit?limit=50&offset=${offset}`, "GET", undefined, undefined, signal);
+  async audit(offset = 0, signal?: AbortSignal, filters: AuditFilters = {}): Promise<AuditPage> {
+    const query = new URLSearchParams({ limit: "50", offset: String(offset) });
+    for (const key of ["action", "actor", "target", "result"] as const) {
+      const value = filters[key]; if (value) { if (value.length > 81) throw new WorkbenchError("筛选条件过长。", "invalid_filter"); query.set(key, value); }
+    }
+    if (filters.from) query.set("from", requiredDate(filters.from)); if (filters.until) query.set("until", requiredDate(filters.until));
+    if (filters.from && filters.until && Date.parse(filters.from) >= Date.parse(filters.until)) throw new WorkbenchError("请选择有效的起止日期。", "invalid_filter");
+    const data = await this.request("/api/admin/audit?" + query, "GET", undefined, undefined, signal);
     if (!Array.isArray(data.events) || (data.next_offset != null && (optionalCount(data.next_offset) === undefined || data.next_offset <= offset))) throw new WorkbenchError(unavailable, "invalid_response");
     return { total: optionalCount(data.total), nextOffset: data.next_offset ?? undefined, items: data.events.map((value: unknown): AuditItem => {
       const item = obj(value);
