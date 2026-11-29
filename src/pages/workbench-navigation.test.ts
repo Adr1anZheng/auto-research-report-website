@@ -14,6 +14,7 @@ describe("safe management return context", () => {
 describe("same-site login return", () => {
   it("preserves public route context and only valid private identifiers", () => {
     expect(siteLoginReturn("/reports/2026-11-28", "?version=abc&section=chapter-3")).toBe("/#/reports/2026-11-28?version=abc&section=chapter-3");
+    expect(siteLoginReturn("/research/archives", "?unsafe=discard")).toBe("/#/research/archives");
     expect(siteLoginReturn("/topics/kv-cache")).toBe("/#/topics/kv-cache");
     expect(siteLoginReturn("/group-mods/mod-1/prs")).toBe("/#/group-mods/mod-1/prs");
     expect(siteLoginReturn("/research", "?study=s1&job=j1&token=discard")).toBe("/#/research?study=s1&job=j1");

@@ -17,7 +17,7 @@ export function queueOrder(items: QueueItem[]) {
 const actions: Record<string, string> = {
   "administrator.bootstrap": "初始化管理员", login: "账号登录", logout: "退出当前设备", logout_all: "退出所有设备", "oauth.callback": "处理登录结果",
   "member.admit": "开通成员", "member.update": "更新成员设置", "study.create": "新建研究", "study.update": "更新研究", "study.delete": "删除研究",
-  "job.submit": "提交生成", "job.complete": "报告生成", "job.fail": "报告生成", "job.delete": "删除生成记录", "report.read": "读取报告",
+  "job.submit": "提交生成", "job.complete": "报告生成", "job.fail": "报告生成", "job.delete": "删除生成记录", "report.read": "读取本人报告", "job.admin_read": "管理员读取生成记录", "report.admin_read": "管理员读取报告", "report.archive": "归档报告", "report.purge": "清理报告文件", "report.delete": "删除报告",
 };
 export const systemEvent = (event: AuditItem) => event.actorType === "system" || (event.actorType === undefined && ["job.complete", "job.fail"].includes(event.action));
 export function auditActor(event: AuditItem) {
@@ -31,8 +31,10 @@ export function auditResult(event: AuditItem) {
   if (["ok", "accepted", "success", "saved"].includes(event.result ?? "")) {
     if (["member.update", "member.admit", "study.create", "study.update"].includes(event.action)) return "已保存";
     if (event.action === "job.submit") return "已受理";
-    if (["job.delete", "study.delete"].includes(event.action)) return "已删除";
-    if (event.action === "report.read") return "已读取";
+    if (["job.delete", "study.delete", "report.delete"].includes(event.action)) return "删除已确认";
+    if (event.action === "report.purge") return "已清理";
+    if (event.action === "report.archive") return "已存档";
+    if (["report.read", "report.admin_read", "job.admin_read"].includes(event.action)) return "已读取";
     if (event.action === "login") return "已登录";
     if (["logout", "logout_all"].includes(event.action)) return "已退出";
     return "已完成";

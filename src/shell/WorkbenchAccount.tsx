@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronDown, Github, LogOut } from "lucide-react";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
-import { adminLocation, safeResearchContext, siteLoginReturn } from "../pages/workbench-navigation";
+import { adminLocation, archivesLocation, safeResearchContext, siteLoginReturn } from "../pages/workbench-navigation";
 import { workbenchEntry } from "../pages/workbench-api";
 import { dateText } from "../pages/workbench-ui";
 import "./workbench-account.css";
@@ -47,6 +47,10 @@ export default function WorkbenchAccount() {
       <p className="wb-account-identity">@{session.member.github_login}</p>
       <p className="wb-account-expiry">当前设备会话至 {dateText(session.expires_at)}</p>
       <Link to={context.path} state={{ researchRestore: context }} onClick={close}>我的研究</Link>
+      <Link to={archivesLocation} onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault(); const researchReturn = rememberResearch(); close(); navigate(archivesLocation, { state: { researchReturn } });
+      }}>已归档报告</Link>
       {session.member.is_admin && <Link to={adminLocation} onClick={(event) => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();

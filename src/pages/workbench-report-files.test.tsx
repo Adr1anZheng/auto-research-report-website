@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkbenchError } from "./workbench-api";
 import WorkbenchReportFiles, { type ReportFileReader } from "./WorkbenchReportFiles";
 const now = Date.parse("2026-11-29T02:00:00Z"), deadline = new Date(now + 30 * 86400000).toISOString();
 let reader: ReturnType<typeof vi.fn>, createUrl: ReturnType<typeof vi.fn>, revokeUrl: ReturnType<typeof vi.fn>;
@@ -29,6 +30,18 @@ describe("single-format report reading with owner deadline",()=>{
     vi.setSystemTime(Date.parse(deadline)-1);render(display());fireEvent.click(screen.getByRole("button",{name:"下载 PDF"}));
     await act(async()=>{await vi.advanceTimersByTimeAsync(1);});await act(async()=>{pending.forEach(done=>done(new Blob(["late"])));});
     expect(createUrl).not.toHaveBeenCalled();expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();expect(screen.queryByTitle("当前报告预览")).toBeNull();
+  });
+  it("honors an authoritative archived response before the local clock reaches the cutoff",async()=>{
+    render(display());await settle();expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    reader.mockRejectedValueOnce(new WorkbenchError("报告已归档。","report_archived",410));fireEvent.click(screen.getByRole("button",{name:"下载 PDF"}));await settle();
+    expect(screen.queryByTitle("当前报告预览")).toBeNull();expect(screen.queryByRole("button",{name:/下载/})).toBeNull();expect(screen.getByText(/报告已到期并存档/)).toBeTruthy();
+  });
+  it("does not carry an authoritative expiry into another report's reader", async () => {
+    reader.mockRejectedValueOnce(new WorkbenchError("报告已归档。", "report_archived", 410));
+    const view = render(display()); await settle(); expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    view.rerender(display({ id: "report-b" })); await settle();
+    expect(screen.getByTitle("当前报告预览")).toBeTruthy();
+    expect(reader.mock.calls.map(call => call[0])).toEqual(["html", "html"]);
   });
   it("does not read missing or expired owner deadlines, but allows explicit admin catalog reading",async()=>{
     const view=render(display({readableUntil:undefined}));await settle();expect(reader).not.toHaveBeenCalled();

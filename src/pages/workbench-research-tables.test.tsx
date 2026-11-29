@@ -7,9 +7,9 @@ afterEach(cleanup);
 describe("read-only administration research views",()=>{
   it("shows all four generation states including a failed question without fabricating a report",()=>{
     const onReport=vi.fn();const entries:AdminGenerationRow[]=[{...base,status:"queued"},{...base,id:"j2",status:"running",stage:"reviewing"},{...base,id:"j3",status:"failed",error:"受控失败原因"},{...base,id:"j4",status:"complete",reportId:"report-four"}];
-    render(<AllGenerationTable entries={entries} available onReport={onReport}/>);
+    render(<AllGenerationTable entries={entries} available onReport={onReport} onRecord={vi.fn()}/>);
     expect(screen.getByText("排队中")).toBeTruthy();expect(screen.getByText("生成中")).toBeTruthy();expect(screen.getByText("生成失败")).toBeTruthy();expect(screen.getByText("已生成")).toBeTruthy();
-    const failed=within(screen.getByTestId("admin-generation-j3"));expect(failed.getByText("保留范围中的真实提问")).toBeTruthy();expect(failed.getByText("受控失败原因")).toBeTruthy();expect(failed.getByText("尚无报告")).toBeTruthy();expect(failed.queryByRole("button")).toBeNull();
+    const failed=within(screen.getByTestId("admin-generation-j3"));expect(failed.getByText("保留范围中的真实提问")).toBeTruthy();expect(failed.getByText("受控失败原因")).toBeTruthy();expect(failed.getByText("尚无报告")).toBeTruthy();expect(failed.queryByRole("button",{name:"查看报告"})).toBeNull();expect(failed.getByRole("button",{name:"查看记录"})).toBeTruthy();
     fireEvent.click(screen.getByRole("button",{name:"查看报告"}));expect(onReport).toHaveBeenCalledWith("report-four");expect(screen.queryByRole("button",{name:/删除|重试|修改/})).toBeNull();
   });
   it("classifies a passed deadline as cold even before the maintenance mark, retaining admin read action",()=>{

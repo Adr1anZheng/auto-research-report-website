@@ -6,8 +6,8 @@ import WorkbenchStudy from "./WorkbenchStudy";
 export type Draft = { query: string; days: number };
 export type Operation = { key: string; query: string; days: number; retryOf?: string; state: "pending" | "unknown"; error?: string };
 type CreateOperation = { key: string; name: string; description: string; unknown?: boolean };
-export default function WorkbenchWorkspace({ api, available, researchSearch, onNavigate }: {
-  api: WorkbenchApi; available: boolean; researchSearch: string; onNavigate: (path: string) => void;
+export default function WorkbenchWorkspace({ api, available, researchSearch, onNavigate, onArchives, deletedReports, onReportDeleted }: {
+  api: WorkbenchApi; available: boolean; researchSearch: string; onNavigate: (path: string) => void; onArchives: () => void; deletedReports: ReadonlySet<string>; onReportDeleted: (id: string) => void;
 }) {
   const parameters = new URLSearchParams(researchSearch);
   const setParameters = (next: URLSearchParams | Record<string, string>) => onNavigate(`/research${new URLSearchParams(next).size ? `?${new URLSearchParams(next)}` : ""}`);
@@ -17,6 +17,7 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
   const selected = invalid ? undefined : studyParam[0], selectedJob = invalid ? undefined : jobParam[0];
   const [creating, setCreating] = useState(!selected), [mobileList, setMobileList] = useState(false);
   const [studies, setStudies] = useState<Study[]>([]), [total, setTotal] = useState(0), [search, setSearch] = useState("");
+  const [deletionMessage, setDeletionMessage] = useState("");
   const [loading, setLoading] = useState(true), [listError, setListError] = useState(""), [revision, setRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [operations, setOperations] = useState<Record<string, Operation | undefined>>({});
   const [opError, setOpError] = useState<Record<string, string>>({}), [createOp, setCreateOp] = useState<CreateOperation>();
@@ -60,7 +61,8 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
     }
   }
   return <>
-    <header className="wb-top"><div><span className="wb-eyebrow">个人研究工作台</span><h1>研究查询</h1></div></header>
+    <header className="wb-top"><div><span className="wb-eyebrow">个人研究工作台</span><h1>研究查询</h1></div><button onClick={onArchives}>已归档报告</button></header>
+    {deletionMessage && <Notice>{deletionMessage}</Notice>}
       <button className="wb-mobile-toggle" aria-expanded={mobileList} aria-controls="wb-studies" onClick={() => setMobileList((v) => !v)}><List size={17} />我的研究 · 选择研究</button>
       <div className="wb-layout"><aside id="wb-studies" className={`wb-studies${mobileList ? " wb-list-open" : ""}`} aria-label="我的研究列表">
         <div className="wb-study-tools"><input aria-label="搜索本人研究" type="search" value={search} onChange={(e) => { setStudies([]); setSearch(e.target.value); }} placeholder="按研究名称搜索" />
@@ -74,10 +76,10 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
       </aside><main className="wb-content" aria-label="研究工作区">
         {invalid ? <Notice error>内容不存在、已到期或当前账号无法访问。<button onClick={() => { setParameters({}); setCreating(true); }}>返回我的研究</button></Notice>
           : creating || !selected ? <CreateStudy api={api} available={available} operation={createOp} onOperation={setCreateOp} onCreated={(study) => { change(); choose(study.id); }} onCancel={selected ? () => setCreating(false) : undefined} />
-          : <WorkbenchStudy key={selected} api={api} id={selected} jobId={selectedJob} revision={revision} available={available}
+          : <WorkbenchStudy key={selected} api={api} id={selected} jobId={selectedJob} revision={revision} available={available} deletedReports={deletedReports} onReportDeleted={onReportDeleted}
             draft={drafts[selected] ?? { query: "", days: 30 }} onDraft={(draft) => setDrafts((old) => ({ ...old, [selected]: draft }))}
             operation={operations[selected]} operationError={opError[selected]} onGenerate={(draft, retryOf) => void generate(selected, draft, retryOf)}
-            onChanged={change} onJob={(id) => choose(selected, id)} onDeleted={() => { setParameters({}); setCreating(true); change(); }} />}
+            onChanged={change} onJob={(id) => choose(selected, id)} onDeleted={(message) => { setDeletionMessage(message); setParameters({}); setCreating(true); change(); }} />}
       </main></div>
   </>;
 }

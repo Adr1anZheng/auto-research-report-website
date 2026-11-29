@@ -27,7 +27,7 @@ export function AuditTable({ items }: { items: AuditItem[] }) {
       <td className="wb-admin-time">{listDateText(item.createdAt)}</td><td>{auditActor(item)}</td><td>{auditAction(item)}</td><td>
         {target.member && (target.jobId || target.studyId) && <span className="wb-admin-target">{target.member}</span>}
         {(target.jobId || target.studyId || target.member) ? <details className="wb-admin-details"><summary aria-label={`操作记录 ${item.id ?? index + 1} 的对象元信息`}>{target.jobId ? `生成 ${shortId(target.jobId)}` : target.studyId ? `研究 ${shortId(target.studyId)}` : target.member}</summary>
-          <dl>{item.targetUserId && <><dt>成员编号</dt><dd>{item.targetUserId}</dd></>}{target.jobId && <><dt>生成编号</dt><dd>{target.jobId}</dd></>}{target.studyId && <><dt>研究编号</dt><dd>{target.studyId}</dd></>}<ExactTime value={item.createdAt} /><dt>结果</dt><dd>{auditResult(item)}</dd></dl>
+          <dl>{item.targetUserId && <><dt>成员编号</dt><dd>{item.targetUserId}</dd></>}{target.jobId && <><dt>生成编号</dt><dd>{target.jobId}</dd></>}{target.studyId && <><dt>研究编号</dt><dd>{target.studyId}</dd></>}<ExactTime value={item.createdAt} />{item.format && <><dt>报告格式</dt><dd>{item.format.toUpperCase()}</dd></>}<dt>结果</dt><dd>{auditResult(item)}</dd></dl>
         </details> : !target.member ? "—" : null}
       </td><td>{auditResult(item)}</td></tr>; })}
   </AdminTable>;

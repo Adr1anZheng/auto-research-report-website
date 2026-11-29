@@ -10,7 +10,7 @@ import { generationWait } from "./workbench-ui";
 import type { Job, Study, Member } from "./workbench-api";
 const time = "2026-11-28T00:00:00Z";
 const makeStudy = (id: string, name: string): Study => ({ id, name, description: "受控测试资料", createdAt: time, updatedAt: time, expiresAt: "2027-05-28T00:00:00Z", reportCount: 0, activeJobCount: 0 });
-const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: `2026-11-28T00:0${number}:00Z`, completedAt: time, reportExpiresAt: "2027-02-28T00:00:00Z", reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
+const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: `2026-11-28T00:0${number}:00Z`, completedAt: time, reportExpiresAt: "2026-12-28T00:00:00Z", reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { reportId: id, userReadableUntil: "2026-12-28T00:00:00Z", report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
 const member = { user_id: "member-a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 let adminMembers: Member[];
@@ -20,6 +20,7 @@ function show(path = "/research?study=s1", strict = false) {
   const content = <WorkbenchSessionProvider><SiteLayout days={[]}><ResearchQuery /></SiteLayout></WorkbenchSessionProvider>;
   return render(<MemoryRouter initialEntries={[path]}>{strict ? <StrictMode>{content}</StrictMode> : content}</MemoryRouter>);
 }
+function wireJob(job: Job) { return { ...job, quality: job.quality ? { reviewStatus: job.quality.reviewOutcome, synthesisStatus: job.quality.synthesisOutcome, issues: job.quality.issues, issuesTruncated: job.quality.issuesTruncated } : { reviewStatus: job.reviewOutcome ?? job.reviewStatus, synthesisStatus: job.synthesisOutcome ?? job.synthesisStatus, issues: [], issuesTruncated: false } }; }
 function summarize(study: Study) { return { ...study, reportCount: jobs.filter((j) => j.studyId === study.id && j.status === "complete" && !j.reportExpired).length, activeJobCount: jobs.filter((j) => j.studyId === study.id && ["running", "queued"].includes(j.status)).length }; }
 beforeEach(() => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
@@ -38,6 +39,7 @@ beforeEach(() => {
     if (path === "/api/session") return sessionStatus === 200 ? json(session) : json({ detail: { code: sessionStatus === 403 ? "member_disabled" : "not_authenticated", message: "受控会话不可用" } }, sessionStatus);
     if (path.startsWith("/api/session/logout")) { sessionStatus = 401; return new Response(null, { status: 204 }); }
     if (path === "/api/research/usage") return json({ accepted: charged, charged, refunded: 0, succeeded: 2, failed: 0, active: jobs.filter((j) => ["queued", "running"].includes(j.status)).length, dailyGenerationLimit: session.member.daily_generation_limit, activeJobLimit: session.member.active_job_limit, resetsAt: "2026-11-28T16:00:00Z" });
+    if (path.startsWith("/api/research/archives/") && method === "DELETE") { const reportId = path.split("/").at(-1)!; jobs = jobs.filter(job => job.id !== reportId); return json({ reportId, deleteState: "pending", operationId: "purge-" + reportId }, 202); }
     if (path === "/api/admin/members/resolve") return json({ identity: { github_id: 22, github_login: "controlled-new" }, confirmation_token: "controlled-confirmation" });
     if (path === "/api/admin/members" && method === "POST") return json({ member });
     if (url.pathname === "/api/admin/members") return json({ members: adminMembers, next_offset: null });
@@ -65,17 +67,17 @@ beforeEach(() => {
         return json(summarize(study));
       }
       if (method === "POST") {
-        const key = (options.headers as Record<string, string>)["Idempotency-Key"]; if (keys.has(key)) return json(keys.get(key));
+        const key = (options.headers as Record<string, string>)["Idempotency-Key"]; if (keys.has(key)) return json(wireJob(keys.get(key)!));
         const body = action === "retry" ? jobs.find((j) => j.id === jobId)! : JSON.parse(String(options.body));
         const next = makeJob(`j-new-${keys.size}`, studyId, body.query, jobs.length + 1); jobs.push(next); keys.set(key, next); charged++;
-        if (loseSubmission) { loseSubmission = false; throw new TypeError("controlled response loss"); } return json(next);
+        if (loseSubmission) { loseSubmission = false; throw new TypeError("controlled response loss"); } return json(wireJob(next));
       }
-      if (!jobId) return json({ jobs: jobs.filter((j) => j.studyId === studyId), offset: 0, limit: 20, total: jobs.filter((j) => j.studyId === studyId).length });
+      if (!jobId) return json({ jobs: jobs.filter((j) => j.studyId === studyId).map(wireJob), offset: 0, limit: 20, total: jobs.filter((j) => j.studyId === studyId).length });
       const job = jobs.find((j) => j.id === jobId && j.studyId === studyId);
       if (!job) return json({ detail: { code: "not_found", message: "内容不存在、已到期或当前账号无法访问。" } }, 404);
       if (method === "DELETE") { jobs = jobs.filter((j) => j.id !== jobId); return new Response(null, { status: 204 }); }
       if (action === "report.json") return json({ query: job.query, coverage: { startDate: "2026-10-29", endDate: "2026-11-28" }, synthesisStatus: job.synthesisStatus, review: { status: job.reviewStatus, issues: [] } });
-      if (action?.startsWith("report.")) return new Response("<h1>受控报告</h1>", { headers: { "content-type": "text/html" } }); return json(job);
+      if (action?.startsWith("report.")) return new Response("<h1>受控报告</h1>", { headers: { "content-type": "text/html" } }); return json(wireJob(job));
     }
     throw new Error(`Unexpected test request: ${method} ${path}`);
   }); vi.stubGlobal("fetch", fetcher);
@@ -165,7 +167,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2); expect(charged).toBe(2);
   });
   it("shows report expiry without requesting expired content", async () => {
-    jobs[0].reportExpired = true; show("/research?study=s1&job=j1"); await screen.findByText(/报告文件已到期/); expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false); expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    jobs[0] = { ...jobs[0], completedAt: "2026-09-01T00:00:00Z", userReadableUntil: "2026-10-01T00:00:00Z", reportExpiresAt: "2026-10-01T00:00:00Z", reportExpired: true }; show("/research?study=s1&job=j1"); await screen.findByText(/报告已到期并存档/); expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false); expect(screen.queryByTitle("当前报告预览")).toBeNull();
   });
 });
 describe("admin workbench safe views", () => {
@@ -433,7 +435,7 @@ describe("compact report cards and factual quality", () => {
     expect(within(card).getByText("#7")).toBeTruthy(); expect(within(history).getByText("#42")).toBeTruthy();
     expect(within(card).queryByText(/生成记录 7/)).toBeNull(); expect(card.textContent).not.toContain("最近 30 天");
     expect(card.textContent).not.toMatch(/待核查|需进一步核查/); expect(within(card).getByText("已生成")).toBeTruthy();
-    expect(within(card).getByText("2026/11/28 08:01")).toBeTruthy(); expect(within(card).getByText("2027/02/28")).toBeTruthy();
+    expect(within(card).getByText("2026/11/28 08:01")).toBeTruthy(); expect(within(card).getByText("2026/12/28")).toBeTruthy();
     expect(card.textContent).not.toContain("08:01:00"); expect(within(card).getByRole("button", { name: "删除这份报告" }).closest("details")?.open).toBe(false);
     expect(within(history).getByRole("button", { name: "刷新状态" })).toBeTruthy();
   });
@@ -447,11 +449,11 @@ describe("compact report cards and factual quality", () => {
     fireEvent.click(screen.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
     const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2);
-    expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE").map(([path]) => path)).toEqual(["/api/research/studies/s1/jobs/j1"]);
+    expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE").map(([path]) => path)).toEqual(["/api/research/archives/j1"]);
   });
   it("shows a producer revision and evidence shortage separately from generation success, then reads actual historical scope and reasons", async () => {
     const original = jobs[0];
-    const raw = { ...original, reviewStatus: "needs_revision", synthesisStatus: "insufficient_evidence" };
+    const raw = { ...original, reviewStatus: "needs_revision", synthesisStatus: "insufficient_evidence", coverage: { startDate: "2020-01-02", endDate: "2020-02-01" }, quality: { reviewStatus: "needs_revision", synthesisStatus: "insufficient_evidence", issues: [{ claim: "受控表述", reason: "来源未提供相应测试条件", sourceIds: ["source-A"] }], issuesTruncated: false } };
     hook = (path) => path.startsWith("/api/research/studies/s1/jobs?") ? Promise.resolve(json({ jobs: [raw, jobs[1]], offset: 0, limit: 20, total: 2 }))
       : path === "/api/research/studies/s1/jobs/j1" ? Promise.resolve(json(raw))
       : path.endsWith("/j1/report.json") ? Promise.resolve(json({ coverage: { startDate: "2020-01-02", endDate: "2020-02-01" }, review: { status: "needs_revision", issues: [{ claim: "受控表述", reason: "来源未提供相应测试条件", sourceIds: ["source-A"] }] }, synthesisStatus: "insufficient_evidence" })) : undefined;
@@ -466,14 +468,15 @@ describe("compact report cards and factual quality", () => {
     jobs[0].reviewStatus = undefined; jobs[0].synthesisStatus = undefined;
     show(); await screen.findByText("第二份报告问题"); const card = screen.getByTestId("job-j1"); expect(within(card).getByText("质量状态未提供")).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览");
-    await screen.findByText("报告未提供具体问题或依据。"); expect(screen.queryByText("审查通过")).toBeNull(); expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy();
+    await screen.findByText("目录未提供具体问题或依据。"); expect(screen.queryByText("审查通过")).toBeNull(); expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy();
   });
-  it("keeps HTML readable if optional scope/quality JSON fails and retries only that metadata", async () => {
+  it("keeps HTML readable when an explicitly requested full JSON download fails, with no automatic metadata fetch", async () => {
     hook = (path) => path.endsWith("/report.json") ? Promise.reject(new TypeError("private raw transport")) : undefined;
-    show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览"); await screen.findByText("暂时无法读取报告中的资料范围与质量说明，正文仍可阅读。");
-    const htmlReads = () => fetcher.mock.calls.filter(([path]) => path.endsWith("/report.html")).length; expect(htmlReads()).toBe(1);
-    hook = undefined; fireEvent.click(screen.getByRole("button", { name: "重新读取资料与质量说明" })); await screen.findByText("2026-10-29");
-    expect(htmlReads()).toBe(1); expect(screen.getByTitle("当前报告预览")).toBeTruthy(); expect(document.body.textContent).not.toContain("private raw transport");
+    show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
+    expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.json"))).toHaveLength(0); expect(screen.getByText("目录未提供实际起止日期。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "下载 JSON" })); await screen.findByRole("button", { name: "重新读取报告" });
+    expect(screen.getByTitle("当前报告预览")).toBeTruthy(); expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.html"))).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("private raw transport");
   });
 });
 
@@ -671,7 +674,7 @@ it("keeps login, the draft and saved reports usable after a definite website rea
 
 
 it("reads the detached engine's text quality reasons while keeping the original report readable", async () => {
-  hook = (path) => path === "/api/research/studies/s1/jobs/j1" ? Promise.resolve(json({ ...jobs[0], reviewStatus: "needs_revision" }))
+  hook = (path) => path === "/api/research/studies/s1/jobs/j1" ? Promise.resolve(json({ ...jobs[0], reviewStatus: "needs_revision", coverage: { startDate: "2026-10-30", endDate: "2026-11-29" }, quality: { reviewStatus: "needs_revision", synthesisStatus: "generated", issues: ["Controlled evidence limitation"], issuesTruncated: false } }))
     : path === "/api/research/studies/s1/jobs/j1/report.json" ? Promise.resolve(json({ coverage: { startDate: "2026-10-30", endDate: "2026-11-29" }, review: { status: "needs_revision", issues: ["Controlled evidence limitation"] } })) : undefined;
   show("/research?study=s1&job=j1"); await screen.findByText("Controlled evidence limitation");
   expect(within(screen.getByRole("region", { name: "报告质量说明" })).queryByText("报告未提供具体问题或依据。")).toBeNull();

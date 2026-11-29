@@ -1,6 +1,4 @@
-import type { Job } from "./workbench-api";
-
-type Quality = Pick<Job, "reviewOutcome" | "synthesisOutcome" | "reviewStatus" | "synthesisStatus">;
+type Quality = { reviewOutcome?: string; synthesisOutcome?: string; reviewStatus?: string; synthesisStatus?: string };
 const reviewLabels: Record<string, string> = { approved: "审查通过", needs_revision: "需修订", needs_review: "审查结果未明确", unavailable: "审查不可用", insufficient_evidence: "证据不足" };
 export const reviewLabel = (status?: string) => reviewLabels[status ?? ""] ?? (status ? "未知状态" : "未提供");
 const synthesisLabels: Record<string, string> = { generated: "已生成综合分析", unavailable: "综合未生成", insufficient_evidence: "证据不足" };

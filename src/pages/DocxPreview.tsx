@@ -49,7 +49,7 @@ export default function DocxPreview() {
     [catalog],
   );
   const research = useMatch("/research");
-  const workbenchRoute = !!research || pathname === "/research/admin";
+  const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const overview = pathname === "/";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
   const topics = useJson<TopicIndex>(topicRoute && !kvTopicRoute ? "topics.json" : undefined);

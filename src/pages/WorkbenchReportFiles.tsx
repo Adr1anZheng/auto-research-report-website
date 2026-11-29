@@ -1,20 +1,30 @@
 import { useEffect, useRef, useState } from "react";
-import { errorMessage, isAbort } from "./workbench-api";
+import { WorkbenchError, errorMessage, isAbort } from "./workbench-api";
 import { Notice } from "./workbench-ui";
 import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
 export type ReportFormat = "html" | "pdf" | "json";
 export type ReportFileReader = (format: ReportFormat, signal?: AbortSignal) => Promise<Blob>;
 
 /** The caller supplies an authorized same-origin reader, never a disk path or arbitrary URL. */
-export default function WorkbenchReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available }: {
+type ReportFilesProps = {
   id: string; formats: ReportFormat[]; readFile: ReportFileReader; readableUntil?: string;
   enforceDeadline?: boolean; readAllowed?: boolean; available: boolean;
-}) {
-  const expired = useReportDeadline(readableUntil, enforceDeadline);
+};
+export default function WorkbenchReportFiles(props: ReportFilesProps) {
+  return <ReportFiles key={`${props.id}:${props.enforceDeadline !== false}`} {...props} />;
+}
+function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available }: ReportFilesProps) {
+  const timedOut = useReportDeadline(readableUntil, enforceDeadline);
+  const [serverArchived, setServerArchived] = useState(false), serverExpiry = useRef(false);
+  const expired = timedOut || serverArchived;
   const [preview, setPreview] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false), [attempt, setAttempt] = useState(0);
   const alive = useRef(true), download = useRef<AbortController | undefined>(undefined);
   const html = formats.includes("html");
-  const expiredNow = () => enforceDeadline && deadlineReached(readableUntil);
+  const expiredNow = () => enforceDeadline && (serverExpiry.current || deadlineReached(readableUntil));
+  function failureMessage(failure: unknown) {
+    if (enforceDeadline && failure instanceof WorkbenchError && failure.code === "report_archived") { serverExpiry.current = true; setServerArchived(true); return; }
+    setError(errorMessage(failure));
+  }
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; download.current?.abort(); };
@@ -30,7 +40,7 @@ export default function WorkbenchReportFiles({ id, formats, readFile, readableUn
       if (controller.signal.aborted || expiredNow()) return;
       const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
       url = URL.createObjectURL(new Blob([policy, text], { type: "text/html" })); setPreview(url);
-    }).catch(failure => { if (!controller.signal.aborted && !isAbort(failure)) setError(errorMessage(failure)); });
+    }).catch(failure => { if (!controller.signal.aborted && !isAbort(failure)) failureMessage(failure); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
   }, [id, readFile, readableUntil, enforceDeadline, expired, readAllowed, html, attempt]);
   async function save(format: ReportFormat) {
@@ -41,9 +51,10 @@ export default function WorkbenchReportFiles({ id, formats, readFile, readableUn
       if (!alive.current || controller.signal.aborted || expiredNow()) return;
       const url = URL.createObjectURL(blob), link = document.createElement("a");
       link.href = url; link.download = `report-${id}.${format}`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) setError(errorMessage(failure)); }
+    } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) failureMessage(failure); }
     finally { if (alive.current) setBusy(false); if (download.current === controller) download.current = undefined; }
   }
+  if (enforceDeadline && (!readableUntil || !Number.isFinite(Date.parse(readableUntil)))) return <Notice>报告在线期限尚未提供，请刷新记录后再读取。</Notice>;
   if (expired) return <Notice>{archivedReportNotice}</Notice>;
   if (!readAllowed || !formats.length) return <Notice>报告文件不可用，请刷新记录或联系管理员。</Notice>;
   return <>
