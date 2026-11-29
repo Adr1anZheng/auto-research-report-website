@@ -716,3 +716,59 @@ def test_report_snapshot_uses_submission_name_and_final_structured_issues(env):
     metadata = env.store.admin_report("M", job["id"])
     assert metadata["studyName"] == study["name"]
     assert metadata["quality"]["issues"] == ["actual plain reason", "actual structured reason"]
+
+
+@pytest.mark.parametrize(
+    "original,expected",
+    [
+        (
+            {"startDate": "2020-01-02", "endDate": "2020-02-01"},
+            {"startDate": "2020-01-02", "endDate": "2020-02-01"},
+        ),
+        (
+            {"startDate": "2020-02-30", "endDate": "2020-03-01"},
+            {"startDate": None, "endDate": "2020-03-01"},
+        ),
+        ({}, {"startDate": None, "endDate": None}),
+        (
+            {"startDate": "2020-04-01", "endDate": "2020-03-01"},
+            {"startDate": None, "endDate": None},
+        ),
+    ],
+)
+def test_small_coverage_projection_preserves_original_valid_dates_without_body_fetch(
+    env, original, expected, monkeypatch
+):
+    study = env.study()
+    job = env.job(study)
+    env.accept(job)
+    env.engine.complete(job["id"])
+    raw = json.loads(env.engine.row(job["id"])["structured"])
+    raw["coverage"] = original
+    with env.engine.conn() as c:
+        c.execute(
+            "UPDATE executions SET structured=? WHERE id=?", (json.dumps(raw).encode(), job["id"])
+        )
+    env.tick()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("range metadata cannot fetch report bytes")
+
+    monkeypatch.setattr(env.store.files, "open", forbidden)
+    assert env.store.get_job("A", study["id"], job["id"])["coverage"] == expected
+    assert env.store.admin_report("M", job["id"])["coverage"] == expected
+    assert "coverage" not in env.store.list_archives("A")["reports"][0]
+    assert (
+        len(rows(env, "SELECT coverage_json FROM wb_research_reports")[0]["coverage_json"].encode())
+        <= 512
+    )
+
+
+def test_invalid_unicode_metadata_is_rejected_without_publishing_private_paths():
+    import io
+    from research_workbench.research.files import content_metadata
+
+    for value in ({"version": chr(0xD800)}, {"version": "ok", "review": {"issues": [chr(0xD800)]}}):
+        raw = json.dumps(value).encode()
+        with pytest.raises(ArtifactFileError):
+            content_metadata(io.BytesIO(raw))

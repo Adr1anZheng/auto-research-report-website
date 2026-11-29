@@ -5,6 +5,7 @@ same write transaction that accepts a job and reserves its personal quota.
 """
 
 import json
+import math
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -260,6 +261,8 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
                 for k in ("objectId", "ownerUserId", "studyId")
             )
             or type(fact["at"]) not in (int, float)
+            or not math.isfinite(fact["at"])
+            or fact["at"] < 0
         ):
             raise ValueError("Invalid deletion facts")
         self._revoke_delivery(conn, fact)
@@ -426,6 +429,9 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
             userReadableUntil=_iso(cutoff),
             reportArchived=archived,
             deleteState="pending" if values.get("delete_requested_at") else None,
+            coverage=json.loads(values["coverage_json"])
+            if values.get("coverage_json")
+            else {"startDate": None, "endDate": None},
             quality=json.loads(values["quality_summary_json"])
             if values.get("quality_summary_json")
             else None,

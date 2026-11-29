@@ -131,7 +131,7 @@ class CatalogStoreMixin:
         self._operation(conn, "purge", identity, fact["ownerUserId"], fact["studyId"])
         conn.execute(
             """UPDATE wb_research_reports SET content_state='deleting',delete_requested_at=COALESCE(delete_requested_at,?),
-            query_snapshot='',study_name_snapshot='',generation_config_identity='',quality_summary_json='{}',synthesis_status=NULL,review_status=NULL,updated_at=?
+            query_snapshot='',study_name_snapshot='',generation_config_identity='',quality_summary_json='{}',coverage_json='{}',synthesis_status=NULL,review_status=NULL,updated_at=?
             WHERE report_id=? AND owner_user_id=?""",
             (fact["at"], self.clock(), identity, fact["ownerUserId"]),
         )
@@ -414,6 +414,7 @@ class CatalogStoreMixin:
             contentState=row["content_state"],
             reportVersion=row["report_version"],
             quality=json.loads(row["quality_summary_json"]),
+            coverage=json.loads(row["coverage_json"]),
             formats=formats,
         )
 

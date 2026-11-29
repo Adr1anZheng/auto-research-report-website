@@ -8,6 +8,7 @@ import os
 import re
 import stat
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from uuid import UUID
 
@@ -58,6 +59,7 @@ def content_metadata(stream):
             or not 1 <= len(report["version"]) <= 512
         ):
             raise ValueError("version")
+        report["version"].encode("utf-8")
     except (ValueError, UnicodeError, RecursionError):
         raise ArtifactFileError("artifact_integrity_failed") from None
     review = report.get("review")
@@ -94,10 +96,35 @@ def content_metadata(stream):
         issues=issues,
         issuesTruncated=truncated,
     )
-    while len(json.dumps(quality, ensure_ascii=False).encode()) > MAX_QUALITY_BYTES:
-        quality["issues"].pop()
-        quality["issuesTruncated"] = True
-    return dict(report_version=report["version"], quality=quality)
+    try:
+        while len(json.dumps(quality, ensure_ascii=False).encode()) > MAX_QUALITY_BYTES:
+            quality["issues"].pop()
+            quality["issuesTruncated"] = True
+    except UnicodeError:
+        raise ArtifactFileError("artifact_integrity_failed") from None
+    original = report.get("coverage")
+    original = original if isinstance(original, dict) else {}
+
+    def valid_date(value):
+        try:
+            return (
+                value
+                if isinstance(value, str)
+                and len(value) == 10
+                and date.fromisoformat(value).isoformat() == value
+                else None
+            )
+        except ValueError:
+            return None
+
+    coverage = {key: valid_date(original.get(key)) for key in ("startDate", "endDate")}
+    if (
+        coverage["startDate"]
+        and coverage["endDate"]
+        and coverage["startDate"] > coverage["endDate"]
+    ):
+        coverage = {"startDate": None, "endDate": None}
+    return dict(report_version=report["version"], quality=quality, coverage=coverage)
 
 
 class ReportFiles:

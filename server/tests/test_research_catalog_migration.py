@@ -195,3 +195,40 @@ def test_latest_authoritative_delete_wins_older_schema2_payload_without_recreati
             is None
         )
     assert not (root / "objects" / deleted["job"]).exists()
+
+
+def test_orchestrator_pending_marker_and_explicit_held_candidate_lock_are_preserved(tmp_path):
+    database, root, journal, info = candidate(tmp_path)
+    marker = tmp_path / ARCHIVE_MIGRATION_PENDING
+    caller = {"sourceCommit": "4b7df1f0dcc52182d5b41397105dce050419192f"}
+    marker.write_text(json.dumps(caller))
+    marker.chmod(0o600)
+    with InstanceLock(tmp_path) as held:
+        with pytest.raises(RuntimeError):
+            stage_legacy_catalog(database, root, deletion_journal=journal, now=info["now"])
+        staged = stage_legacy_catalog(
+            database, root, deletion_journal=journal, now=info["now"], candidate_lock=held
+        )
+        assert staged["reports"] == 2
+        outer = json.loads(marker.read_text())
+        assert (
+            outer["sourceCommit"] == caller["sourceCommit"]
+            and outer["researchCatalog"]["phase"] == "staged"
+        )
+        verify_legacy_catalog(
+            database, root, deletion_journal=journal, now=info["now"], candidate_lock=held
+        )
+        final = finalize_legacy_catalog(
+            database, root, deletion_journal=journal, now=info["now"], candidate_lock=held
+        )
+        assert (
+            final["phase"] == "finalized"
+            and json.loads(marker.read_text())["sourceCommit"] == caller["sourceCommit"]
+        )
+        with pytest.raises(RuntimeError):
+            with InstanceLock(tmp_path):
+                pass
+    with pytest.raises(ValueError, match="held"):
+        verify_legacy_catalog(
+            database, root, deletion_journal=journal, now=info["now"], candidate_lock=held
+        )

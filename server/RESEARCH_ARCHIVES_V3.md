@@ -1,7 +1,8 @@
 # Research catalog/files v3 module
 
 Implements the fixed [shared archive contract](ARCHIVE_STORAGE_V3.md) on common
-website base 5c9f735048be72e601b144aed6aabacc68b1a6df. This module PR targets
+website base 5c9f735048be72e601b144aed6aabacc68b1a6df, including the
+coverage projection amendment 627a42b9ee49ba8caaea57100f5f643387d2e1af. This module PR targets
 feat/v4-integration for inclusion in full website PR88. It does not migrate live data.
 
 ## Composition (T04)
@@ -26,9 +27,9 @@ feat/v4-integration for inclusion in full website PR88. It does not migrate live
 
 Research version3 adds wb_research_reports, wb_research_artifacts and
 wb_artifact_operations. No account or second usage ledger is introduced. The
-full composed website has19 tables; the upstream execution service still has2.
+full composed website has 19 tables; the upstream execution service still has 2.
 Jobs retain nullable legacy report_json/html/pdf only for explicit migration,
-allNULL after finalization and for every new report. All production job list,
+all NULL after finalization and for every new report. All production job list,
 status, count and scan queries select small columns explicitly.
 
 The additional small job study_name_snapshot is captured on enqueue so a later
@@ -43,7 +44,7 @@ immutable file per format:
     objects/<canonical-report-UUID>/<sha256(report-version-UTF8)>/report.<format>
 
 No compression, external URLs, arbitrary paths, redirects, symlink/hardlink reads
-or raw engine version path components. Report roots/directories are0700, files
+or raw engine version path components. Report roots/directories are 0700, files
 0600. This secure implementation requires POSIX directory-relative operations
 and fails closed on platforms without them. Production target is Ubuntu/WSL.
 
@@ -75,8 +76,8 @@ journal, tombstones, confirmation hashes, execution mapping and accounting.
 
 ## Authorization and lifecycle
 
-Cutoff is the verified engine finishedAt + exactly30*86400 seconds, UTC. At the
-exact cutoff an owner's GET/HEAD/preview/download returns410 report_archived;
+Cutoff is the verified engine finishedAt + exactly 30*86400 seconds, UTC. At the
+exact cutoff an owner's GET/HEAD/preview/download returns 410 report_archived;
 maintenance lag never extends it. Late delivery uses the original completion
 and may enter the catalog already archived. Undeleted archives stay indefinitely.
 
@@ -84,7 +85,7 @@ Owner study/job routes retain current membership, owner and parent checks.
 The separate owner archive directory returns only deletion metadata and never
 questions, quality, content, file/engine URLs or paths. It still works after
 natural study/job history cleanup. Owner DELETE is valid online or archived:
-202 pending after durable denial, repeated200 complete after purge. All roles'
+202 pending after durable denial, repeated 200 complete after purge. All roles'
 new reads deny immediately. Study deletion covers online and archived descendants.
 
 Explicit admin record/report routes are exactly those in ARCHIVE_STORAGE_V3.md.
@@ -93,9 +94,12 @@ answers. Report routes read online/cold files even when the target is disabled;
 the acting admin must remain active. No admin content write routes exist; an
 administrator does not bypass owner checks on ordinary member routes.
 
-Keyset lists use validated filter-bound (time,UUID) cursors, default20/max100;
+Keyset lists use validated filter-bound (time,UUID) cursors, default 20/max 100;
 from is inclusive and until exclusive. No-store, nosniff, no-referrer and the
 existing HTML sandbox apply to single-format streaming and HEAD responses.
+Coverage stores only the original valid startDate/endDate, at most 512 UTF8 bytes;
+metadata pages never fetch a report to display those dates. The independent
+owner archive deletion directory omits coverage.
 HEAD opens/fstats the chosen format but reads no payload. GET hashes the selected
 immutable file before sending it; this intentionally reads that format twice
 (validation then delivery), with bounded streaming memory.
@@ -103,7 +107,7 @@ immutable file before sending it; this intentionally reads that format twice
 Audit adds actor_kind/target_user_id/artifact_format to the existing research
 audit table. report.admin_read covers directory and artifact reads; job.admin_read
 covers retained question metadata. File reads specify the format; metadata reads
-leave itNULL. System archive/purge/fail/complete events use explicit system actor
+leave it NULL. System archive/purge/fail/complete events use explicit system actor
 and stable content owner, never a question/name/body/secret.
 
 ## Explicit candidate migration API
@@ -123,7 +127,12 @@ records old finished+30d, keeps source-cleared/deleted content absent, and leave
 candidate old payload columns for comparison. Verify checks the unaffected
 account/session/ledger/confirmation/execution records, stable job metadata and
 every original format length/hash. Legitimate last_seen updates and appended
-read-audit rows are allowed during offline permission verification. Finalize
+read-audit rows are allowed during offline permission verification. If T04 holds the target InstanceLock
+across orchestration, pass its actual live handle as candidate_lock=held to
+verify/finalize; the helper validates the directory and lock inode and leaves
+that caller lock held. Omitting it acquires an exclusive lock and rejects a
+currently used directory. The shared pending marker is preserved; module
+inventory is nested under researchCatalog. Finalize
 reverifies before clearing only candidate payload columns. The pending marker
 is left for T04's final auth/integrity checks. No source or live schema is opened
 by any test, and normal startup refuses v1/v2 rather than upgrading them.
@@ -141,13 +150,13 @@ Run from server using an independent website Python environment:
 
 Tests use actual TCP/HTTP with an explicit controlled v1 engine peer and two
 SQLite stores, never a model/GitHub OAuth/real member mutation. They cover existing
-quota/concurrency/parent/revision/start/refund semantics, exact30d roles/formats,
+quota/concurrency/parent/revision/start/refund semantics, exact 30d roles/formats,
 admin read-only access, deletion/backup/publish races, partial receive, SQLite
 commit faults, purge interruption/restart, old schema1/schema2 bytes and facts,
 keyset filtering and large-report query plans/logical IO/peak Python memory.
 Full composed app, original auth sessions, public configuration, backup inventories
 and deployment receipts are separately validated by T04. PR remains Draft until
 those integrations are complete. No main merge, production/Pages deployment,
-DNS, live8767/8768 changes or paid generation is authorized by this module.
+DNS, live 8767/8768 changes or paid generation is authorized by this module.
 
 Refs https://github.com/intellistream/auto-research-report/issues/83

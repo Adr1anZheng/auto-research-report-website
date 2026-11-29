@@ -26,8 +26,8 @@ def install_catalog(
         """INSERT INTO wb_research_reports
         (report_id,job_id,owner_user_id,study_id,job_number,study_name_snapshot,query_snapshot,days,
          generation_config_identity,report_version,finished_at,user_readable_until,visibility_days,policy_version,
-         archive_state,archived_at,content_state,synthesis_status,review_status,quality_summary_json,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,30,?,?,?,'ready',?,?,?,?,?)""",
+         archive_state,archived_at,content_state,synthesis_status,review_status,quality_summary_json,coverage_json,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,30,?,?,?,'ready',?,?,?,?,?,?)""",
         (
             identity,
             identity,
@@ -47,6 +47,7 @@ def install_catalog(
             quality["synthesisStatus"],
             quality["reviewStatus"],
             _json(quality),
+            _json(metadata["coverage"]),
             now,
             now,
         ),

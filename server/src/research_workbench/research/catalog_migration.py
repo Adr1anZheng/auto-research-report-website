@@ -1,12 +1,14 @@
 """Offline candidate-only catalog export. Normal service startup never invokes this."""
 
+import fcntl
 import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import stat
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from time import time
 from uuid import uuid4
@@ -41,7 +43,7 @@ def _path(value):
 
 
 @contextmanager
-def _candidate(database_path, artifact_root, deletion_journal):
+def _candidate(database_path, artifact_root, deletion_journal, candidate_lock=None):
     database, root, journal = map(_path, (database_path, artifact_root, deletion_journal))
     if root.parent != database.parent or not journal.is_relative_to(database.parent):
         raise ValueError("candidate files and copied journal must stay in the isolated candidate")
@@ -55,7 +57,34 @@ def _candidate(database_path, artifact_root, deletion_journal):
             raise ValueError("candidate database and journal must be private regular files")
     if stat.S_IMODE(database.parent.stat().st_mode) & 0o077:
         raise ValueError("candidate directory must be private")
-    with InstanceLock(database.parent):
+    lock_path = database.parent / ".instance.lock"
+    if lock_path.is_symlink():
+        raise ValueError("candidate lock must not be a symbolic link")
+    if lock_path.exists():
+        info = lock_path.stat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) & 0o077
+        ):
+            raise ValueError("candidate lock must be private and regular")
+    if candidate_lock is not None:
+        if (
+            not isinstance(candidate_lock, InstanceLock)
+            or candidate_lock.directory != database.parent
+            or candidate_lock.stream is None
+            or candidate_lock.stream.closed
+        ):
+            raise ValueError("an actual held candidate InstanceLock is required")
+        held = os.fstat(candidate_lock.stream.fileno())
+        current = lock_path.stat()
+        if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
+            raise ValueError("candidate lock handle does not match the directory")
+        fcntl.flock(candidate_lock.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        manager = nullcontext(candidate_lock)
+    else:
+        manager = InstanceLock(database.parent)
+    with manager:
         with closing(sqlite3.connect(database)) as conn:
             conn.row_factory = sqlite3.Row
             versions = [r[0] for r in conn.execute("SELECT version FROM wb_research_meta")]
@@ -93,6 +122,44 @@ def _save(path, value):
     finally:
         if temporary.exists():
             temporary.unlink()
+
+
+def _load_pending(marker, database, *, adopt=False):
+    if (
+        marker.is_symlink()
+        or marker.stat().st_nlink != 1
+        or stat.S_IMODE(marker.stat().st_mode) & 0o077
+    ):
+        raise ValueError("pending marker must be private and regular")
+    outer = json.loads(marker.read_text())
+    if not isinstance(outer, dict):
+        raise ValueError("invalid pending marker")
+    receipt = outer.get("researchCatalog", outer)
+    if (
+        isinstance(receipt, dict)
+        and receipt.get("format") == "archive-candidate-v3"
+        and receipt.get("database") == database.name
+    ):
+        return receipt
+    if (
+        adopt
+        and isinstance(outer.get("sourceCommit"), str)
+        and re.fullmatch("[0-9a-f]{40}", outer["sourceCommit"])
+        and "researchCatalog" not in outer
+    ):
+        return dict(
+            format="archive-candidate-v3", database=database.name, phase="preparing", reports={}
+        )
+    raise ValueError("conflicting pending candidate")
+
+
+def _save_pending(marker, receipt):
+    if marker.exists():
+        outer = json.loads(marker.read_text())
+        if isinstance(outer, dict) and outer.get("format") != "archive-candidate-v3":
+            _save(marker, {**outer, "researchCatalog": receipt})
+            return
+    _save(marker, receipt)
 
 
 def _inventory(conn):
@@ -147,28 +214,27 @@ def _store(database, root, journal, now):
     )
 
 
-def stage_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=None):
+def stage_legacy_catalog(
+    database_path, artifact_root, *, deletion_journal, now=None, candidate_lock=None
+):
     now = time() if now is None else now
     if type(now) not in (int, float) or not math.isfinite(now):
         raise ValueError("invalid candidate clock")
-    with _candidate(database_path, artifact_root, deletion_journal) as (database, root, journal):
+    with _candidate(database_path, artifact_root, deletion_journal, candidate_lock) as (
+        database,
+        root,
+        journal,
+    ):
         marker = database.parent / ARCHIVE_MIGRATION_PENDING
         if marker.exists():
-            if marker.is_symlink():
-                raise ValueError("invalid pending marker")
-            receipt = json.loads(marker.read_text())
-            if (
-                receipt.get("database") != database.name
-                or receipt.get("format") != "archive-candidate-v3"
-            ):
-                raise ValueError("conflicting pending candidate")
+            receipt = _load_pending(marker, database, adopt=True)
             if receipt.get("phase") in {"staged", "finalizing", "finalized"}:
                 return _verify(database, root, journal, receipt, now)
         else:
             receipt = dict(
                 format="archive-candidate-v3", database=database.name, phase="preparing", reports={}
             )
-            _save(marker, receipt)
+        _save_pending(marker, receipt)
         with closing(sqlite3.connect(database)) as conn:
             conn.execute("PRAGMA foreign_keys=ON")
             columns = {r[1] for r in conn.execute("PRAGMA table_info(wb_research_jobs)")}
@@ -182,6 +248,17 @@ def stage_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=
             for column in ("actor_kind", "target_user_id", "artifact_format"):
                 if column not in audit:
                     conn.execute("ALTER TABLE wb_research_audit ADD COLUMN " + column + " TEXT")
+            catalog_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_research_reports'"
+            ).fetchone()
+            if catalog_exists:
+                report_columns = {
+                    r[1] for r in conn.execute("PRAGMA table_info(wb_research_reports)")
+                }
+                if "coverage_json" not in report_columns:
+                    conn.execute(
+                        "ALTER TABLE wb_research_reports ADD COLUMN coverage_json TEXT NOT NULL DEFAULT '{}'"
+                    )
             conn.executescript(SCHEMA + DELIVERY_SCHEMA + CATALOG_SCHEMA)
             conn.execute("UPDATE wb_research_meta SET version=?", (ARCHIVE_SCHEMA_VERSION,))
             conn.commit()
@@ -302,10 +379,10 @@ def stage_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=
                 version=metadata["report_version"],
                 manifest=manifest,
             )
-            _save(marker, receipt)
+            _save_pending(marker, receipt)
         receipt["journalSha256"] = hashlib.sha256(journal.read_bytes()).hexdigest()
         receipt["phase"] = "staged"
-        _save(marker, receipt)
+        _save_pending(marker, receipt)
         return _verify(database, root, journal, receipt, now)
 
 
@@ -391,23 +468,35 @@ def _verify(database, root, journal, receipt, now):
     )
 
 
-def verify_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=None):
-    with _candidate(database_path, artifact_root, deletion_journal) as (database, root, journal):
-        receipt = json.loads((database.parent / ARCHIVE_MIGRATION_PENDING).read_text())
+def verify_legacy_catalog(
+    database_path, artifact_root, *, deletion_journal, now=None, candidate_lock=None
+):
+    with _candidate(database_path, artifact_root, deletion_journal, candidate_lock) as (
+        database,
+        root,
+        journal,
+    ):
+        receipt = _load_pending(database.parent / ARCHIVE_MIGRATION_PENDING, database)
         return _verify(database, root, journal, receipt, time() if now is None else now)
 
 
-def finalize_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=None):
-    with _candidate(database_path, artifact_root, deletion_journal) as (database, root, journal):
+def finalize_legacy_catalog(
+    database_path, artifact_root, *, deletion_journal, now=None, candidate_lock=None
+):
+    with _candidate(database_path, artifact_root, deletion_journal, candidate_lock) as (
+        database,
+        root,
+        journal,
+    ):
         marker = database.parent / ARCHIVE_MIGRATION_PENDING
-        receipt = json.loads(marker.read_text())
+        receipt = _load_pending(marker, database)
         when = time() if now is None else now
         _verify(database, root, journal, receipt, when)
         receipt["phase"] = "finalizing"
-        _save(marker, receipt)
+        _save_pending(marker, receipt)
         with closing(sqlite3.connect(database)) as conn:
             conn.execute("UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL")
             conn.commit()
         receipt["phase"] = "finalized"
-        _save(marker, receipt)
+        _save_pending(marker, receipt)
         return _verify(database, root, journal, receipt, when)
