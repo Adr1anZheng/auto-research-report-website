@@ -112,6 +112,8 @@ def stage(data_dir, target_dir, deletion_journal, *, source_commit, execute=Fals
     ):
         raise ValueError("latest deletion journal and exact source commit required")
     plan = inspect(source)
+    if "wb_research_reports" in plan["tables"]:
+        raise ValueError("file-backed catalogs require archive transition and complete file backup")
     if plan["requiresDrain"]:
         raise ValueError("in-flight work must drain or be explicitly reconciled first")
     plan = {
@@ -167,16 +169,60 @@ def stage(data_dir, target_dir, deletion_journal, *, source_commit, execute=Fals
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=["inspect", "stage"])
+    parser.add_argument(
+        "operation",
+        choices=[
+            "inspect",
+            "stage",
+            "archive-inspect",
+            "archive-stage",
+            "archive-verify",
+            "archive-finalize",
+        ],
+    )
     parser.add_argument("--data-dir", required=True, type=str)
     parser.add_argument("--target-dir")
     parser.add_argument("--deletion-journal")
     parser.add_argument("--source-commit")
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--mode", choices=["rehearsal", "exclusive"], default="rehearsal")
+    parser.add_argument("--quiescence-receipt")
+    parser.add_argument("--backup-dir")
+    parser.add_argument("--validation-receipt")
     args = parser.parse_args()
     try:
         if args.operation == "inspect":
             result = inspect(args.data_dir)
+        elif args.operation == "archive-inspect":
+            from .archive_transition import _quiet_state
+
+            result = _quiet_state(
+                explicit_path(args.data_dir, exists=True),
+                explicit_path(args.deletion_journal, exists=True),
+            )
+        elif args.operation == "archive-stage":
+            from .archive_transition import stage_archive
+
+            result = stage_archive(
+                args.data_dir,
+                args.target_dir,
+                args.deletion_journal,
+                source_commit=args.source_commit,
+                mode=args.mode,
+                quiescence_receipt=args.quiescence_receipt,
+                backup_dir=args.backup_dir,
+                execute=args.execute,
+            )
+        elif args.operation == "archive-verify":
+            from .archive_validation import verify_archive
+
+            if not args.execute:
+                raise ValueError("offline permission proof requires explicit --execute")
+            result = verify_archive(args.data_dir, output=args.validation_receipt)
+        elif args.operation == "archive-finalize":
+            from .archive_transition import finalize_archive
+
+            result = finalize_archive(args.data_dir, args.validation_receipt, execute=args.execute)
         else:
             result = stage(
                 args.data_dir,
@@ -185,7 +231,7 @@ def main():
                 source_commit=args.source_commit,
                 execute=args.execute,
             )
-    except (ValueError, TypeError, OSError, RuntimeError, sqlite3.Error):
+    except (ValueError, TypeError, OSError, RuntimeError, sqlite3.Error, ImportError):
         parser.exit(
             2, "Transition refused; verify explicit paths, lock, drained work and current facts.\n"
         )

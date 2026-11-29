@@ -86,6 +86,15 @@ def consistent_backup(source_db, output_dir, *, role, source_commit, execute=Fal
     with read_only_database(source) as connection:
         if schema_role(connection) != role:
             raise ValueError("database role does not match the requested operation")
+        if (
+            role == "workbench"
+            and connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_research_reports'"
+            ).fetchone()
+        ):
+            raise ValueError(
+                "file-backed reports require a complete archive backup, not SQLite alone"
+            )
     plan = {
         "operation": "archive-legacy" if role == "legacy-anonymous" else "backup",
         "dryRun": not execute,
