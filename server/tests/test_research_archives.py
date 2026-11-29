@@ -766,6 +766,7 @@ def test_small_coverage_projection_preserves_original_valid_dates_without_body_f
 
 def test_invalid_unicode_metadata_is_rejected_without_publishing_private_paths():
     import io
+
     from research_workbench.research.files import content_metadata
 
     for value in ({"version": chr(0xD800)}, {"version": "ok", "review": {"issues": [chr(0xD800)]}}):
