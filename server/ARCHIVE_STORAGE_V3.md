@@ -50,7 +50,8 @@ Do not cascade the catalog from the naturally expiring jobs/studies tables.
   Effective archived state ALWAYS also includes now >= user_readable_until.
 - `content_state TEXT NOT NULL CHECK IN ('ready','unavailable','deleting')`,
   `delete_requested_at REAL NULL`.
-- `synthesis_status TEXT NULL`, `review_status TEXT NULL`, `quality_summary_json TEXT NOT NULL`.
+- `synthesis_status TEXT NULL`, `review_status TEXT NULL`, `quality_summary_json TEXT NOT NULL`,
+  `coverage_json TEXT NOT NULL DEFAULT '{}'` (bounded two-date projection, <=512 UTF8 bytes).
 - `created_at REAL NOT NULL`, `updated_at REAL NOT NULL`.
 - No deletion cascade from accounts/jobs/studies. Explicit purge removes private catalog snapshots
   after recording independent tombstones; retention never removes undeleted reports.
@@ -87,6 +88,10 @@ all NULL in the final v3 candidate. Add nullable `report_id`; all list/status/co
 selects small columns, never SELECT * on a legacy row. Bound stage history to 32 entries.
 Quality DTO is `{synthesisStatus,reviewStatus,issues,issuesTruncated}`: preserve actual values only,
 max 8 reasons, max 512 characters per reason and 16KiB total JSON. No full report JSON for a quality badge.
+Small report/job metadata ALSO includes `coverage:{startDate:string|null,endDate:string|null}` from
+the original report coverage only (valid YYYY-MM-DD); preserve missing dates as null. Store only these
+two original dates in coverage_json. Never recompute from today or fetch full JSON just for the range.
+The independent owner archive deletion directory MUST NOT include this report-detail projection.
 Existing reportExpiresAt aliases userReadableUntil for compatible old UI during integration.
 
 Indices: owner/study/job number for job lists; status/created_at/id for retained admin jobs;
@@ -127,7 +132,7 @@ rotation; do not keep deleted data as a permanent archive. No unchecked filesyst
 ## Owner routes and compatible job DTO
 
 Existing study/job routes keep stable paths, owner/parent checks, CSRF, key and quota behavior.
-Metadata gets `reportId`, `userReadableUntil`, `reportArchived`, `deleteState`, `quality`.
+Metadata gets `reportId`, `userReadableUntil`, `reportArchived`, `deleteState`, `quality`, `coverage`.
 Keep `reportExpiresAt` alias and existing `report` format-URL mapping ONLY while owner-readable.
 Expired history may keep its original short question during its existing job-retention policy;
 no preview/download URL or quality details are returned through the independent archive deletion directory.
@@ -159,7 +164,7 @@ Use stable tie-breaker and filter-bound cursor validation; never include query o
 - `GET /api/admin/research/records/{job_id}`: same small metadata, no report bytes.
 - `GET /api/admin/research/reports?user_id&study_id&archive=all|online|archived&from&until&cursor&limit`:
   `{reports:[{id,reportId,jobId,userId,githubLogin,studyId,studyName,number,query,days,finishedAt,
-  userReadableUntil,reportArchived,contentState,reportVersion,quality,formats}],next_cursor}`.
+  userReadableUntil,reportArchived,contentState,reportVersion,quality,coverage,formats}],next_cursor}`.
   Default archive=all. Effective cutoff determines online/archived before maintenance. formats maps
   available html/json/pdf to the following authorized admin URL, never a disk or engine path.
 - `GET /api/admin/research/reports/{report_id}`: same report metadata.
