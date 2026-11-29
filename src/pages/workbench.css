@@ -202,6 +202,9 @@
 .wb-retention-note { margin: .35rem 0 0; line-height: 1.5; }
 .wb-archive-table { min-width: 62rem; }
 .wb-research-record-table { min-width: 72rem; }
+.wb-record-question { margin: .75rem 0; padding: .65rem .8rem; border: 1px solid var(--border-strong, #baccc2); border-radius: .5rem; background: var(--bg-muted, #f5f8f6); overflow-wrap: anywhere; }
+.wb-record-question h5 { margin: 0 0 .35rem; color: var(--ink-secondary, #54665e); font-size: .875rem; font-weight: 600; }
+.wb-record-question p { margin: 0; white-space: pre-wrap; }
 .wb-record-query { min-width: 16rem; max-width: 26rem; overflow-wrap: anywhere; white-space: normal; }
 
 .wb-research-filters { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin: .75rem 0; }
