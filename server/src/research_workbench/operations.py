@@ -221,6 +221,12 @@ def main():
     archive_restore.add_argument("--target-dir", type=Path, required=True)
     archive_restore.add_argument("--artifact-root", type=Path)
     archive_restore.add_argument("--execute", action="store_true")
+    retirement = commands.add_parser("retire-archive-backup")
+    retirement.add_argument("--receipt", type=Path, required=True)
+    retirement.add_argument("--replacement-receipt", type=Path, required=True)
+    retirement.add_argument("--current-db", type=Path, required=True)
+    retirement.add_argument("--deletion-journal", type=Path, required=True)
+    retirement.add_argument("--execute", action="store_true")
     recovery = commands.add_parser("reconcile-archive-recovery")
     recovery.add_argument("--data-dir", type=Path, required=True)
     recovery.add_argument("--config", type=Path, required=True)
@@ -257,6 +263,16 @@ def main():
                 source_commit=args.source_commit,
                 artifact_root=args.artifact_root,
                 deletion_journal=args.deletion_journal,
+                execute=args.execute,
+            )
+        elif args.operation == "retire-archive-backup":
+            from .archive_retirement import retire_archive_backup
+
+            result = retire_archive_backup(
+                args.receipt,
+                args.replacement_receipt,
+                args.current_db,
+                args.deletion_journal,
                 execute=args.execute,
             )
         elif args.operation == "restore-archive":

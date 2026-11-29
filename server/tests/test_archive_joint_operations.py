@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from research_workbench import archive_backup
 from research_workbench.app import create_app
 from research_workbench.archive_contract import ARCHIVE_MIGRATION_PENDING
+from research_workbench.archive_retirement import retire_archive_backup
 from research_workbench.archive_transition import REHEARSAL_MARKER, finalize_archive, stage_archive
 from research_workbench.archive_validation import verify_archive
 from research_workbench.auth import AuthConfig, AuthStore, GitHubIdentity
@@ -327,3 +328,59 @@ def test_real_migration_refuses_live_lock_or_unproven_exclusive_mode_without_tar
         assert not target.exists()
         assert not target.with_name(target.name + ".source-backup").exists()
         assert file_sha256(source / "workbench.sqlite3") == before
+
+
+def test_backup_retirement_requires_intact_replacement_then_resumes_partial_cleanup(
+    tmp_path, monkeypatch
+):
+    target, info, _ = migrate(tmp_path)
+
+    def clock():
+        return info["now"]
+
+    store = research_store(target, info)
+    inventory = tmp_path / "backups"
+    old = archive_backup.backup_archive(
+        target, inventory, source_commit=SOURCE_SHA, execute=True, clock=clock
+    )
+    cold = info["ids"]["cold-retained"]["job"]
+    store.delete_archive("A", cold)
+    store.process_artifact_operations()
+    replacement = archive_backup.backup_archive(
+        target, inventory, source_commit=SOURCE_SHA, execute=True, clock=clock
+    )
+    args = (
+        old["receipt"],
+        replacement["receipt"],
+        target / "workbench.sqlite3",
+        target / "revocations/research-deletions.jsonl",
+    )
+    old_directory = Path(old["receipt"]).parent
+    assert retire_archive_backup(*args)["dryRun"] and old_directory.exists()
+    survivor = next((Path(replacement["receipt"]).parent / "report-artifacts").rglob("report.html"))
+    original_bytes = survivor.read_bytes()
+    survivor.write_bytes(b"controlled corruption")
+    with pytest.raises(ValueError):
+        retire_archive_backup(*args, execute=True)
+    assert old_directory.exists() and not list(inventory.glob("*.retirement.json"))
+    survivor.write_bytes(original_bytes)
+    from research_workbench import archive_retirement
+
+    original_remove = archive_retirement.shutil.rmtree
+
+    def interrupted(path):
+        next((path / "report-artifacts").rglob("report.html")).unlink()
+        raise OSError("controlled interrupted cleanup")
+
+    monkeypatch.setattr(archive_retirement.shutil, "rmtree", interrupted)
+    with pytest.raises(OSError):
+        retire_archive_backup(*args, execute=True)
+    assert old_directory.exists()
+    with pytest.raises(ValueError):
+        archive_backup._verified_backup(old["receipt"])
+    assert json.loads(next(inventory.glob("*.retirement.json")).read_text())["state"] == "pending"
+    monkeypatch.setattr(archive_retirement.shutil, "rmtree", original_remove)
+    result = retire_archive_backup(*args, execute=True)
+    assert result["state"] == "complete" and not old_directory.exists()
+    assert retire_archive_backup(*args, execute=True)["state"] == "complete"
+    assert archive_backup._verified_backup(replacement["receipt"])[1]["artifacts"]
