@@ -14,6 +14,8 @@ T01 owns auth; T03 owns browser clients/UI. Do not initialize another account or
 - Auth schema and `wb_runtime_meta` deployment identity remain compatible. Engine stays v1/two tables.
 - `archive_contract.py` supplies shared version/policy/route constants, a read-only schema gate,
   private artifact-root validation and the common artifact mutation/backup lock.
+- The gate defaults to the module catalog contract so standalone ResearchStore can run independently.
+  The public app/runner and complete backup/recovery pass `website=True` to require all nineteen tables.
 - A new empty website initializes v3. Existing v1/v2 databases require the explicit offline migration.
   New service startup must reject old versions before auth/bootstrap/WAL/schema/maintenance writes.
 - Pending marker: `<data_dir>/archive-migration-pending.json`. App startup rejects this marker.
@@ -192,6 +194,10 @@ T02 publishes `research/catalog_migration.py` with:
 - `verify_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=None) -> dict`:
   verify stable ownership/IDs/tombstones/ledger and every exported old format length/hash;
   missing/previously-cleared formats stay missing; no invented bytes. Safe counts/hash result only.
+- Verification/finalization accept optional `candidate_lock=<held InstanceLock>` from the orchestrator.
+  The helper validates the actual directory/live descriptor/lock inode; absent a handle it acquires its
+  own exclusive lock. This avoids nested locks without permitting a live website to be bypassed.
+  Stage preserves the orchestrator's existing `{sourceCommit}` pending marker and nests its own receipt.
 - `finalize_legacy_catalog(database_path, artifact_root, *, deletion_journal, now=None) -> dict`:
   reverify then NULL legacy big columns in the CANDIDATE only. Caller first verifies current auth/session,
   owner/admin/anonymous/disabled access with the catalog; never finalize an unvalidated candidate.

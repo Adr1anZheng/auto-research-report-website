@@ -78,3 +78,15 @@ def test_symlink_lock_cannot_modify_its_target(tmp_path):
         with artifact_operation_lock(root):
             pytest.fail("a symbolic-link lock was accepted")
     assert target.read_bytes() == b"original"
+
+
+def test_standalone_research_catalog_gate_and_complete_website_gate_are_distinct(tmp_path):
+    database = tmp_path / "module.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE wb_research_meta(version INT)")
+        conn.execute("INSERT INTO wb_research_meta VALUES(3)")
+        for name in ("wb_research_reports", "wb_research_artifacts", "wb_artifact_operations"):
+            conn.execute(f"CREATE TABLE {name}(id TEXT)")
+    assert require_archive_schema(database) == 3
+    with pytest.raises(ArchiveMigrationRequired):
+        require_archive_schema(database, website=True)

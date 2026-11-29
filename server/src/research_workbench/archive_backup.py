@@ -131,7 +131,7 @@ def backup_archive(
         deletion_journal or source / "revocations/research-deletions.jsonl", exists=True
     )
     output = explicit_path(output_dir)
-    require_archive_schema(database)
+    require_archive_schema(database, website=True)
     if not journal.is_file() or journal.stat().st_mode & 0o077:
         raise ValueError("latest archive deletion journal must be private")
     if (source / ARCHIVE_MIGRATION_PENDING).exists() or (source / "restore-pending.json").exists():
@@ -238,7 +238,7 @@ def _verified_backup(receipt_file):
     database = explicit_path(receipt_path.parent / receipt["database"], exists=True)
     if file_sha256(database) != receipt.get("databaseSha256"):
         raise ValueError("archive backup database checksum mismatch")
-    require_archive_schema(database)
+    require_archive_schema(database, website=True)
     root = private_artifact_root(receipt_path.parent / ARTIFACT_DIRECTORY)
     with read_only_database(database) as conn:
         if _origin(conn) != receipt.get("origin") or _manifest(conn) != receipt.get("artifacts"):
@@ -262,7 +262,7 @@ def restore_archive(
     root = private_artifact_root(artifact_root or source / ARTIFACT_DIRECTORY)
     journal = explicit_path(deletion_journal, exists=True)
     target = explicit_path(target_dir)
-    require_archive_schema(current)
+    require_archive_schema(current, website=True)
     if (
         target.exists()
         or target.is_relative_to(source)
@@ -355,7 +355,7 @@ def reconcile_archive_recovery(data_dir, engine_client, *, execute=False):
     from .research.engine_client import EngineError
 
     source = explicit_path(data_dir, exists=True)
-    require_archive_schema(source / "workbench.sqlite3")
+    require_archive_schema(source / "workbench.sqlite3", website=True)
     _read_private_json(source / "restore-complete.json")
     marker = source / RECOVERY_GENERATION_BLOCK
     if not marker.exists():

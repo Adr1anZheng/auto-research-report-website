@@ -58,7 +58,7 @@ def _absolute_without_symlinks(value):
     return path
 
 
-def require_archive_schema(database):
+def require_archive_schema(database, *, website=False):
     """Read-only gate, before auth/bootstrap/WAL writes; no adoption or migration."""
     path = _absolute_without_symlinks(database)
     if not path.exists():
@@ -77,7 +77,9 @@ def require_archive_schema(database):
         versions = [row[0] for row in connection.execute("SELECT version FROM wb_research_meta")]
         if (
             versions != [ARCHIVE_SCHEMA_VERSION]
-            or {name for name in tables if not name.startswith("sqlite_")}
+            or not CATALOG_TABLES <= tables
+            or website
+            and {name for name in tables if not name.startswith("sqlite_")}
             != EXPECTED_WEBSITE_TABLES
         ):
             raise ArchiveMigrationRequired("explicit offline archive migration is required")

@@ -94,7 +94,7 @@ def main():
 
         if (config.data_dir / ARCHIVE_MIGRATION_PENDING).exists():
             raise ValueError("archive migration validation remains pending")
-        require_archive_schema(config.database)
+        require_archive_schema(config.database, website=True)
     except (ValueError, OSError, ImportError):
         parser.exit(
             2,

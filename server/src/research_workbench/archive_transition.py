@@ -299,7 +299,7 @@ def finalize_archive(data_dir, validation_receipt, *, execute=False, clock=time)
     if not execute:
         return plan
     _, verify_catalog, finalize_catalog = _catalog_functions()
-    with InstanceLock(source), InstanceLock(target):
+    with InstanceLock(source), InstanceLock(target) as candidate_lock:
         state = _quiet_state(source, original_journal)
         if any(
             state[key] != transition[key] for key in ("sourceTablesHash", "deletionJournalSha256")
@@ -316,9 +316,19 @@ def finalize_archive(data_dir, validation_receipt, *, execute=False, clock=time)
         if evidence["databaseSha256"] != file_sha256(database):
             raise ValueError("candidate changed after validation")
         require_archive_schema(database)
-        verify_catalog(database, target / ARTIFACT_DIRECTORY, deletion_journal=journal, now=clock())
+        verify_catalog(
+            database,
+            target / ARTIFACT_DIRECTORY,
+            deletion_journal=journal,
+            now=clock(),
+            candidate_lock=candidate_lock,
+        )
         final = finalize_catalog(
-            database, target / ARTIFACT_DIRECTORY, deletion_journal=journal, now=clock()
+            database,
+            target / ARTIFACT_DIRECTORY,
+            deletion_journal=journal,
+            now=clock(),
+            candidate_lock=candidate_lock,
         )
         with read_only_database(database) as conn:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":

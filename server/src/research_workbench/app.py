@@ -32,7 +32,7 @@ LOG = logging.getLogger(__name__)
 def _prepare_directory(config):
     if (config.data_dir / ARCHIVE_MIGRATION_PENDING).exists():
         raise ValueError("offline archive candidate validation has not completed")
-    previous_version = require_archive_schema(config.database)
+    previous_version = require_archive_schema(config.database, website=True)
     if previous_version == 3 and not config.artifact_root.exists():
         with closing(sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)) as current:
             if current.execute("SELECT 1 FROM wb_research_artifacts LIMIT 1").fetchone():
@@ -112,7 +112,7 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
         ),
         clock=clock,
     )
-    require_archive_schema(config.database)
+    require_archive_schema(config.database, website=True)
     research.prune()
     research.process_artifact_operations(limit=20)
     client = engine_client if engine_client is not None else EngineClient(config.engine)

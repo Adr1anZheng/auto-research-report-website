@@ -396,15 +396,21 @@ def verify_archive(data_dir, *, clock=time, output=None):
     original_journal = explicit_path(transition["sourceDeletionJournal"], exists=True)
     database = target / "workbench.sqlite3"
     _, verify_catalog, _ = _catalog_functions()
-    with InstanceLock(source), InstanceLock(target):
+    with InstanceLock(source), InstanceLock(target) as candidate_lock:
         source_state = _quiet_state(source, original_journal)
         if any(
             source_state[key] != transition[key]
             for key in ("sourceTablesHash", "deletionJournalSha256")
         ):
             raise ValueError("source acquired newer facts before candidate verification")
-        require_archive_schema(database)
-        verify_catalog(database, target / ARTIFACT_DIRECTORY, deletion_journal=journal, now=clock())
+        require_archive_schema(database, website=True)
+        verify_catalog(
+            database,
+            target / ARTIFACT_DIRECTORY,
+            deletion_journal=journal,
+            now=clock(),
+            candidate_lock=candidate_lock,
+        )
         with (
             read_only_database(source / "workbench.sqlite3") as old,
             read_only_database(database) as new,
