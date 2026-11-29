@@ -111,7 +111,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "查看报告" }));
     await screen.findByRole("heading", { name: "第一份报告问题" }); await screen.findByTitle("当前报告预览");
     expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy(); expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "下载 PDF" })).toBeNull();
-    expect(screen.getByText("PDF 暂不可用，HTML 仍可阅读和下载。")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "返回本研究的报告与生成记录" }));
+    expect(screen.getByText("PDF 暂不可用，HTML 仍可阅读和下载。")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "返回研究" }));
     await screen.findByText("第二份报告问题"); expect(screen.getByText("第一份报告问题")).toBeTruthy();
   });
   it("retries a failed generation in the original study without deleting older reports", async () => {
@@ -642,7 +642,7 @@ describe("website-owned submissions across a detached execution service", () => 
     page.unmount();
     const completed = makeJob("detached-job", "s1", "后台继续的研究", 3); jobs = jobs.map((job) => job.id === completed.id ? completed : job);
     show("/research?study=s1&job=detached-job"); await screen.findByTitle("当前报告预览"); expect(charged).toBe(3); expect(attempts).toBe(2);
-    fireEvent.click(screen.getByRole("button", { name: "返回本研究的报告与生成记录" })); await screen.findByText("第一份报告问题"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(jobs).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "返回研究" })); await screen.findByText("第一份报告问题"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(jobs).toHaveLength(3);
     expect(fetcher.mock.calls.every(([path]) => path.startsWith("/api/") && !path.startsWith("/internal/"))).toBe(true);
     expect(fetcher.mock.calls.some(([, options]) => Object.keys(options.headers ?? {}).some((key) => key.toLowerCase() === "authorization"))).toBe(false);
     expect(fetcher.mock.calls.some(([path]) => path.includes("cancel") || path.endsWith("/retry"))).toBe(false);

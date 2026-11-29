@@ -96,7 +96,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
   const keyword = draft.query.trim(), valid = [...keyword].length >= 2 && [...keyword].length <= 120 && /[\p{L}\p{N}]/u.test(keyword);
   const unavailableQuota = !!usage && (usage.charged >= usage.dailyGenerationLimit || usage.active >= usage.activeJobLimit);
   const blocked = !available || !!operation || unavailableQuota;
-  const reportActions = <><button onClick={() => openJob()}>返回本研究的报告与生成记录</button><button onClick={() => void copy(jobId)}>复制报告链接</button></>;
+  const reportActions = <><button onClick={() => openJob()}>返回研究</button><button onClick={() => void copy(jobId)}>复制报告链接</button></>;
   return <>
     <section className="wb-study-summary" aria-label="当前研究概览">
       <div className="wb-study-toolbar"><h2 title={study.name}>{study.name}</h2>
