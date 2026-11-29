@@ -269,7 +269,7 @@ def test_legacy_notice_is_consumed_once_with_same_safe_result(legacy):
     assert client.get("/api/session").status_code == 401
 
 
-def test_existing_administrator_gets_no_other_members_history(legacy):
+def test_existing_admin_keeps_owner_checks_on_the_member_history_route(legacy):
     _, metadata, _, _ = legacy
     service, _, admin = installed(legacy)
     send_legacy_cookie(admin, service, metadata["tokens"]["admin"])
