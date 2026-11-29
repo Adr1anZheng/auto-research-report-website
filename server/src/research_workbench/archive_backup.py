@@ -1,0 +1,350 @@
+"""Complete private archive backup and latest-state-preserving offline file recovery."""
+
+import os
+import re
+import shutil
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from time import time
+from uuid import uuid4
+
+from .archive_contract import (
+    ARCHIVE_MIGRATION_PENDING,
+    ARTIFACT_DIRECTORY,
+    artifact_operation_lock,
+    private_artifact_root,
+    require_archive_schema,
+)
+from .archive_transition import _copy_database, _private_json, _read_private_json
+from .archive_validation import catalog_file
+from .operations import explicit_path, file_sha256, private_directory, read_only_database
+from .restore import TRANSIENT_TABLES, _validate_current_journal
+from .runtime import InstanceLock
+
+BACKUP_RECEIPT = "archive-backup.json"
+RECOVERY_GENERATION_BLOCK = "recovery-block-generations.json"
+
+
+def _origin(connection):
+    row = connection.execute("SELECT value FROM wb_runtime_meta WHERE key='origin'").fetchone()
+    if row is None:
+        raise ValueError("backup requires a fixed website deployment identity")
+    return row[0]
+
+
+def _manifest(connection):
+    connection.row_factory = sqlite3.Row
+    return [
+        dict(row)
+        for row in connection.execute(
+            "SELECT a.report_id AS reportId,a.format,a.storage_key AS key,a.byte_length AS bytes,"
+            "a.sha256,a.artifact_version AS version,a.content_type AS contentType "
+            "FROM wb_research_artifacts a JOIN wb_research_reports r USING(report_id) "
+            "WHERE r.delete_requested_at IS NULL AND r.content_state!='deleting' "
+            "AND a.state='ready' ORDER BY a.report_id,a.format"
+        )
+    ]
+
+
+def _copy_format(root, entry, destination_root):
+    source = catalog_file(root, entry["key"])
+    if source.stat().st_size != entry["bytes"] or file_sha256(source) != entry["sha256"]:
+        raise ValueError("a referenced immutable report format is missing or corrupt")
+    destination = destination_root / entry["key"]
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with source.open("rb") as original, os.fdopen(descriptor, "wb") as copied:
+        shutil.copyfileobj(original, copied, length=1024 * 1024)
+        copied.flush()
+        os.fsync(copied.fileno())
+    if destination.stat().st_size != entry["bytes"] or file_sha256(destination) != entry["sha256"]:
+        raise ValueError("copied report format failed integrity")
+
+
+def _copy_journal(source, destination):
+    with destination.open("xb") as stream:
+        stream.write(source.read_bytes())
+        stream.flush()
+        os.fsync(stream.fileno())
+    destination.chmod(0o600)
+
+
+def _apply_latest_deletions(database, root, journal, *, clock):
+    """Only a NEW offline backup/recovery copy is passed here, never the live DB."""
+    from .auth import AuthStore
+    from .research import ResearchConfig, ResearchStore
+
+    auth = AuthStore(database, clock=clock)
+    auth.initialize()
+    store = ResearchStore(
+        database,
+        member_resolver=auth.require_active_member,
+        config=ResearchConfig(artifact_root=root, deletion_journal=journal),
+        clock=clock,
+    )
+    store.replay_deletions()
+    # A source worker cannot hold a lease on this separate offline copy. Only purge is reset;
+    # remote publication/execution identities are never reset or replayed by this operation.
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute(
+            "UPDATE wb_artifact_operations SET state='pending',lease_token=NULL,lease_until=NULL,next_at=0 "
+            "WHERE kind='purge' AND state!='complete'"
+        )
+    for _ in range(100):
+        with read_only_database(database) as conn:
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM wb_artifact_operations WHERE kind='purge' AND state!='complete'"
+            ).fetchone()[0]
+        if not pending:
+            break
+        store.process_artifact_operations(limit=100)
+        with read_only_database(database) as conn:
+            after = conn.execute(
+                "SELECT COUNT(*) FROM wb_artifact_operations WHERE kind='purge' AND state!='complete'"
+            ).fetchone()[0]
+        if after >= pending:
+            raise ValueError("offline deletion purge did not complete; receipt stays blocked")
+    else:
+        raise ValueError("offline deletion purge requires another bounded reconciliation")
+    with read_only_database(database) as conn:
+        if conn.execute(
+            "SELECT COUNT(*) FROM wb_research_reports WHERE delete_requested_at IS NOT NULL"
+        ).fetchone()[0]:
+            raise ValueError("deleted private catalog snapshots remain in the offline copy")
+
+
+def backup_archive(
+    data_dir,
+    output_dir,
+    *,
+    source_commit,
+    artifact_root=None,
+    deletion_journal=None,
+    execute=False,
+    clock=time,
+):
+    source = explicit_path(data_dir, exists=True)
+    database = explicit_path(source / "workbench.sqlite3", exists=True)
+    root = private_artifact_root(artifact_root or source / ARTIFACT_DIRECTORY)
+    journal = explicit_path(
+        deletion_journal or source / "revocations/research-deletions.jsonl", exists=True
+    )
+    output = explicit_path(output_dir)
+    require_archive_schema(database)
+    if not journal.is_file() or journal.stat().st_mode & 0o077:
+        raise ValueError("latest archive deletion journal must be private")
+    if (source / ARCHIVE_MIGRATION_PENDING).exists() or (source / "restore-pending.json").exists():
+        raise ValueError("a pending candidate is not a reviewed backup source")
+    if (
+        not re.fullmatch("[0-9a-f]{40}", source_commit or "")
+        or output == source
+        or output.is_relative_to(source)
+        or source.is_relative_to(output)
+        or output == root
+        or output.is_relative_to(root)
+        or root.is_relative_to(output)
+    ):
+        raise ValueError(
+            "a complete backup requires a separate private root and reviewed source SHA"
+        )
+    with read_only_database(database) as conn:
+        _validate_current_journal(conn, journal)
+        origin = _origin(conn)
+    plan = {
+        "operation": "backup-archive",
+        "dryRun": not execute,
+        "sourceDirectory": str(source),
+        "outputDirectory": str(output),
+        "schema": 3,
+        "sourceCommit": source_commit,
+        "includesReferencedFormats": True,
+        "requiresLatestFactsOnRestore": True,
+    }
+    if not execute:
+        return plan
+    private_directory(output)
+    target = output / ("archive-" + uuid4().hex)
+    private_directory(target)
+    _private_json(target / "backup-pending.json", {"ready": False})
+    target_root = target / ARTIFACT_DIRECTORY
+    private_directory(target_root)
+    private_directory(target / "revocations")
+    copied_db = target / "workbench.sqlite3"
+    copied_journal = target / "revocations/research-deletions.jsonl"
+    with artifact_operation_lock(root):
+        _copy_database(database, copied_db)
+        with read_only_database(copied_db) as conn:
+            entries = _manifest(conn)
+        for entry in entries:
+            _copy_format(root, entry, target_root)
+        # Deletion facts can commit while backup protects file references. Their denial is
+        # immediate; the latest complete journal must scrub this copy before a receipt exists.
+        with read_only_database(database) as conn:
+            _validate_current_journal(conn, journal)
+        _copy_journal(journal, copied_journal)
+        _apply_latest_deletions(copied_db, target_root, copied_journal, clock=clock)
+        with read_only_database(copied_db) as conn:
+            final_entries = _manifest(conn)
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("backup metadata integrity failed")
+        kept = {item["key"] for item in final_entries}
+        for entry in entries:
+            if entry["key"] not in kept:
+                (target_root / entry["key"]).unlink(missing_ok=True)
+        for entry in final_entries:
+            saved = catalog_file(target_root, entry["key"])
+            if saved.stat().st_size != entry["bytes"] or file_sha256(saved) != entry["sha256"]:
+                raise ValueError("final backup reference is incomplete")
+        receipt = {
+            "format": "workbench-backup-v3",
+            "backupId": target.name,
+            "schema": 3,
+            "origin": origin,
+            "sourceCommit": source_commit,
+            "database": "workbench.sqlite3",
+            "databaseSha256": file_sha256(copied_db),
+            "artifactsRoot": ARTIFACT_DIRECTORY,
+            "artifacts": final_entries,
+            "deletionJournal": "revocations/research-deletions.jsonl",
+            "deletionJournalSha256": file_sha256(copied_journal),
+            "createdAt": datetime.fromtimestamp(clock(), timezone.utc).isoformat(),
+            "restorableWithoutLatestFacts": False,
+        }
+        _private_json(target / BACKUP_RECEIPT, receipt)
+        (target / "backup-pending.json").unlink()
+    return {
+        **plan,
+        "dryRun": False,
+        "receipt": str(target / BACKUP_RECEIPT),
+        "files": len(final_entries),
+        "bytes": sum(e["bytes"] for e in final_entries),
+    }
+
+
+def _verified_backup(receipt_file):
+    receipt_path = explicit_path(receipt_file, exists=True)
+    receipt = _read_private_json(receipt_path)
+    if (
+        receipt.get("format") != "workbench-backup-v3"
+        or receipt.get("schema") != 3
+        or receipt.get("database") != "workbench.sqlite3"
+        or receipt.get("artifactsRoot") != ARTIFACT_DIRECTORY
+        or receipt.get("deletionJournal") != "revocations/research-deletions.jsonl"
+        or receipt.get("restorableWithoutLatestFacts") is not False
+        or (receipt_path.parent / "backup-pending.json").exists()
+    ):
+        raise ValueError("only complete v3 archive backups can restore private files")
+    database = explicit_path(receipt_path.parent / receipt["database"], exists=True)
+    if file_sha256(database) != receipt.get("databaseSha256"):
+        raise ValueError("archive backup database checksum mismatch")
+    require_archive_schema(database)
+    root = private_artifact_root(receipt_path.parent / ARTIFACT_DIRECTORY)
+    with read_only_database(database) as conn:
+        if _origin(conn) != receipt.get("origin") or _manifest(conn) != receipt.get("artifacts"):
+            raise ValueError("backup manifest and database directory disagree")
+    return receipt_path, receipt, database, root
+
+
+def restore_archive(
+    receipt_file,
+    current_db,
+    deletion_journal,
+    target_dir,
+    *,
+    artifact_root=None,
+    execute=False,
+    clock=time,
+):
+    receipt_path, receipt, backup_db, backup_root = _verified_backup(receipt_file)
+    current = explicit_path(current_db, exists=True)
+    source = current.parent
+    root = private_artifact_root(artifact_root or source / ARTIFACT_DIRECTORY)
+    journal = explicit_path(deletion_journal, exists=True)
+    target = explicit_path(target_dir)
+    require_archive_schema(current)
+    if (
+        target.exists()
+        or target.is_relative_to(source)
+        or source.is_relative_to(target)
+        or target.is_relative_to(receipt_path.parent)
+        or receipt_path.parent.is_relative_to(target)
+    ):
+        raise ValueError("restore requires a new separate offline candidate")
+    with read_only_database(current) as conn:
+        _validate_current_journal(conn, journal)
+        if _origin(conn) != receipt["origin"]:
+            raise ValueError("backup belongs to a different stable deployment")
+    plan = {
+        "operation": "restore-archive",
+        "dryRun": not execute,
+        "targetDirectory": str(target),
+        "usesLatestMetadataLedgerAndExecutionFacts": True,
+        "revokesOldSessions": True,
+        "promotedToLive": False,
+        "requiresEngineReconciliationBeforeGeneration": True,
+    }
+    if not execute:
+        return plan
+    # The current metadata is mandatory. We recover matching immutable backup BYTES while
+    # preserving ALL newer jobs/catalog/ledger/keys/executions/membership facts. We never
+    # roll these facts back to a backup. A corrupt/missing current DB requires a separate
+    # reviewed latest-facts reconstruction; this tool safely refuses that uncertain case.
+    with InstanceLock(source), artifact_operation_lock(root):
+        private_directory(target)
+        _private_json(target / "restore-pending.json", {"ready": False})
+        _private_json(target / RECOVERY_GENERATION_BLOCK, {"requiresEngineReconciliation": True})
+        restored_db = target / "workbench.sqlite3"
+        _copy_database(current, restored_db)
+        private_directory(target / "revocations")
+        restored_journal = target / "revocations/research-deletions.jsonl"
+        _copy_journal(journal, restored_journal)
+        restored_root = target / ARTIFACT_DIRECTORY
+        private_directory(restored_root)
+        # Denial is replayed before selecting any content for recovery.
+        _apply_latest_deletions(restored_db, restored_root, restored_journal, clock=clock)
+        with closing(sqlite3.connect(restored_db)) as conn, conn:
+            for table in TRANSIENT_TABLES:
+                conn.execute(f"DELETE FROM {table}")
+        with read_only_database(restored_db) as conn:
+            entries = _manifest(conn)
+        available = {(e["reportId"], e["format"]): e for e in receipt["artifacts"]}
+        recovered = kept_current = 0
+        for entry in entries:
+            try:
+                path = catalog_file(root, entry["key"])
+                good = (
+                    path.stat().st_size == entry["bytes"] and file_sha256(path) == entry["sha256"]
+                )
+            except (OSError, ValueError):
+                good = False
+            if good:
+                _copy_format(root, entry, restored_root)
+                kept_current += 1
+                continue
+            previous = available.get((entry["reportId"], entry["format"]))
+            if previous != entry:
+                raise ValueError(
+                    "a current immutable format is not in this backup; do not lose newer data"
+                )
+            _copy_format(backup_root, entry, restored_root)
+            recovered += 1
+        with read_only_database(restored_db) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise ValueError("restored current metadata integrity failed")
+            if conn.execute("SELECT COUNT(*) FROM wb_auth_sessions").fetchone()[0]:
+                raise ValueError("disaster recovery sessions were not revoked")
+        result = {
+            **plan,
+            "dryRun": False,
+            "schema": 3,
+            "filesRecoveredFromBackup": recovered,
+            "newerFilesKept": kept_current,
+            "latestDeletionsReplayed": True,
+            "readyForReviewedReadOnlyStartup": True,
+            "generationStillBlocked": True,
+        }
+        _private_json(target / "restore-complete.json", result)
+        (target / ".workbench-initialized").touch(mode=0o600, exist_ok=True)
+        (target / "restore-pending.json").unlink()
+        return result

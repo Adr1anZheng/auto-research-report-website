@@ -5,7 +5,7 @@ import pytest
 
 from research_workbench.archive_contract import (
     ARCHIVE_SCHEMA_VERSION,
-    CATALOG_TABLES,
+    EXPECTED_WEBSITE_TABLES,
     ONLINE_REPORT_SECONDS,
     ArchiveMigrationRequired,
     artifact_operation_lock,
@@ -41,7 +41,7 @@ def test_complete_schema_required_and_accepted_without_writes(tmp_path):
     with pytest.raises(ArchiveMigrationRequired):
         require_archive_schema(database)
     with sqlite3.connect(database) as conn:
-        for name in CATALOG_TABLES:
+        for name in EXPECTED_WEBSITE_TABLES - {"wb_research_meta"}:
             conn.execute(f"CREATE TABLE {name}(id TEXT)")
     before = database.read_bytes()
     assert require_archive_schema(database) == 3

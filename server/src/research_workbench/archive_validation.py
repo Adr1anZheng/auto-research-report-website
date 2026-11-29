@@ -253,6 +253,16 @@ def permission_probe(database, artifact_root, journal, origin, *, clock=time):
 
         checked = boundary = 0
         with TestClient(app, base_url=origin) as client:
+            for endpoint in ("/api/admin/research/records", "/api/admin/research/reports"):
+                for role, expected in (
+                    ("anonymous", 401),
+                    ("other-member", 403),
+                    ("administrator", 200),
+                ):
+                    if client.get(endpoint, headers=headers(role)).status_code != expected:
+                        raise ValueError(
+                            "candidate administrator directory qualification proof failed"
+                        )
             # At most one online and one expired sample; byte verification above covers every report.
             chosen = []
             for expired in (False, True):
@@ -287,6 +297,7 @@ def permission_probe(database, artifact_root, journal, origin, *, clock=time):
                         for role, expected in (
                             ("anonymous", 401),
                             ("other-member", 404),
+                            ("administrator", 404),
                             (
                                 "owner",
                                 410

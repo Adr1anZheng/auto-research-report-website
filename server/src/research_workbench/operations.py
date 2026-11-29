@@ -207,10 +207,46 @@ def main():
     restore.add_argument("--report-days", type=int, default=90)
     restore.add_argument("--study-days", type=int, default=180)
     restore.add_argument("--execute", action="store_true")
+    archive = commands.add_parser("backup-archive")
+    archive.add_argument("--data-dir", type=Path, required=True)
+    archive.add_argument("--output-dir", type=Path, required=True)
+    archive.add_argument("--source-commit", required=True)
+    archive.add_argument("--artifact-root", type=Path)
+    archive.add_argument("--deletion-journal", type=Path)
+    archive.add_argument("--execute", action="store_true")
+    archive_restore = commands.add_parser("restore-archive")
+    archive_restore.add_argument("--receipt", type=Path, required=True)
+    archive_restore.add_argument("--current-db", type=Path, required=True)
+    archive_restore.add_argument("--deletion-journal", type=Path, required=True)
+    archive_restore.add_argument("--target-dir", type=Path, required=True)
+    archive_restore.add_argument("--artifact-root", type=Path)
+    archive_restore.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "inventory":
             result = inventory(args.manifest)
+        elif args.operation == "backup-archive":
+            from .archive_backup import backup_archive
+
+            result = backup_archive(
+                args.data_dir,
+                args.output_dir,
+                source_commit=args.source_commit,
+                artifact_root=args.artifact_root,
+                deletion_journal=args.deletion_journal,
+                execute=args.execute,
+            )
+        elif args.operation == "restore-archive":
+            from .archive_backup import restore_archive
+
+            result = restore_archive(
+                args.receipt,
+                args.current_db,
+                args.deletion_journal,
+                args.target_dir,
+                artifact_root=args.artifact_root,
+                execute=args.execute,
+            )
         elif args.operation == "restore-stage":
             from .restore import stage_restore
 
@@ -231,7 +267,7 @@ def main():
                 source_commit=args.source_commit,
                 execute=args.execute,
             )
-    except (ValueError, OSError, RuntimeError, sqlite3.Error):
+    except (ValueError, OSError, RuntimeError, sqlite3.Error, ImportError):
         # Do not print database content or an exception's potentially private text.
         parser.exit(
             2, "Operation refused: verify explicit paths, role, permissions and integrity.\n"

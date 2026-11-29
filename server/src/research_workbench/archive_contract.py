@@ -16,6 +16,26 @@ ARCHIVE_MIGRATION_PENDING = "archive-migration-pending.json"
 CATALOG_TABLES = frozenset(
     {"wb_research_reports", "wb_research_artifacts", "wb_artifact_operations"}
 )
+EXPECTED_WEBSITE_TABLES = CATALOG_TABLES | frozenset(
+    {
+        "wb_runtime_meta",
+        "wb_auth_schema",
+        "wb_auth_members",
+        "wb_auth_sessions",
+        "wb_auth_oauth",
+        "wb_auth_invitations",
+        "wb_auth_notices",
+        "wb_auth_audit",
+        "wb_research_meta",
+        "wb_research_studies",
+        "wb_research_jobs",
+        "wb_research_keys",
+        "wb_research_usage",
+        "wb_research_tombstones",
+        "wb_research_audit",
+        "wb_research_deliveries",
+    }
+)
 OWNER_ARCHIVES = "/api/research/archives"
 ADMIN_RECORDS = "/api/admin/research/records"
 ADMIN_REPORTS = "/api/admin/research/reports"
@@ -55,7 +75,11 @@ def require_archive_schema(database):
                 raise ArchiveMigrationRequired("research schema identity is missing")
             return None
         versions = [row[0] for row in connection.execute("SELECT version FROM wb_research_meta")]
-        if versions != [ARCHIVE_SCHEMA_VERSION] or not CATALOG_TABLES <= tables:
+        if (
+            versions != [ARCHIVE_SCHEMA_VERSION]
+            or {name for name in tables if not name.startswith("sqlite_")}
+            != EXPECTED_WEBSITE_TABLES
+        ):
             raise ArchiveMigrationRequired("explicit offline archive migration is required")
     return ARCHIVE_SCHEMA_VERSION
 
