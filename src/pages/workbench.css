@@ -205,6 +205,7 @@
 .wb-record-query { min-width: 16rem; max-width: 26rem; overflow-wrap: anywhere; white-space: normal; }
 
 .wb-research-filters { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin: .75rem 0; }
+.wb-research-filters > .wb-actions { margin: 0; }
 .wb-research-filters > label { display: flex; flex-direction: column; gap: .3rem; min-width: 0; font-size: .875rem; }
 .wb-research-filters input, .wb-research-filters select { min-height: 2.75rem; max-width: 100%; padding: .5rem .6rem; border: 1px solid var(--border-default, #d0ded5); border-radius: .4rem; background: var(--bg-surface, #fff); color: inherit; font: inherit; }
 .wb-research-filters select { max-width: 18rem; }
