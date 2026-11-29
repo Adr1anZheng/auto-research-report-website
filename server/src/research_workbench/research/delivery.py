@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 from ..engine_protocol import request_digest
 from .engine_client import HEX, TERMINAL, EngineError, EngineRejected, validate_snapshot
 from .errors import ResearchError
+from .publication import publish_result
+from .schema import JOB_COLUMNS
 
 
 def _json(value):
@@ -238,7 +240,9 @@ class DeliveryStoreMixin:
 
     def _delivery_job(self, conn, delivery):
         return conn.execute(
-            """SELECT j.* FROM wb_research_jobs j JOIN wb_research_studies s ON s.id=j.study_id
+            "SELECT "
+            + JOB_COLUMNS
+            + """ FROM wb_research_jobs j JOIN wb_research_studies s ON s.id=j.study_id
             AND s.owner_user_id=j.owner_user_id WHERE j.id=? AND j.owner_user_id=? AND j.study_id=?""",
             (delivery["job_id"], delivery["owner_user_id"], delivery["study_id"]),
         ).fetchone()
@@ -280,7 +284,15 @@ class DeliveryStoreMixin:
             "UPDATE wb_research_studies SET updated_at=? WHERE id=?",
             (self.clock(), job["study_id"]),
         )
-        self._audit(conn, job["owner_user_id"], "job.fail", job["study_id"], job["id"])
+        self._audit(
+            conn,
+            "system",
+            "job.fail",
+            job["study_id"],
+            job["id"],
+            target=job["owner_user_id"],
+            system=True,
+        )
 
     def _check_cancel(self, conn, delivery):
         job = self._delivery_job(conn, delivery)
@@ -465,105 +477,7 @@ class DeliveryStoreMixin:
             return status == "complete" and not cancelled
 
     def archive_result(self, job_id, token, snapshot, artifacts):
-        with self._connection(write=True) as conn:
-            delivery = self._lease(conn, job_id, token)
-            if (
-                delivery is None
-                or delivery["finalized"]
-                or delivery["cancel_requested"]
-                or snapshot["revision"] != delivery["remote_revision"]
-                or _fingerprint(snapshot) != delivery["snapshot_hash"]
-            ):
-                return False
-            job = self._delivery_job(conn, delivery)
-            revoked = conn.execute(
-                """SELECT 1 FROM wb_research_tombstones WHERE
-                (kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?) LIMIT 1""",
-                (delivery["study_id"], job_id),
-            ).fetchone()
-            if job is None or revoked:
-                conn.execute(
-                    "UPDATE wb_research_deliveries SET finalized=1,cancel_requested=1 WHERE job_id=?",
-                    (job_id,),
-                )
-                return False
-            if not self._eligible_delivery(conn, delivery):
-                self._finish_failure(
-                    conn,
-                    job,
-                    "member_inactive",
-                    started=snapshot["started"],
-                    finished_at=snapshot["finishedAt"],
-                )
-                conn.execute(
-                    "UPDATE wb_research_deliveries SET finalized=1,cancel_requested=1 WHERE job_id=?",
-                    (job_id,),
-                )
-                return False
-            if (
-                set(artifacts) != set(snapshot["artifacts"])
-                or not {"html", "json"} <= artifacts.keys()
-            ):
-                raise EngineError("engine_artifact_invalid")
-            for fmt, data in artifacts.items():
-                item = snapshot["artifacts"][fmt]
-                if (
-                    not isinstance(data, bytes)
-                    or len(data) != item["bytes"]
-                    or hashlib.sha256(data).hexdigest() != item["sha256"]
-                ):
-                    raise EngineError("engine_artifact_invalid")
-            try:
-                raw_json = artifacts["json"].decode("utf-8")
-                report = json.loads(raw_json)
-                html = artifacts["html"].decode("utf-8")
-                if (
-                    not isinstance(report, dict)
-                    or not isinstance(report.get("version"), str)
-                    or not 1 <= len(report["version"]) <= 512
-                ):
-                    raise ValueError
-            except (ValueError, UnicodeError, RecursionError):
-                raise EngineError("engine_artifact_invalid") from None
-            now, finished = self.clock(), snapshot["finishedAt"]
-            expires = finished + self.config.report_retention_seconds
-            review = report.get("review")
-            conn.execute(
-                """UPDATE wb_research_jobs SET status='complete',stage=NULL,updated_at=?,finished_at=?,
-                report_expires_at=?,report_json=?,html=?,pdf=?,report_version=?,synthesis_status=?,review_status=?,
-                error_code=NULL,retryable=0 WHERE id=?""",
-                (
-                    now,
-                    finished,
-                    expires,
-                    raw_json,
-                    html,
-                    artifacts.get("pdf"),
-                    report["version"],
-                    report.get("synthesisStatus"),
-                    review.get("status") if isinstance(review, dict) else None,
-                    job_id,
-                ),
-            )
-            conn.execute(
-                "UPDATE wb_research_usage SET outcome='complete' WHERE job_id=?", (job_id,)
-            )
-            conn.execute(
-                "UPDATE wb_research_studies SET updated_at=? WHERE id=?", (now, job["study_id"])
-            )
-            conn.execute("UPDATE wb_research_deliveries SET finalized=1 WHERE job_id=?", (job_id,))
-            self._audit(conn, job["owner_user_id"], "job.complete", job["study_id"], job_id)
-            if expires <= now:
-                self._journal_fact(
-                    conn,
-                    "report",
-                    job_id,
-                    job["owner_user_id"],
-                    job["study_id"],
-                    "expired",
-                    at=expires,
-                )
-            return True
+        return publish_result(self, job_id, token, snapshot, artifacts)
 
     def record_rejection(self, job_id, token, error):
         if not isinstance(error, EngineRejected):

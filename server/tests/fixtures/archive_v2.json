@@ -1,0 +1,91 @@
+{
+  "source": "4b7df1f0dcc52182d5b41397105dce050419192f",
+  "now": 1795892418.0,
+  "ids": {
+    "legacy-cleared": {
+      "study": "6822d38a-8530-4594-b35f-3d687bfe5a80",
+      "job": "2f6fa229-2d12-496e-b46b-7b796248ab26"
+    },
+    "cold-retained": {
+      "study": "c78132b5-c8df-4f47-9e0e-4f0843c531bc",
+      "job": "2c73a9e0-64eb-480a-87c2-bc73c9f159ee"
+    },
+    "online": {
+      "study": "63707dee-07d2-433c-a6e2-69d2467c255d",
+      "job": "f19c4f1f-19b0-4aaa-93a0-b80cd1782c7d"
+    },
+    "deleted": {
+      "study": "5cad3650-9164-47c9-8cde-944e7ad3a392",
+      "job": "21291302-b0b5-4c0d-ac31-9d2dea0699a8"
+    },
+    "failed": {
+      "study": "ebd4ca5e-7aaf-4123-983a-6017f944b3e4",
+      "job": "cb6479c2-aba9-4fbc-a430-4034b5be116a"
+    }
+  },
+  "artifacts": {
+    "legacy-cleared": {
+      "html": {
+        "bytes": 28,
+        "sha256": "6273e1d99076b3bf3e0566d2c2cb95d37d1ae1b724f0ef6df4d14ff62bac4b11"
+      },
+      "json": {
+        "bytes": 198,
+        "sha256": "effd093e8bd33833eff1ea33863ec0b1527f51aa23d46ff2e1977532d923eec0"
+      },
+      "pdf": {
+        "bytes": 15,
+        "sha256": "90bedaf7493a288315ed38ebf608758e8ea1813781d2c213acd2f5a93e449422"
+      }
+    },
+    "cold-retained": {
+      "html": {
+        "bytes": 28,
+        "sha256": "6273e1d99076b3bf3e0566d2c2cb95d37d1ae1b724f0ef6df4d14ff62bac4b11"
+      },
+      "json": {
+        "bytes": 198,
+        "sha256": "535f234b223b1876405dc407f62f83463733fb72ee8e52130d14ba638c079a6e"
+      },
+      "pdf": {
+        "bytes": 15,
+        "sha256": "90bedaf7493a288315ed38ebf608758e8ea1813781d2c213acd2f5a93e449422"
+      }
+    },
+    "online": {
+      "html": {
+        "bytes": 28,
+        "sha256": "6273e1d99076b3bf3e0566d2c2cb95d37d1ae1b724f0ef6df4d14ff62bac4b11"
+      },
+      "json": {
+        "bytes": 198,
+        "sha256": "2c25e01113201c1578a974be5cdc832aafc4b738a22dae6e30f5fb661c6ac1b6"
+      }
+    },
+    "deleted": {
+      "html": {
+        "bytes": 28,
+        "sha256": "6273e1d99076b3bf3e0566d2c2cb95d37d1ae1b724f0ef6df4d14ff62bac4b11"
+      },
+      "json": {
+        "bytes": 198,
+        "sha256": "7c19eca5355960abd4e600984158cb40ac890221584d4832388fbec1f7013d48"
+      },
+      "pdf": {
+        "bytes": 15,
+        "sha256": "90bedaf7493a288315ed38ebf608758e8ea1813781d2c213acd2f5a93e449422"
+      }
+    }
+  },
+  "tables": {
+    "wb_research_tombstones": 2,
+    "wb_research_usage": 5,
+    "wb_research_keys": 10,
+    "wb_research_deliveries": 5,
+    "wb_research_studies": 5,
+    "wb_research_jobs": 4,
+    "wb_research_audit": 13,
+    "wb_research_meta": 1
+  },
+  "sqlSha256": "c4bc322502c281b5085bdcb001c039e94e5112d2a9cf0426f6457eecd8246236"
+}

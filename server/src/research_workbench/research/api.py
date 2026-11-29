@@ -6,9 +6,11 @@ import logging
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from starlette.background import BackgroundTask
 
+from ..archive_contract import ADMIN_RECORDS, ADMIN_REPORTS, OWNER_ARCHIVES
 from .errors import ResearchError, missing
 
 LOG = logging.getLogger(__name__)
@@ -101,6 +103,62 @@ def _paging(request):
     return dict(limit=limit, offset=offset)
 
 
+def _limit(request):
+    try:
+        return int(request.query_params.get("limit", "20"))
+    except ValueError:
+        raise ResearchError("invalid_input", "分页参数无效。", 422) from None
+
+
+def _filters(request):
+    return dict(
+        user_id=request.query_params.get("user_id"),
+        study_id=request.query_params.get("study_id"),
+        from_=request.query_params.get("from"),
+        until=request.query_params.get("until"),
+        cursor=request.query_params.get("cursor"),
+        limit=_limit(request),
+    )
+
+
+def _report_response(store, user, report_id, fmt, request, *, study_id=None, admin=False):
+    if fmt not in {"html", "json", "pdf"}:
+        raise missing()
+    download = request.query_params.get("download", "0").lower()
+    if download not in {"0", "1", "false", "true"}:
+        raise ResearchError("invalid_input", "下载参数无效。", 422)
+    head = request.method == "HEAD"
+    stream, item = store.open_artifact(
+        user, report_id, fmt, study_id=study_id, admin=admin, head=head
+    )
+    disposition = "attachment" if download in {"1", "true"} else "inline"
+    headers = {
+        "Content-Disposition": f'{disposition}; filename="research-{report_id}.{fmt}"',
+        "Content-Length": str(item["byte_length"]),
+        "ETag": '"' + item["sha256"] + '"',
+    }
+    if fmt == "html":
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox"
+        )
+    if head:
+        stream.close()
+        return Response(media_type=item["content_type"], headers=headers)
+
+    def chunks():
+        try:
+            yield from iter(lambda: stream.read(65536), b"")
+        finally:
+            stream.close()
+
+    return StreamingResponse(
+        chunks(),
+        media_type=item["content_type"],
+        headers=headers,
+        background=BackgroundTask(stream.close),
+    )
+
+
 class ResearchService:
     def __init__(
         self,
@@ -180,33 +238,47 @@ class ResearchService:
             f"{STUDIES}/{{study_id}}/jobs/{{job_id}}/report.{{fmt}}", methods=["GET", "HEAD"]
         )
         def report(study_id: str, job_id: str, fmt: str, request: Request, user=Depends(member)):
-            if fmt not in {"html", "pdf", "json"}:
-                raise missing()
-            download = request.query_params.get("download", "0").lower()
-            if download not in {"0", "1", "false", "true"}:
-                raise ResearchError("invalid_input", "下载参数无效。", 422)
-            structured, html, pdf = store.artifacts(user, study_id, job_id, raw_json=True)
-            content = {"html": html, "pdf": pdf, "json": structured}[fmt]
-            if content is None:
-                raise ResearchError(
-                    "format_unavailable", "这份报告暂没有所选格式，仍可阅读HTML。", 404
-                )
-            disposition = "attachment" if download in {"1", "true"} else "inline"
-            headers = {"Content-Disposition": f'{disposition}; filename="research-{job_id}.{fmt}"'}
-            if fmt == "json":
-                return Response(
-                    content.encode("utf-8"), media_type="application/json", headers=headers
-                )
-            if fmt == "html":
-                headers["Content-Security-Policy"] = (
-                    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; "
-                    "form-action 'none'; frame-ancestors 'self'; sandbox"
-                )
-            return Response(
-                content,
-                media_type="text/html" if fmt == "html" else "application/pdf",
-                headers=headers,
+            return _report_response(store, user, job_id, fmt, request, study_id=study_id)
+
+        @router.get(OWNER_ARCHIVES)
+        def archives(request: Request, user=Depends(member)):
+            return store.list_archives(
+                user,
+                study_id=request.query_params.get("study_id"),
+                cursor=request.query_params.get("cursor"),
+                limit=_limit(request),
             )
+
+        @router.delete(OWNER_ARCHIVES + "/{report_id}")
+        def delete_archive(report_id: str, user=Depends(member)):
+            result = store.delete_archive(user, report_id)
+            return JSONResponse(
+                result, status_code=200 if result["deleteState"] == "complete" else 202
+            )
+
+        @router.get(ADMIN_RECORDS)
+        def records(request: Request, user=Depends(admin)):
+            return store.admin_records(
+                user, **_filters(request), status=request.query_params.get("status")
+            )
+
+        @router.get(ADMIN_RECORDS + "/{job_id}")
+        def record(job_id: str, user=Depends(admin)):
+            return store.admin_record(user, job_id)
+
+        @router.get(ADMIN_REPORTS)
+        def reports(request: Request, user=Depends(admin)):
+            return store.admin_reports(
+                user, **_filters(request), archive=request.query_params.get("archive", "all")
+            )
+
+        @router.get(ADMIN_REPORTS + "/{report_id}")
+        def report_metadata(report_id: str, user=Depends(admin)):
+            return store.admin_report(user, report_id)
+
+        @router.api_route(ADMIN_REPORTS + "/{report_id}/report.{fmt}", methods=["GET", "HEAD"])
+        def admin_report(report_id: str, fmt: str, request: Request, user=Depends(admin)):
+            return _report_response(store, user, report_id, fmt, request, admin=True)
 
         @router.get("/api/research/usage")
         def usage(user=Depends(member)):
