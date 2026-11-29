@@ -5,6 +5,7 @@ import { ConfirmDialog, Notice, dateText, generationWait, pending } from "./work
 import type { Draft, Operation } from "./WorkbenchWorkspace";
 import WorkbenchReport from "./WorkbenchReport";
 import WorkbenchJobCard from "./WorkbenchJobCard";
+import { reportDeletionScope, reportRetentionNotice, studyDeletionScope } from "./workbench-retention";
 export default function WorkbenchStudy({ api, id, jobId, revision, available, draft, onDraft, operation, operationError, onGenerate, onChanged, onJob, onDeleted }: {
   api: WorkbenchApi; id: string; jobId?: string; revision: number; available: boolean; draft: Draft; onDraft: (draft: Draft) => void;
   operation?: Operation; operationError?: string; onGenerate: (draft?: Draft, retryOf?: string) => void;
@@ -107,7 +108,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
           {usage?.resetsAt && <p>北京时间 <time dateTime={usage.resetsAt}>{dateText(usage.resetsAt)}</time> 恢复日额度。</p>}
           {usageError && <p className="wb-warning">{usageError}</p>}
         </div>
-        <p className="wb-wait">{generationWait}</p>
+        <p className="wb-wait">{generationWait}</p><p className="wb-meta wb-retention-note">{reportRetentionNotice}</p>
         {unavailableQuota && usage && <Notice>{usage.active >= usage.activeJobLimit ? "你有生成尚未结束，请在我的研究列表查看对应研究和进度，结束后再提交。" : "今日生成额度不足，可继续阅读已有报告，等待恢复或联系管理员。"}</Notice>}
         {operationError && <Notice error>{operationError}</Notice>}{operation?.state === "unknown" && <Notice error>{operation.error}<button type="button" disabled={!available} onClick={() => onGenerate()}>检查本次提交结果</button><p>检查沿用原研究、原参数和同一次操作标记，不另建生成。</p></Notice>}
       </form></section>
@@ -118,7 +119,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
         {jobs.length < total && <button disabled={busy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
       </section></>}
     {remove && <ConfirmDialog title={remove === "study" ? "删除整项研究" : remove.status === "complete" ? "删除这份报告" : "删除这条生成记录"} busy={busy} onCancel={() => setRemove(undefined)} onConfirm={() => void deleteContent()}>
-      {remove === "study" ? <p>将删除本研究、{study.reportCount} 份可读报告及 {total} 条生成记录，在线内容将无法访问。</p> : <p>只删除选中的这份报告及对应终态生成记录。当前研究和其他报告继续保留。</p>}<p>已登记的生成用量和不含正文的操作记录继续保留。</p>
+      {remove === "study" ? <><p>{study.name}</p><p>{studyDeletionScope}</p></> : <><p>#{remove.number} · {remove.query}</p><p>{remove.status === "complete" ? reportDeletionScope : "只删除选中的终态生成记录及其提问。本研究和其他报告保留。"}</p></>}<p>已登记的生成用量和不含正文的操作记录继续保留。</p>
     </ConfirmDialog>}
   </>;
 }

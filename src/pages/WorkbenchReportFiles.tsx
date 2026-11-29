@@ -1,0 +1,55 @@
+import { useEffect, useRef, useState } from "react";
+import { errorMessage, isAbort } from "./workbench-api";
+import { Notice } from "./workbench-ui";
+import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
+export type ReportFormat = "html" | "pdf" | "json";
+export type ReportFileReader = (format: ReportFormat, signal?: AbortSignal) => Promise<Blob>;
+
+/** The caller supplies an authorized same-origin reader, never a disk path or arbitrary URL. */
+export default function WorkbenchReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = true, readAllowed = true, available }: {
+  id: string; formats: ReportFormat[]; readFile: ReportFileReader; readableUntil?: string;
+  enforceDeadline?: boolean; readAllowed?: boolean; available: boolean;
+}) {
+  const expired = useReportDeadline(readableUntil, enforceDeadline);
+  const [preview, setPreview] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false), [attempt, setAttempt] = useState(0);
+  const alive = useRef(true), download = useRef<AbortController | undefined>(undefined);
+  const html = formats.includes("html");
+  const expiredNow = () => enforceDeadline && deadlineReached(readableUntil);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; download.current?.abort(); };
+  }, []);
+  useEffect(() => { if (expired || !readAllowed) download.current?.abort(); }, [expired, readAllowed]);
+  useEffect(() => {
+    setPreview(""); setError("");
+    if (expired || !readAllowed || !html) return;
+    const controller = new AbortController(); let url = "";
+    readFile("html", controller.signal).then(async blob => {
+      if (controller.signal.aborted || expiredNow()) return;
+      const text = await blob.text();
+      if (controller.signal.aborted || expiredNow()) return;
+      const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">`;
+      url = URL.createObjectURL(new Blob([policy, text], { type: "text/html" })); setPreview(url);
+    }).catch(failure => { if (!controller.signal.aborted && !isAbort(failure)) setError(errorMessage(failure)); });
+    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
+  }, [id, readFile, readableUntil, enforceDeadline, expired, readAllowed, html, attempt]);
+  async function save(format: ReportFormat) {
+    if (busy || !available || !readAllowed || expiredNow() || !formats.includes(format)) return;
+    const controller = new AbortController(); download.current = controller; setBusy(true); setError("");
+    try {
+      const blob = await readFile(format, controller.signal);
+      if (!alive.current || controller.signal.aborted || expiredNow()) return;
+      const url = URL.createObjectURL(blob), link = document.createElement("a");
+      link.href = url; link.download = `report-${id}.${format}`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) setError(errorMessage(failure)); }
+    finally { if (alive.current) setBusy(false); if (download.current === controller) download.current = undefined; }
+  }
+  if (expired) return <Notice>{archivedReportNotice}</Notice>;
+  if (!readAllowed || !formats.length) return <Notice>报告文件不可用，请刷新记录或联系管理员。</Notice>;
+  return <>
+    <div className="wb-actions" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div>
+    {!formats.includes("pdf") && html && <p className="wb-muted">PDF 暂不可用，HTML 仍可阅读和下载。</p>}
+    {preview ? <iframe title="当前报告预览" src={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <Notice>正在读取报告正文…</Notice>}
+    {error && <Notice error>{error}<button disabled={!available} onClick={() => setAttempt(value => value + 1)}>重新读取报告</button></Notice>}
+  </>;
+}

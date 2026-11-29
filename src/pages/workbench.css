@@ -195,3 +195,8 @@
 .wb-admin-scroll:focus-visible, .wb-members-scroll:focus-visible, .wb-admin-details summary:focus-visible { outline: 2px solid var(--brand-primary, #14604d); outline-offset: 2px; }
 
 .wb-admin-scroll { width: 100%; max-width: 100%; min-width: 0; margin: 1rem 0; overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--border-strong, #baccc2); border-radius: .5rem; }
+
+.wb-retention-note { margin: .35rem 0 0; line-height: 1.5; }
+.wb-archive-table { min-width: 62rem; }
+.wb-research-record-table { min-width: 72rem; }
+.wb-record-query { min-width: 16rem; max-width: 26rem; overflow-wrap: anywhere; white-space: normal; }

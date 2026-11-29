@@ -161,7 +161,7 @@ describe("member workbench interactions using controlled fixtures", () => {
   });
   it("deletes one terminal report only after confirming its scope", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByLabelText("生成记录 #1 更多操作")); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "删除这份报告" }));
-    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); expect(within(dialog).getByText(/当前研究和其他报告继续保留/)).toBeTruthy(); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    const dialog = screen.getByRole("dialog", { name: "删除这份报告" }); expect(within(dialog).getByText(/当前研究和其他报告保留/)).toBeTruthy(); expect(within(dialog).getByText(/在线内容、冷存档、全部格式/)).toBeTruthy(); expect(within(dialog).getByText(/确认后管理员也不能再读取/)).toBeTruthy(); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2); expect(charged).toBe(2);
   });
   it("shows report expiry without requesting expired content", async () => {
