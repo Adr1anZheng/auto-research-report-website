@@ -8,9 +8,10 @@ The implementation and original author history remain credited to that source;
 relative module imports and all persistent authentication semantics are retained.
 The website installs this package from its own `server/` distribution; it does
 not import the upstream package or require SAGE, model credentials or a running
-research engine for authentication and existing-session reads. It does
-not mount the old anonymous research API, read research tables, keep a usage
-ledger, or give administrators permission to read another member's content.
+research engine for authentication and existing-session reads. It does not mount
+the old anonymous research API, read research tables, or keep a usage ledger.
+It authenticates the current actor and exposes current administrator status;
+content modules enforce each operation's approved read and write scope.
 
 ## Composition
 
@@ -45,12 +46,19 @@ and creates no member. Invalid origins fail configuration. HTTPS is required;
 `development_http=True` is restricted to an explicit loopback HTTP origin and
 changes all cookie names. It is not a public HTTP fallback.
 
-Use `Depends(require_member)` on every private HTTP route, including status,
-preview and every download format. It checks the real cookie, live membership,
-revocation, idle/absolute expiry, and CSRF for all unsafe methods. The composing
-app must not substitute caller-supplied owner IDs or grant an administrator
-ownership of other members' records. `require_admin` only adds role checking.
-Missing service wiring returns 503 instead of creating an anonymous principal.
+Use `Depends(require_member)` on private owner routes, including status, preview
+and each download format. Use `Depends(require_admin)` on explicit management
+read routes and other administrator operations. Both check the real cookie,
+live actor qualification, revocation and idle/absolute expiry; unsafe methods
+also check the fixed Origin and session-bound CSRF. `require_admin` additionally
+requires the current actor's administrator flag.
+
+The returned member is the actor, not the content owner. Content ownership must
+come from the stored resource. An explicit management read may read another
+member's retained, undeleted content under the approved policy below; this does
+not grant ownership or permission to edit/delete that member's content. Keep
+owner-route checks and administrator read routes separate. Missing service
+wiring returns 503 instead of creating an anonymous principal.
 
 `CurrentMember` has `user_id`, `github_id`, `github_login`, `is_admin`, `status`,
 `daily_generation_limit`, and `active_job_limit`. Its internal user ID never
@@ -58,9 +66,9 @@ changes with GitHub login names or email addresses. GitHub ID is a positive
 integer; names and email never identify the owner.
 
 The research store must call
-`auth.store.require_active_member(user_id, connection=its_write_connection)`
+`auth.store.require_active_member(actor_user_id, connection=its_write_connection)`
 inside the same SQLite `BEGIN IMMEDIATE` transaction that checks its only usage
-ledger and accepts a job. This re-reads both current qualification and quota.
+ledger and accepts a job. This re-reads current actor qualification, role and quota.
 Quota consumption and all cross-research concurrency accounting belong to the
 research module. Daily quota zero leaves membership and existing content access
 active. A reduced quota does not cancel already accepted work.
@@ -179,3 +187,48 @@ The browser paths, member response fields, safe errors, administrator table data
 and two editable limits are unchanged. `AuthStore.require_active_member` is still
 the same-transaction source of qualification and limits for T02's sole usage
 ledger. Research execution credentials are never accepted as a website session.
+
+
+## Approved administrator read scope (2026-11-29)
+
+The current archive policy replaces the earlier blanket restriction on
+administrator content reads. The existing dependencies and persistent identity
+format are sufficient; no new role, visitor table, session format or auth schema
+is introduced.
+
+| Operation | Current actor requirement | Resource rule owned by the content module |
+| --- | --- | --- |
+| Explicit management read | `require_admin` | Read retained queued/running/failed/complete questions and undeleted online or cold-archived reports across members; never fabricate a missing answer. |
+| Ordinary member read | `require_member` | Owner only, within the report's verified completion time plus 30 days; deletion overrides all reads. |
+| Owner modification/deletion | `require_member` plus existing CSRF | Owner only, including the approved deletion of online/archived reports; administrator status grants no other-member write permission. |
+| Minimal archive deletion catalog | `require_member` | Owner-scoped metadata and deletion only, without expired body, quality details or artifact links. |
+
+Authentication always validates the **operator**. A disabled target member does
+not invalidate an active administrator's authorized read of that member's
+undeleted retained content. Do not call `require_active_member(target_owner_id)`
+as the admission gate for this read. The administrator's own disabled, expired
+or revoked session still fails immediately; restoring membership does not revive
+an old session. A zero generation quota does not disable otherwise authorized
+reads or owner deletion.
+
+When rechecking inside a content transaction, call
+`require_active_member(actor.user_id, connection=connection)` and check the fresh
+`is_admin` value for a management read. This method returns current qualification,
+role and both limits without opening another transaction. It does not replace
+content checks for parent relationships, deadlines, cancellation or deletion.
+T02 remains the only generation usage ledger owner.
+
+Content read/delete audits must record the actual `CurrentMember.user_id` as
+actor and derive the distinct target member/owner and resource IDs from storage.
+A system cleanup event must remain a system event. Do not use the target as the
+actor, put report text or credentials in audit, or copy content into
+`wb_auth_audit`; that auth table continues to describe login and membership
+operations. T02/T04 own durable content audit and file/deadline enforcement.
+
+`server/tests/test_auth_read_scope.py` validates real session dependencies and
+current actor identity with a test-only ID probe, plus actual website owner-route
+write denials, disable/re-enable, logout and current-policy behavior. The probe
+is not a browser API proposal and never returns report content. Existing owner
+isolation assertions remain; they are no longer described as a blanket ban on
+explicit administrator reads. Archive file/30-day/delete behavior and actual
+content audit require the separate T02/T04 integration tests.

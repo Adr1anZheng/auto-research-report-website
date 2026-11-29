@@ -143,7 +143,7 @@ def members(setup):
     return admin, alice, bob, alice_member, bob_member
 
 
-def test_normal_login_actual_identity_no_anonymous_or_admin_read_bypass(setup):
+def test_actual_identity_and_member_routes_have_no_implicit_admin_override(setup):
     _, github, _, _, client, owners = setup
     admin, alice, bob, a, _ = members(setup)
     owners["alice-report"] = a["user_id"]
@@ -161,6 +161,7 @@ def test_normal_login_actual_identity_no_anonymous_or_admin_read_bypass(setup):
         "/api/protected-write", headers=csrf(alice), json={"owner_user_id": "forged"}
     )
     assert response.json()["owner_user_id"] == a["user_id"]
+    # The member route is owner-scoped; explicit management reads use require_admin.
     # Exchange selects the actual returned identity, never a client login hint.
     state = start(alice)
     finish(alice, github, state, "bob")
