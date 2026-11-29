@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import Ajv from "ajv";
-import schema from "../../../schemas/GroupResearch.schema.json";
+import validate from "virtual:group-research-validator";
 import type { Bundle, GroupIndex } from "./types";
 
 export const groupAsset=(file:string)=>import.meta.env.BASE_URL+"group-research/"+file;
@@ -17,7 +16,6 @@ export async function digest(text:string) {
 export function publicUrl(value:string) {
  try { const u=new URL(value); return ["https:","http:"].includes(u.protocol)&&!u.username&&!u.password?u.href:undefined; } catch{return undefined;}
 }
-const validate=new Ajv({strict:false,allErrors:true}).compile(schema);
 const hash=/^[a-f0-9]{64}$/;
 export function validateIndex(data:unknown):asserts data is GroupIndex {
  const index=data as GroupIndex;

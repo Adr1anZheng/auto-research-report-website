@@ -7,14 +7,15 @@ afterEach(() => vi.unstubAllEnvs());
 describe("v4 research entry modes", () => {
   it("keeps the public research entry safe until a fixed workbench origin is configured", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
-    const html = render("/research"); expect(html).toContain("研究查询"); expect(html).toContain("工作台入口尚未配置");
+    const html = render("/research"); expect(html).toContain("研究查询"); expect(html).toContain("登录暂不可用");
     expect(html).not.toContain("<form"); expect(html).not.toContain("创建调研任务");
+    expect(html).toContain("研究查询须由管理员开通，访客无权限使用。"); expect(html).not.toContain("继续直接浏览");
   });
   it("links only to an explicit fixed HTTPS origin", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", "https://research.example.org");
     expect(render("/research")).toContain('href="https://research.example.org/#/research"');
     vi.stubEnv("VITE_WORKBENCH_ORIGIN", "https://temporary.trycloudflare.com");
-    expect(render("/research")).toContain("工作台入口尚未配置");
+    expect(render("/research")).toContain("登录暂不可用");
   });
   it("requires a session before displaying private research", () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");

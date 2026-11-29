@@ -86,3 +86,15 @@ T01：session、logout/logout-all、GitHub login、成员列表、resolve、确�
 操作记录保留total/next_offset真实游标，最新在前加载；执行方优先actorType和actorUserId/actorGithubLogin，目标为targetUserId/targetGithubLogin。只有明确系统事件显示系统，缺身份显示未记录；旧job.complete/job.fail有明确worker来源，兼容旧字段仍不当作用户亲自执行。member.update只解释更新成员设置，job.fail即使result=ok也显示失败，不能把成功记审计等同生成成功。未知动作/结果用安全未知标签，不把原始异常展示给用户。
 
 管理响应仅投影白名单安全字段。队列/用量每条githubLogin由后台按userId稳定对应，不靠成员第一页/排序映射；审计新actorUserId保留实际执行身份，旧userId仅兼容。系统事件旧userId可能是任务所属成员，不能作为执行人。T04负责组合层兼容追加，前端不查询成员正文获取名字。所有管理403都会触发现有会话清屏，迟到响应通过会话epoch和页面读取代次丢弃。
+
+
+## 全站统一登录（2026-11-29）
+
+共享顶栏在正常未登录时提供“GitHub 登录”，研究页原有“使用 GitHub 登录”继续保留。登录后仍为同一个账号菜单。同域构建复用会话Provider及原/auth入口，return_to只由已知站内路由生成；研究链接只保留有效study/job，非研究页返回发起的站内页面。后端仍独立验证返回地址、GitHub、资格与会话。
+
+公开Pages不读取私有session或跨域Cookie：只有配置通过既有固定HTTPS origin校验时，入口才指向该工作台的/auth/github/login，并在工作台对应站内页面继续。未配置或配置不合法时，顶栏可点击查看简短的登录不可用提示，不构造Pages本地/auth链接或匿名回退，也不写死临时地址。页面不解释部署细节。
+
+非研究页在正文上方显示原会话Provider产生的安全登录/资格/失效/退出提示；仅实际检查异常显示“重试”，退出未知则保持“重试退出”且不开放重新登录。一次性业务notice继续保留到成功认证，不被正常匿名复核清除。研究页沿用原登录区反馈，避免重复。访客提示统一为“研究查询须由管理员开通，访客无权限使用。”；公开页面权限不变。
+
+
+同域浏览器验证同时修复组内MOD的既有严格CSP兼容：GroupResearch Schema在Vite构建/开发服务编译为静态校验器，浏览器保留同一Schema与原哈希/关联检查，不在页面调用Function生成代码，不放宽网站script-src。此项保证共享页面与顶栏能在真实网站脚本策略下正常加载；没有改变MOD内容、准入或权限。
