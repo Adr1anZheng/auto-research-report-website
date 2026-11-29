@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Github, ShieldCheck } from "lucide-react";
 import { Notice } from "./workbench-ui";
 import { useWorkbenchSession } from "./WorkbenchSession";
-import { adminLocation, researchPath, safeResearchContext } from "./workbench-navigation";
+import { adminLocation, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
 import type { Session, WorkbenchApi } from "./workbench-api";
 import WorkbenchWorkspace from "./WorkbenchWorkspace";
 import WorkbenchAdmin from "./WorkbenchAdmin";
@@ -14,7 +14,7 @@ export default function ResearchWorkbench() {
   const admin = location.pathname === adminLocation;
   if (!state) return <div className="workbench"><Notice>正在确认登录状态…</Notice></div>;
   const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch } = state;
-  const returnTo = "/#" + (admin ? adminLocation : researchPath(location.search));
+  const returnTo = siteLoginReturn(location.pathname, location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
     <header><span className="wb-eyebrow"><ShieldCheck size={16} />个人研究工作台</span><h1 id="wb-title">{admin ? "管理后台" : "研究查询"}</h1>
       <p>{admin ? "请先登录，只有管理员可以访问管理后台。" : "在一项研究中持续生成报告，旧报告和生成记录分别保留。"}</p></header>
@@ -23,7 +23,7 @@ export default function ResearchWorkbench() {
       {logoutRetry !== null ? <button className="wb-primary" onClick={() => void logout(logoutRetry)}>重试退出</button>
         : <a className="wb-button wb-primary" href={`/auth/github/login?${new URLSearchParams({ return_to: returnTo })}`}><Github size={18} />使用 GitHub 登录</a>}
       {checkError && <Notice error><p>{checkError}</p><button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-      <p className="wb-muted">须由管理员开通。日报、专题和已发布的组内 MOD 仍可公开浏览。</p>
+      <p className="wb-muted">研究查询须由管理员开通，访客无权限使用。</p>
       {admin && <Link className="wb-button" to="/research">返回我的研究</Link>}
     </>}
   </section>;

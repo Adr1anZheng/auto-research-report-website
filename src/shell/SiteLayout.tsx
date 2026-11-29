@@ -19,7 +19,7 @@ import type { Catalog } from "../pages/report-preview-data";
 import CommandSearchModal from "./CommandSearchModal";
 import ResearchAssistant from "./ResearchAssistant";
 import "./shell.css";
-import WorkbenchAccount from "./WorkbenchAccount";
+import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getInitialTheme(): "light" | "dark" {
   if (typeof document === "undefined") return "light";
@@ -210,6 +210,8 @@ export default function SiteLayout({
           </nav>
         )}
       </header>
+
+      <WorkbenchSessionNotice />
 
       <div className="docx-workspace site-workspace">
         <main

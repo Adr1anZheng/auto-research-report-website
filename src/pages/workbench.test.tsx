@@ -258,6 +258,9 @@ describe("automatic session checks and failure-only retry", () => {
     const gate = screen.getByRole("region", { name: "研究查询" });
     expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.getByText("研究查询须由管理员开通，访客无权限使用。")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "GitHub 登录" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("仍可公开浏览");
   });
   it("checks automatically on an authenticated return and coalesces focus/visibility/pageshow without losing a draft", async () => {
     show(); await screen.findByText("第二份报告问题");
