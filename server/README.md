@@ -14,6 +14,12 @@ only authenticated execution and its independent execution database.
 Model credentials/generation code belong only to the separate engine.
 No private backend data/configuration belongs under public.
 
+Archive v3 uses nineteen website tables plus one private main file per actual format.
+Owner reading ends exactly thirty days after original engine completion; undeleted cold
+archives remain available through current-admin explicit read-only routes. Owner deletion
+wins for every role and queues durable physical purge. Ordinary owner routes never gain an
+admin write/delete bypass. See ARCHIVE_STORAGE_V3.md for the fixed module/API contract.
+
 ## Independent operation and configuration
 
 The website is an actual Python process, while public Pages is static only. Keep the
@@ -28,6 +34,9 @@ Website:
 
 The private mode0600 site JSON includes WORKBENCH_ORIGIN/DATA_DIR/WEB_DIR, the existing
 WORKBENCH_GITHUB_CLIENT_ID/SECRET/BOOTSTRAP_GITHUB_ID and other existing website policies.
+WORKBENCH_ARTIFACT_ROOT defaults to DATA_DIR/report-artifacts, must be private and outside
+all static content. Production WORKBENCH_REPORT_DAYS is fixed at30; old90-day configuration
+requires explicit review during offline migration, not a silent startup reinterpretation.
 Add WORKBENCH_ENGINE_ORIGIN/TOKEN/GENERATION_CONFIG for the separate fixed execution service.
 EngineConfig absence preserves authenticated history; generation readiness is unavailable.
 HTTPS_PROXY/NO_PROXY must be explicitly configured when needed; ambient proxies are
@@ -40,41 +49,37 @@ and executions.sqlite3, cannot read the website account database, and serves no 
 login or public report routes. Keep both listeners private; any reverse proxy must protect
 internal routes and omit request query/body/Cookie/Authorization from logs.
 
-## Safe program migration and rollback
+## Safe archive migration, backup and recovery
 
-These are review steps, not permission to stop real services. The existing real-validation
-chat owns the original local entry and private configuration. First verify the final website
-and engine SHAs/receipts and exercise a synthetic copy. Keep the old code/releases intact.
+The approved archive change is isolated implementation/rehearsal only; real schema migration,
+actual permission switching and existing8767/8768 service changes require separate authority.
+The earlier login-only build is an independent reviewed version, not a schema3 rollout.
 
-1. Check old queued/running work. Drain it or prove a specific handoff before changing
-   schedulers. Never run the old local worker and new dispatcher against one business DB.
-2. Take a consistent business-DB backup with source SHA plus latest independent deletion
-   journal, preserving account/session IDs, CSRF semantics, report bytes, usage and audit.
-   Back up engine state/tombstones separately; never replace it by an older snapshot.
-3. Use python -m research_workbench.migration inspect --data-dir /absolute/current-data.
-   stage requires --target-dir /absolute/new-stage --deletion-journal /absolute/latest.jsonl
-   --source-commit <full-SHA>. It defaults to dry-run; --execute requires the old instance
-   lock to be available and no active work, copies SQLite+journal to a NEW directory and
-   records row fingerprints. It does not stop a service, edit private config or promote.
-4. Verify the new website against this isolated copy with engine disconnected: original
-   sessions/account IDs/CSRF, studies, reports/formats, usage, revocations and deletion facts.
-   Then use a NEW controlled-engine DB to exercise new requests/faults without model calls.
-5. Split the old private configuration: OAuth/site policies/proxy to website; model/producer
-   and engine proxy to engine; shared new internal server token only in private0600 settings.
-   Preserve original files and the three original proxy modifications. Do not print secrets.
-6. At an approved quiescent transition, recheck current counts/bytes and lock, start the
-   exact new pair, verify readiness separately from history and never copy controlled
-   providers/state/tokens into the real entry. Run no new paid reports on the user's behalf.
+Use ARCHIVE_MIGRATION.md and ARCHIVE_BACKUP.md. Existing schema2 is refused before auth,
+WAL/schema or maintenance writes. A new site initializes schema3 only with the complete
+research module. Offline stage requires a private new candidate and a latest consistent backup;
+original bytes, IDs, valid sessions/CSRF, ledger/keys/executions and deletion facts are checked
+BEFORE legacy big columns are cleared from the candidate. The original source stays intact.
+A pending marker blocks service startup and cannot be bypassed by manually removing it.
 
-Research schema v2 is intentionally incompatible with the old local-worker program.
-A rollback after new remote requests must retain their jobs, usage, execution IDs, attempts,
-revisions and cancellations; do not restore an old snapshot or launch an old worker to
-consume them. The restore tool refuses changed remote-delivery facts pending reconciliation.
-Prefer disabling new submissions while preserving reads and reconciling the NEW program.
-If a previous binary cannot understand current schema, retain it as history, not a runnable
-rollback. Never reset data, resurrect sessions/deletions, reopen anonymous routes or
-physically stop another service automatically. Disaster restore revokes all sessions;
-ordinary program migration intentionally preserves compatible valid sessions.
+A future real transition additionally requires stopped business/maintenance writers, drained
+executions, prevented automatic restart, original OS lock and fresh consistent backup before
+candidate writes. The tool only verifies conditions; it never stops/masks or promotes services.
+Keep private OAuth, model/internal settings and original proxy modifications unchanged.
+
+Complete backup includes SQLite, every referenced format and hash, and independent latest
+facts. The old SQLite-only command rejects a file catalog. Recovery uses verified current
+metadata plus matching immutable backup bytes; newer jobs/files/ledger/keys/revisions are
+preserved, latest deletion wins and old sessions are revoked. If authoritative latest metadata
+is missing/corrupt, do not infer lost post-backup facts or promote an old snapshot automatically.
+Normal program migration intentionally preserves original valid sessions instead.
+
+Recovered startup stays read-only through recovery-block-generations.json. The explicit
+reconcile-archive-recovery operation uses authenticated GETs for original execution IDs,
+refusing missing known IDs, revision/started/terminal regression or unsatisfied cancellation.
+It never submits, cancels or ACKs during proof. Only reviewed --execute removes the block;
+engine unavailability leaves it in place. Never launch an old worker against schema3 or
+restore an old engine database in a way that replays a paid execution.
 
 ## Reviewed backend release artifact
 

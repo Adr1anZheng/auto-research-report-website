@@ -15,6 +15,12 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException
 
 from .admin import audit_page, with_member_logins
+from .archive_backup import RECOVERY_GENERATION_BLOCK
+from .archive_contract import (
+    ARCHIVE_MIGRATION_PENDING,
+    private_artifact_root,
+    require_archive_schema,
+)
 from .config import WorkbenchConfig, authentication_config
 from .runtime import InstanceLock
 from .security import RequestBoundary, error_response
@@ -24,6 +30,13 @@ LOG = logging.getLogger(__name__)
 
 
 def _prepare_directory(config):
+    if (config.data_dir / ARCHIVE_MIGRATION_PENDING).exists():
+        raise ValueError("offline archive candidate validation has not completed")
+    previous_version = require_archive_schema(config.database)
+    if previous_version == 3 and not config.artifact_root.exists():
+        with closing(sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)) as current:
+            if current.execute("SELECT 1 FROM wb_research_artifacts LIMIT 1").fetchone():
+                raise ValueError("private report files are missing; complete recovery is required")
     config.data_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     if stat.S_IMODE(config.data_dir.stat().st_mode) & 0o077:
         raise ValueError("workbench data directory must be private (mode 0700)")
@@ -31,6 +44,7 @@ def _prepare_directory(config):
         raise ValueError("legacy research data must be archived separately")
     if (config.data_dir / "restore-pending.json").exists():
         raise ValueError("offline restore checks have not completed")
+    private_artifact_root(config.artifact_root, create=True)
     config.revocation_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     if stat.S_IMODE(config.revocation_dir.stat().st_mode) & 0o077:
         raise ValueError("revocation directory must be private (mode 0700)")
@@ -70,7 +84,7 @@ def _prepare_directory(config):
 def _services(config, auth_config, github, engine_client, dispatcher_factory, clock):
     from .auth import AuthService, AuthStore, require_admin, require_member
     from .research import RemoteDispatcher, ResearchConfig, ResearchService, ResearchStore
-    from .research.engine_client import EngineClient
+    from .research.artifact_client import EngineClient
 
     class AdminDisplayResearchStore(ResearchStore):
         # The research module still owns authorization, ordering, timing and accounting.
@@ -90,6 +104,7 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
         member_resolver=auth_store.require_active_member,
         config=ResearchConfig(
             report_retention_seconds=config.report_days * 86400,
+            artifact_root=config.artifact_root,
             study_retention_seconds=config.study_days * 86400,
             max_active_jobs=config.global_active_limit,
             deletion_journal=config.revocation_dir / "research-deletions.jsonl",
@@ -97,7 +112,9 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
         ),
         clock=clock,
     )
+    require_archive_schema(config.database)
     research.prune()
+    research.process_artifact_operations(limit=20)
     client = engine_client if engine_client is not None else EngineClient(config.engine)
     factory = dispatcher_factory or RemoteDispatcher
     worker = factory(research, client, clock=clock)
@@ -115,6 +132,7 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
 
 def _maintenance(config, store, clock):
     store.prune()
+    store.process_artifact_operations(limit=20)
     now = clock()
     retention = config.audit_days * 86400
     with closing(sqlite3.connect(config.database)) as connection, connection:
@@ -136,6 +154,16 @@ async def _maintenance_loop(application, config, store, clock):
         except Exception as exc:
             application.state.maintenance_failed = True
             LOG.error("Workbench maintenance failed (%s)", type(exc).__name__)
+
+
+def _generation_storage_ready(config):
+    try:
+        return all(
+            shutil.disk_usage(path).free >= config.minimum_free_bytes
+            for path in (config.data_dir, config.artifact_root)
+        )
+    except OSError:
+        return False
 
 
 def create_app(
@@ -242,10 +270,11 @@ def create_app(
         worker = getattr(application.state, "research_worker", None)
         if (
             config.maintenance
+            or (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
             or getattr(application.state, "maintenance_failed", False)
             or not worker
             or not worker.ready()
-            or shutil.disk_usage(config.data_dir).free < config.minimum_free_bytes
+            or not _generation_storage_ready(config)
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         try:
@@ -264,6 +293,12 @@ def create_app(
     @application.middleware("http")
     async def generation_readiness(request, call_next):
         path = request.url.path.rstrip("/")
+        if (
+            (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
+            and request.method not in {"GET", "HEAD", "OPTIONS"}
+            and path.startswith(("/api/research/", "/api/admin/"))
+        ):
+            return error_response(503, "not_ready", "研究服务暂不可修改，请稍后重试。")
         generation = (
             request.method == "POST"
             and path.startswith("/api/research/studies/")
@@ -271,10 +306,11 @@ def create_app(
         )
         if generation and (
             config.maintenance
+            or (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
             or getattr(application.state, "maintenance_failed", False)
             or not getattr(application.state, "research_worker", None)
             or not application.state.research_worker.ready()
-            or shutil.disk_usage(config.data_dir).free < config.minimum_free_bytes
+            or not _generation_storage_ready(config)
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
         return await call_next(request)

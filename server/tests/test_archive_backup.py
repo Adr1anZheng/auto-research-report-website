@@ -252,3 +252,69 @@ def test_backup_manifest_tampering_and_unsafe_target_refuse(state, tmp_path):
     receipt.write_text(json.dumps(content))
     with pytest.raises(ValueError):
         backup._verified_backup(receipt)
+
+
+def prepare_recovery(state):
+    root = state[0]
+    backup._private_json(root / "restore-complete.json", {"schema": 3})
+    backup._private_json(
+        root / backup.RECOVERY_GENERATION_BLOCK, {"requiresEngineReconciliation": True}
+    )
+    with sqlite3.connect(state[2]) as conn:
+        for name, kind, default in [
+            ("request_digest", "TEXT", "'" + "d" * 64 + "'"),
+            ("generation_config", "TEXT", "'default'"),
+            ("attempted", "INT", "1"),
+            ("remote_started", "INT", "1"),
+            ("cancel_requested", "INT", "0"),
+            ("finalized", "INT", "1"),
+            ("remote_state", "TEXT", "'complete'"),
+        ]:
+            conn.execute(
+                f"ALTER TABLE wb_research_deliveries ADD COLUMN {name} {kind} DEFAULT {default}"
+            )
+    return {
+        "executionId": "fixed-execution",
+        "requestDigest": "d" * 64,
+        "generationConfig": "default",
+        "revision": 9,
+        "started": True,
+        "cancelRequested": False,
+        "status": "cleared",
+    }
+
+
+@pytest.mark.parametrize(
+    "changed", [None, {"revision": 7}, {"started": False}, {"status": "running"}]
+)
+def test_recovery_cannot_enable_generation_from_lost_or_regressed_engine_facts(state, changed):
+    snapshot = prepare_recovery(state)
+    value = None if changed is None else {**snapshot, **changed}
+
+    class Client:
+        def get(self, *args):
+            return value
+
+    with pytest.raises(ValueError):
+        backup.reconcile_archive_recovery(state[0], Client(), execute=True)
+    assert (state[0] / backup.RECOVERY_GENERATION_BLOCK).exists()
+    assert not (state[0] / "recovery-reconciled.json").exists()
+
+
+def test_verified_recovery_uses_only_original_status_reads_and_explicit_execution(state):
+    snapshot = prepare_recovery(state)
+    calls = []
+
+    class Client:
+        def get(self, *args):
+            calls.append(args)
+            return snapshot
+
+    before = file_sha256(state[2])
+    plan = backup.reconcile_archive_recovery(state[0], Client())
+    assert plan["dryRun"] and (state[0] / backup.RECOVERY_GENERATION_BLOCK).exists()
+    result = backup.reconcile_archive_recovery(state[0], Client(), execute=True)
+    assert result["generationBlockRemoved"] and result["engineWrites"] == 0
+    assert not (state[0] / backup.RECOVERY_GENERATION_BLOCK).exists()
+    assert all(args == ("fixed-execution", "d" * 64, "default") for args in calls)
+    assert file_sha256(state[2]) == before

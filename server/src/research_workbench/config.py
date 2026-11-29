@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .archive_contract import ARTIFACT_DIRECTORY, ONLINE_REPORT_DAYS
 from .engine_protocol import EngineConfig
 
 
@@ -12,6 +13,8 @@ def absolute_path(value, label):
     if not value or not Path(value).is_absolute():
         raise ValueError(f"{label} requires an explicit absolute path")
     path = Path(value)
+    if ".." in path.parts or any(item.is_symlink() for item in (path, *path.parents)):
+        raise ValueError(f"{label} must not traverse symbolic links")
     if path == Path(path.anchor) or path == Path.home():
         raise ValueError(f"{label} must name a dedicated directory")
     return path.resolve()
@@ -34,13 +37,14 @@ class WorkbenchConfig:
     web_dir: Path | None = None
     revocation_dir: Path | None = None
     allow_loopback_http: bool = False
-    report_days: int = 90
+    report_days: int = ONLINE_REPORT_DAYS
     study_days: int = 180
     global_active_limit: int = 10
     minimum_free_bytes: int = 256 * 1024 * 1024
     maintenance: bool = False
     audit_days: int = 90
     engine: EngineConfig | None = None
+    artifact_root: Path | None = None
 
     def __post_init__(self):
         parsed = urlsplit(self.origin)
@@ -72,10 +76,23 @@ class WorkbenchConfig:
                 self.revocation_dir or self.data_dir / "revocations", "WORKBENCH_REVOCATION_DIR"
             ),
         )
+        artifacts = absolute_path(
+            self.artifact_root or self.data_dir / ARTIFACT_DIRECTORY, "WORKBENCH_ARTIFACT_ROOT"
+        )
+        if (
+            artifacts == self.data_dir
+            or self.data_dir.is_relative_to(artifacts)
+            or artifacts.is_relative_to(self.revocation_dir)
+            or self.revocation_dir.is_relative_to(artifacts)
+        ):
+            raise ValueError("report artifacts require a separate private directory")
+        object.__setattr__(self, "artifact_root", artifacts)
         if self.web_dir is not None:
             website = absolute_path(self.web_dir, "WORKBENCH_WEB_DIR")
             if self.data_dir.is_relative_to(website) or self.revocation_dir.is_relative_to(website):
                 raise ValueError("private data must be outside the static web directory")
+            if artifacts.is_relative_to(website) or website.is_relative_to(artifacts):
+                raise ValueError("private report artifacts must be outside the static website")
             object.__setattr__(self, "web_dir", website)
         for name, lo, hi in (
             ("report_days", 1, 3650),
@@ -85,6 +102,8 @@ class WorkbenchConfig:
             ("audit_days", 1, 3650),
         ):
             object.__setattr__(self, name, integer(getattr(self, name), name, lo, hi))
+        if self.report_days != ONLINE_REPORT_DAYS:
+            raise ValueError("online report policy is fixed at thirty days")
 
     @property
     def database(self):
@@ -109,8 +128,9 @@ class WorkbenchConfig:
             data_dir=env.get("WORKBENCH_DATA_DIR", ""),
             web_dir=env.get("WORKBENCH_WEB_DIR") or None,
             revocation_dir=env.get("WORKBENCH_REVOCATION_DIR") or None,
+            artifact_root=env.get("WORKBENCH_ARTIFACT_ROOT") or None,
             allow_loopback_http=flags["WORKBENCH_ALLOW_LOOPBACK_HTTP"],
-            report_days=integer(env.get("WORKBENCH_REPORT_DAYS", "90"), "report_days", 1, 3650),
+            report_days=integer(env.get("WORKBENCH_REPORT_DAYS", "30"), "report_days", 1, 3650),
             study_days=integer(env.get("WORKBENCH_STUDY_DAYS", "180"), "study_days", 1, 3650),
             global_active_limit=integer(
                 env.get("WORKBENCH_GLOBAL_ACTIVE_LIMIT", "10"), "global_active_limit", 1, 10000

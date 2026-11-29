@@ -79,8 +79,10 @@ interaction suite:
   schema compilation must not require unsafe-eval to expose the global header.
 - An anonymous direct visit to administration requires login; an ordinary
   member cannot see the admin menu or load admin data. The admin APIs still
-  reject that member directly. An administrator cannot fetch another member's
-  report through any format.
+  reject that member directly. Ordinary owner routes retain their owner/parent
+  checks even for an administrator. Explicit administrator read routes may read
+  undeleted member questions and online/cold reports; they grant no write/delete
+  permission over another member's content.
 - A normal anonymous session offers GitHub login without a permanent check or
   retry button. Callback return, tab focus and page restoration check the
   session automatically. A network/check failure shows a safe reason and a
@@ -148,3 +150,25 @@ A controlled loopback preview is review evidence, not real GitHub OAuth,
 public HTTPS, production data or permission to deploy. If browser inspection
 cannot run, record the missing checks explicitly; DOM tests and successful
 HTTP requests do not establish visual acceptance.
+
+## Archive v3 acceptance
+
+Use the fixed schema3 contract in [ARCHIVE_STORAGE_V3.md](../server/ARCHIVE_STORAGE_V3.md).
+Website SQLite holds small metadata and the report directory, while each format
+has one private immutable main file. Ordinary owner GET/HEAD and downloads stop
+at exactly original engine completion plus30 days, including maintenance lag.
+Undeleted archives remain readable through the current administrator's explicit
+read-only paths. Target-member suspension does not grant the target access or
+block a valid administrator. Delete confirmation blocks every role immediately.
+
+Check owner online/archive/study deletion, retained minimal deletion directory
+after parent-history cleanup, accurate pending physical-cleanup feedback and all
+retained generation states including failed questions without invented answers.
+The reader uses bounded quality and original coverage-date metadata, fetching
+only the selected format. An expired preview clears on time, logout and identity
+change; archive deletion metadata never becomes a body/download bypass.
+
+Keep original login, four compact management tables, current-member/CSRF checks,
+multi-study/multi-report behavior and actual quality labels. Build fresh complete
+frontend/backend artifacts after module integration. Never send an intermediate
+schema candidate to the real entry under the earlier login-only update approval.

@@ -348,3 +348,75 @@ def restore_archive(
         (target / ".workbench-initialized").touch(mode=0o600, exist_ok=True)
         (target / "restore-pending.json").unlink()
         return result
+
+
+def reconcile_archive_recovery(data_dir, engine_client, *, execute=False):
+    """Read the original execution IDs only; never submit/cancel/ack during proof."""
+    from .research.engine_client import EngineError
+
+    source = explicit_path(data_dir, exists=True)
+    require_archive_schema(source / "workbench.sqlite3")
+    _read_private_json(source / "restore-complete.json")
+    marker = source / RECOVERY_GENERATION_BLOCK
+    if not marker.exists():
+        return {"operation": "reconcile-archive-recovery", "alreadyEnabled": True, "dryRun": True}
+    _read_private_json(marker)
+    with InstanceLock(source):
+        with read_only_database(source / "workbench.sqlite3") as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT execution_id,request_digest,generation_config,attempted,remote_revision,"
+                "remote_started,cancel_requested,finalized,remote_state FROM wb_research_deliveries"
+            ).fetchall()
+        if rows and engine_client is None:
+            raise ValueError("execution reconciliation requires the configured trusted engine")
+        checked = missing_unattempted = 0
+        for row in rows:
+            try:
+                snapshot = engine_client.get(
+                    row["execution_id"], row["request_digest"], row["generation_config"]
+                )
+            except EngineError:
+                raise ValueError("trusted engine unavailable; generation remains blocked") from None
+            if snapshot is None:
+                if row["attempted"] or row["remote_revision"] or row["remote_started"]:
+                    raise ValueError(
+                        "engine has lost a known execution; generation remains blocked"
+                    )
+                missing_unattempted += 1
+                continue
+            if (
+                snapshot.get("executionId") != row["execution_id"]
+                or snapshot.get("requestDigest") != row["request_digest"]
+                or type(snapshot.get("revision")) is not int
+                or snapshot["revision"] < row["remote_revision"]
+                or row["remote_started"] == 1
+                and snapshot.get("started") is not True
+                or row["cancel_requested"]
+                and snapshot.get("cancelRequested") is not True
+            ):
+                raise ValueError("engine execution facts regressed; generation remains blocked")
+            previous = row["remote_state"]
+            if previous in {"complete", "failed", "cancelled", "cleared"} and snapshot.get(
+                "status"
+            ) not in {previous, "cleared"}:
+                raise ValueError("engine terminal state regressed; generation remains blocked")
+            if snapshot.get("status") == "cleared" and not row["finalized"]:
+                raise ValueError(
+                    "website must reconcile the cleared execution before new generation"
+                )
+            checked += 1
+        result = {
+            "operation": "reconcile-archive-recovery",
+            "dryRun": not execute,
+            "executionRecordsChecked": checked,
+            "confirmedNeverAttempted": missing_unattempted,
+            "onlyAuthenticatedStatusReads": True,
+            "engineWrites": 0,
+            "promotedToLive": False,
+            "generationBlockRemoved": execute,
+        }
+        if execute:
+            _private_json(source / "recovery-reconciled.json", result)
+            marker.unlink()
+        return result

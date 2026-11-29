@@ -19,6 +19,7 @@ CONFIG_KEYS = {
     "WORKBENCH_DATA_DIR",
     "WORKBENCH_WEB_DIR",
     "WORKBENCH_REVOCATION_DIR",
+    "WORKBENCH_ARTIFACT_ROOT",
     "WORKBENCH_ALLOW_LOOPBACK_HTTP",
     "WORKBENCH_MAINTENANCE",
     "WORKBENCH_REPORT_DAYS",
@@ -70,7 +71,7 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument(
-        "--check", action="store_true", help="Validate without opening a database or listening"
+        "--check", action="store_true", help="Validate without database writes or listening"
     )
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
@@ -86,6 +87,14 @@ def main():
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
         WorkbenchStaticFiles(config.web_dir)
+        from research_workbench.archive_contract import (
+            ARCHIVE_MIGRATION_PENDING,
+            require_archive_schema,
+        )
+
+        if (config.data_dir / ARCHIVE_MIGRATION_PENDING).exists():
+            raise ValueError("archive migration validation remains pending")
+        require_archive_schema(config.database)
     except (ValueError, OSError, ImportError):
         parser.exit(
             2,

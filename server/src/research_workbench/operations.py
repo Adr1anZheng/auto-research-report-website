@@ -221,10 +221,33 @@ def main():
     archive_restore.add_argument("--target-dir", type=Path, required=True)
     archive_restore.add_argument("--artifact-root", type=Path)
     archive_restore.add_argument("--execute", action="store_true")
+    recovery = commands.add_parser("reconcile-archive-recovery")
+    recovery.add_argument("--data-dir", type=Path, required=True)
+    recovery.add_argument("--config", type=Path, required=True)
+    recovery.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
         if args.operation == "inventory":
             result = inventory(args.manifest)
+        elif args.operation == "reconcile-archive-recovery":
+            from .archive_backup import reconcile_archive_recovery
+            from .config import WorkbenchConfig
+            from .research.artifact_client import EngineClient
+            from .runner import load_configuration
+
+            configuration = WorkbenchConfig.from_env(load_configuration(args.config))
+            if configuration.data_dir != explicit_path(args.data_dir, exists=True):
+                raise ValueError("recovery configuration belongs to another data directory")
+            with read_only_database(configuration.database) as conn:
+                if conn.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='origin'"
+                ).fetchone() != (configuration.origin,):
+                    raise ValueError("recovery configuration belongs to another origin")
+            client = EngineClient(configuration.engine)
+            try:
+                result = reconcile_archive_recovery(args.data_dir, client, execute=args.execute)
+            finally:
+                client.close()
         elif args.operation == "backup-archive":
             from .archive_backup import backup_archive
 
