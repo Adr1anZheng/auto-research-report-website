@@ -14,12 +14,10 @@ import "./direction-distribution.css";
 const percent = (value: number | null) =>
   value === null ? "—" : value.toFixed(1) + "%";
 
-function Ring({ stats, label, selected, onSelect, evidenceId }: {
+function Ring({ stats, label, selected }: {
   stats: Distribution;
   label: string;
   selected: DirectionKey | null;
-  onSelect: (direction: DirectionKey) => void;
-  evidenceId: string;
 }) {
   const focus = stats.directions.find((direction) => direction.key === selected);
   let offset = 0;
@@ -37,7 +35,8 @@ function Ring({ stats, label, selected, onSelect, evidenceId }: {
       <div className="distribution-ring">
         <svg
           viewBox="0 0 160 160"
-          role="group"
+          role="img"
+          focusable="false"
           aria-label={`${label}：${stats.total} 个 PR。${slices.map((d) => `${d.label} ${d.count} 个，占 ${percent(d.share)}`).join("；")}`}
         >
           <circle
@@ -57,16 +56,7 @@ function Ring({ stats, label, selected, onSelect, evidenceId }: {
               strokeWidth={selected === d.key ? 23 : 19}
               className="distribution-slice"
               opacity={selected && selected !== d.key ? 0.25 : 1}
-              role="button" tabIndex={0} data-direction={d.key}
-              aria-label={`${label} · ${d.label}：${d.count} 个 PR（${percent(d.share)}）`}
-              aria-pressed={selected === d.key} aria-controls={evidenceId}
-              onClick={() => onSelect(d.key)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onSelect(d.key);
-                }
-              }}
+              data-direction={d.key}
             >
               <title>
                 {`${label} · ${d.label}：${d.count} 个（${percent(d.share)}）`}
@@ -140,7 +130,8 @@ export default function DirectionDistribution({
           <p>
             {compare
               ? "两个社区分别计算占比，共用分类与颜色。"
-              : "按当前来源与日期范围查看占比。点击扇区或图例，查看该方向的 PR。"}
+              : "按当前来源与日期范围查看占比。"}
+            点击右侧图例，查看该方向的 PR。
           </p>
         </div>
         <div
@@ -168,7 +159,7 @@ export default function DirectionDistribution({
         <div className="distribution-rings">
           {groups.map((group) => (
             <Ring key={group.key} stats={group.stats} label={group.label}
-              selected={selectedDirection} onSelect={toggleDirection} evidenceId={evidenceId} />
+              selected={selectedDirection} />
           ))}
         </div>
         {directions.length ? (

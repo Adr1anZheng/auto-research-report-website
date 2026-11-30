@@ -115,16 +115,11 @@
   display: block;
 }
 
-.direction-distribution .distribution-slice {
-  cursor: pointer;
-  pointer-events: visiblePainted;
+.direction-distribution .distribution-ring svg,
+.direction-distribution .distribution-ring svg * {
+  pointer-events: none;
 }
 
-.direction-distribution .distribution-slice:hover {
-  opacity: 1;
-}
-
-.direction-distribution .distribution-slice:focus-visible,
 .direction-distribution .distribution-direction:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 3px;

@@ -10,8 +10,7 @@
 .gm-stage-distribution{display:grid;grid-template-columns:minmax(12rem,15rem) minmax(0,1fr);align-items:center;gap:1.75rem;margin-top:1.5rem}
 .gm-stage-figure{margin:0;text-align:center;min-width:0}.gm-stage-figure figcaption{font-size:.94rem;font-weight:650}.gm-stage-figure p{margin:.3rem 0 0}
 .gm-stage-ring{position:relative;width:min(100%,15rem);aspect-ratio:1;margin:.25rem auto}.gm-stage-ring svg{display:block;width:100%;height:100%}
-.gm-stage-slice{cursor:pointer;pointer-events:visiblePainted}.gm-stage-slice:hover{opacity:1}
-.gm-stage-slice:focus-visible{outline:2px solid var(--brand-primary);outline-offset:3px}
+.gm-stage-ring svg,.gm-stage-ring svg *{pointer-events:none}
 .gm-stage-ring-label{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}.gm-stage-ring-label strong{font-size:2.5rem;line-height:1.2;font-variant-numeric:tabular-nums}.gm-stage-ring-label span{font-size:.875rem;color:var(--ink-secondary);margin-top:.3rem}
 .gm-stages{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;min-width:0}
 .gm-stages button{display:flex;align-items:center;gap:.65rem;padding:.75rem;border:1px solid var(--border-default);border-radius:8px;background:var(--bg-subtle);color:var(--ink-primary);font-size:.875rem;text-align:left;min-width:0;cursor:pointer}

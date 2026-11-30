@@ -2728,6 +2728,10 @@ footer {
   width: 100%;
   height: 100%;
 }
+.direction-donut svg,
+.direction-donut svg * {
+  pointer-events: none;
+}
 .direction-donut .donut-label > strong {
   font-size: 33px;
 }
@@ -2857,8 +2861,15 @@ footer {
 .trend-svg-wrap circle[role="button"] {
   cursor: pointer;
 }
-.trend-svg-wrap circle[role="button"]:focus {
+.trend-svg-wrap g:focus-within {
+  opacity: 1;
+}
+.trend-svg-wrap circle[role="button"]:focus:not(:focus-visible) {
   outline: none;
+}
+.trend-svg-wrap circle[role="button"]:focus-visible {
+  outline: none;
+  stroke: var(--brand-primary);
   stroke-width: 4;
 }
 .single-period-note {
