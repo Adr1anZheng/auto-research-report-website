@@ -19,29 +19,61 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
   const [deletionMessage, setDeletionMessage] = useState("");
   const [deleteAttempts, setDeleteAttempts] = useState<Record<string, { job: Job; state: "pending" | "unknown" }>>({});
   const [busy, setBusy] = useState(false), [actionError, setActionError] = useState(""), [copyMessage, setCopyMessage] = useState("");
+  const jobIdRef = useRef(jobId); jobIdRef.current = jobId;
+  const loadedJobCountRef = useRef(0), jobsController = useRef<AbortController | undefined>(undefined);
+  const [studyBusy, setStudyBusy] = useState(true), [jobBusy, setJobBusy] = useState(false);
   const historyPosition = useRef<number | undefined>(undefined);
   const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
-    const controller = new AbortController(); setError("");
-    Promise.all([api.study(id, controller.signal), api.jobs(id, 0, controller.signal)]).then(([next, page]) => {
+    jobsController.current?.abort();
+    const controller = new AbortController(); jobsController.current = controller;
+    setError(""); setStudyBusy(true);
+    const target = Math.max(20, loadedJobCountRef.current);
+    async function loadJobs() {
+      const collected = new Map<string, Job>(); let offset = 0, total = 0;
+      do {
+        const page = await api.jobs(id, offset, controller.signal);
+        if (controller.signal.aborted) return;
+        total = page.total; page.items.forEach(job => collected.set(job.id, job));
+        const nextOffset = page.offset + page.items.length;
+        if (!page.items.length || nextOffset <= offset) break;
+        offset = nextOffset;
+      } while (collected.size < target && offset < total);
+      return { items: [...collected.values()], total };
+    }
+    // A failed read must not release the polling guard while its sibling is still in flight.
+    Promise.allSettled([api.study(id, controller.signal), loadJobs()]).then(([next, page]) => {
       if (controller.signal.aborted) return;
-      setStudy(next); setJobs(page.items); setTotal(page.total);
+      if (next.status === "rejected") throw next.reason;
+      if (page.status === "rejected") throw page.reason;
+      if (!page.value) return;
+      loadedJobCountRef.current = page.value.items.length;
+      setStudy(next.value); setJobs(page.value.items); setTotal(page.value.total);
     }).catch((error) => { if (!controller.signal.aborted) { setError(errorMessage(error));
       if (error instanceof WorkbenchError && [404, 410].includes(error.status)) { setStudy(undefined); setJobs([]); setReportJob(undefined); }
-    } }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    } }).finally(() => { if (!controller.signal.aborted) { setLoading(false); setStudyBusy(false); } });
     api.usage(controller.signal).then((next) => { if (!controller.signal.aborted) { setUsage(next); setUsageError(""); } })
       .catch(() => { if (!controller.signal.aborted) { setUsage(undefined); setUsageError("暂时无法读取用量，提交时仍由服务端检查额度。"); } });
     return () => controller.abort();
   }, [api, id, revision, refresh]);
   useEffect(() => {
-    if (!jobs.some(pending) && !study?.activeJobCount && !(reportJob && pending(reportJob))) return;
-    const timer = setTimeout(() => { if (!document.hidden) setRefresh((v) => v + 1); }, 5000); return () => clearTimeout(timer);
-  }, [jobs, study?.activeJobCount, reportJob, refresh]);
+    if (studyBusy || jobBusy || busy || (!jobs.some(pending) && !study?.activeJobCount && !(reportJob && pending(reportJob)))) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) setRefresh(v => v + 1); }, 5000);
+    };
+    schedule(); document.addEventListener("visibilitychange", schedule);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
+  }, [jobs, study?.activeJobCount, reportJob, refresh, studyBusy, jobBusy, busy]);
   useEffect(() => {
-    setReportJob((old) => old?.id === jobId ? old : undefined); setJobError(""); if (!jobId) return;
-    const controller = new AbortController();
+    setReportJob((old) => old?.id === jobId ? old : undefined); setJobError("");
+    if (!jobId) { setJobBusy(false); return; }
+    const controller = new AbortController(); setJobBusy(true);
     api.job(id, jobId, controller.signal).then((job) => { if (!controller.signal.aborted) setReportJob(job); })
-      .catch((error) => { if (!controller.signal.aborted) setJobError(errorMessage(error)); }); return () => controller.abort();
+      .catch((error) => { if (!controller.signal.aborted) setJobError(errorMessage(error)); })
+      .finally(() => { if (!controller.signal.aborted) setJobBusy(false); });
+    return () => controller.abort();
   }, [api, id, jobId, revision, refresh]);
   function openJob(next?: string) {
     if (next) historyPosition.current = window.scrollY;
@@ -54,10 +86,22 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
     return () => clearTimeout(timer);
   }, [jobId]);
   async function moreJobs() {
+    if (busy || studyBusy) return;
+    const controller = new AbortController(); jobsController.current = controller;
     setBusy(true); setActionError("");
-    try { const page = await api.jobs(id, jobs.length); if (mounted.current) { setJobs((old) => [...old, ...page.items.filter((j) => !old.some((v) => v.id === j.id))]); setTotal(page.total); } }
-    catch (error) { if (mounted.current) setActionError(errorMessage(error)); } finally { if (mounted.current) setBusy(false); }
+    try {
+      const page = await api.jobs(id, jobs.length, controller.signal);
+      if (mounted.current && !controller.signal.aborted) {
+        setJobs(old => {
+          const next = [...old, ...page.items.filter(j => !old.some(v => v.id === j.id))];
+          loadedJobCountRef.current = next.length; return next;
+        });
+        setTotal(page.total);
+      }
+    } catch (error) { if (mounted.current && !controller.signal.aborted) setActionError(errorMessage(error)); }
+    finally { if (mounted.current) setBusy(false); }
   }
+  useEffect(() => () => jobsController.current?.abort(), []);
   async function deleteContent(target: Job | undefined = remove) {
     if (!target || busy || !available) return; setBusy(true); setActionError("");
     try {
@@ -68,7 +112,7 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
           setDeleteAttempts(old => { const next = { ...old }; if (receipt.deleteState === "pending") next[target.id] = { job: target, state: "pending" }; else delete next[target.id]; return next; });
         }
         setDeletionMessage(receipt?.deleteState === "complete" ? "删除及文件清理已完成。" : receipt ? "" : target.status === "complete" ? deletionAcceptedNotice : "生成记录删除已确认。");
-        if (jobId === target.id) onJob(); setRemove(undefined); onChanged();
+        if (jobIdRef.current === target.id) onJob(); setRemove(undefined); onChanged();
       }
     } catch (error) {
       if (mounted.current) {
@@ -114,13 +158,13 @@ export default function WorkbenchStudy({ api, id, jobId, revision, available, dr
         </div>
         <p className="wb-wait">{generationWait}</p><p className="wb-meta wb-retention-note">{reportRetentionNotice}</p>
         {unavailableQuota && usage && <Notice>{usage.active >= usage.activeJobLimit ? "你有生成尚未结束，请在我的研究列表查看对应研究和进度，结束后再提交。" : "今日生成额度不足，可继续阅读已有报告，等待恢复或联系管理员。"}</Notice>}
-        {operationError && <Notice error>{operationError}</Notice>}{operation?.state === "unknown" && <Notice error>{operation.error}<button type="button" disabled={!available} onClick={() => onGenerate()}>检查本次提交结果</button><p>检查沿用原研究、原参数和同一次操作标记，不另建生成。</p></Notice>}
+        {operationError && <Notice error>{operationError}</Notice>}{operation?.state === "unknown" && <Notice error>{operation.error}<button type="button" disabled={!available} onClick={() => onGenerate()}>检查本次提交结果</button><button type="button" onClick={() => setRefresh(v => v + 1)}>刷新任务列表</button><p>检查沿用原研究、原参数和同一次操作标记，不另建生成。</p></Notice>}
       </form></section>
       <section className="wb-card wb-history" aria-labelledby="wb-history-title"><div className="wb-section-heading"><h3 id="wb-history-title">报告与生成记录</h3><button className="wb-refresh" aria-label="刷新状态" title="刷新状态" onClick={() => setRefresh((v) => v + 1)}><RefreshCw size={17} aria-hidden="true" /></button></div>
         {!jobs.length && <p className="wb-empty">这项研究还没有报告。填写上方内容后可生成第一份。</p>}
         <ol className="wb-job-list">{jobs.filter(job => !deletedReports.has(job.reportId ?? job.id)).sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number).map((job) => <WorkbenchJobCard key={job.id} api={api} job={job} available={available} busy={busy} interrupted={!!error}
           retryDisabled={!available || !!operation || unavailableQuota} onOpen={() => openJob(job.id)} onRemove={() => setRemove(job)} onRetry={() => onGenerate(undefined, job.id)} />)}</ol>
-        {jobs.length < total && <button disabled={busy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
+        {jobs.length < total && <button disabled={busy || studyBusy} onClick={() => void moreJobs()}>加载更多生成记录</button>}
       </section></>}
     {remove && <ConfirmDialog title={remove.status === "complete" ? "删除这份报告" : "删除这条生成记录"} busy={busy} onCancel={() => setRemove(undefined)} onConfirm={() => void deleteContent()}>
       <p>#{remove.number} · {remove.query}</p><p>{remove.status === "complete" ? reportDeletionScope : "只删除选中的终态生成记录及其提问。本研究和其他报告保留。"}</p><p>已登记的生成用量和不含正文的操作记录继续保留。</p>

@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchApi, parseArchivedReport, parseAdminRecord, parseAdminReport, parseJob } from "./workbench-api";
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
 const member={user_id:"a",github_id:11,github_login:"controlled-a",is_admin:true,status:"active",daily_generation_limit:50,active_job_limit:3};
 const session={authenticated:true,member,csrf_token:"controlled-csrf",expires_at:"2099-01-01T00:00:00Z"};
 const quality={reviewStatus:"needs_revision",synthesisStatus:"insufficient_evidence",issues:["Actual retained limitation"],issuesTruncated:false};
-const report={id:"r1",reportId:"r1",jobId:"r1",userId:"a",githubLogin:"controlled-a",studyId:"s1",studyName:"原研究",number:7,query:"实际问题",days:30,finishedAt:"2026-11-28T00:00:00Z",userReadableUntil:"2026-12-28T00:00:00Z",reportArchived:false,contentState:"ready",reportVersion:"fixed-version",quality,formats:{html:"/api/admin/research/reports/r1/report.html",json:"/api/admin/research/reports/r1/report.json"}};
-afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
+const created="2026-11-28T00:00:00Z";
+const report={id:"r1",reportId:"r1",jobId:"r1",userId:"a",githubLogin:"controlled-a",studyId:"s1",studyName:"原研究",number:7,query:"实际问题",days:30,finishedAt:created,userReadableUntil:new Date(Date.parse(created)+30*86400000).toISOString(),reportArchived:false,contentState:"ready",reportVersion:"fixed-version",quality,formats:{html:"/api/admin/research/reports/r1/report.html",json:"/api/admin/research/reports/r1/report.json"}};
+beforeEach(()=>{vi.useFakeTimers({toFake:["Date"]});vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));});
+afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();});
 describe("archive v3 client boundary",()=>{
   it("projects the owner deletion directory without leaking extras or requiring a live parent",()=>{
     const item=parseArchivedReport({reportId:"r1",studyId:"naturally-removed",studyName:"原研究",number:7,finishedAt:report.finishedAt,userReadableUntil:report.userReadableUntil,archivedAt:null,deleteState:"pending",query:"private question",quality,formats:report.formats,storage_key:"private/path"});

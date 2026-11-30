@@ -23,6 +23,10 @@ import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getInitialTheme(): "light" | "dark" {
   if (typeof document === "undefined") return "light";
+  try {
+    const saved = localStorage.getItem("sage-research-theme");
+    if (saved === "dark" || saved === "light") return saved;
+  } catch { /* fall back to the document when storage is unavailable */ }
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 }
 
@@ -44,6 +48,8 @@ export default function SiteLayout({
   const [assistantHidden, setAssistantHidden] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
+
+  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");

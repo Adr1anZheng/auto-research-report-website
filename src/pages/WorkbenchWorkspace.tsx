@@ -17,6 +17,7 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
   const invalid = studyParam.length > 1 || jobParam.length > 1 || studyParam.some((v) => !validId(v))
     || jobParam.some((v) => !validId(v)) || (!!jobParam.length && !studyParam.length);
   const selected = invalid ? undefined : studyParam[0], selectedJob = invalid ? undefined : jobParam[0];
+  const selectedRef = useRef(selected); selectedRef.current = selected;
   const [creating, setCreating] = useState(!selected), [mobileList, setMobileList] = useState(false);
   const [studies, setStudies] = useState<Study[]>([]), [total, setTotal] = useState(0), [search, setSearch] = useState("");
   const [deletionMessage, setDeletionMessage] = useState("");
@@ -24,30 +25,69 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
   const [loading, setLoading] = useState(true), [listError, setListError] = useState(""), [revision, setRevision] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [operations, setOperations] = useState<Record<string, Operation | undefined>>({});
   const [opError, setOpError] = useState<Record<string, string>>({}), [createOp, setCreateOp] = useState<CreateOperation>();
+  const [listTick, setListTick] = useState(0);
+  const loadedStudyCountRef = useRef({ search, count: 0 });
+  if (loadedStudyCountRef.current.search !== search) loadedStudyCountRef.current = { search, count: 0 };
+  const listController = useRef<AbortController | undefined>(undefined);
   const operationRef = useRef<Record<string, Operation | undefined>>({});
   const mounted = useRef(true), searchRef = useRef(search); searchRef.current = search;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { setCreating(!selected); }, [selected]);
   useEffect(() => {
-    const controller = new AbortController(); setLoading(true); setListError("");
-    api.studies(0, search, controller.signal).then((page) => {
-      if (!controller.signal.aborted) { setStudies(page.items); setTotal(page.total); }
-    }).catch((error) => { if (!controller.signal.aborted) setListError(errorMessage(error)); })
+    listController.current?.abort();
+    const controller = new AbortController(); listController.current = controller;
+    const target = Math.max(20, loadedStudyCountRef.current.count);
+    setLoading(true); setListError("");
+    async function load() {
+      const collected = new Map<string, Study>(); let offset = 0, total = 0;
+      do {
+        const page = await api.studies(offset, search, controller.signal);
+        if (controller.signal.aborted) return;
+        total = page.total; page.items.forEach(item => collected.set(item.id, item));
+        const nextOffset = collected.size;
+        if (!page.items.length || nextOffset <= offset) break;
+        offset = nextOffset;
+      } while (collected.size < target && collected.size < total);
+      if (!controller.signal.aborted) {
+        loadedStudyCountRef.current.count = collected.size;
+        setStudies([...collected.values()]); setTotal(total);
+      }
+    }
+    void load().catch(error => { if (!controller.signal.aborted) setListError(errorMessage(error)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [api, search, revision]);
-  useEffect(() => { const timer = setInterval(() => { if (!document.hidden) setRevision((v) => v + 1); }, 15_000); return () => clearInterval(timer); }, []);
+  }, [api, search, revision, listTick]);
+  useEffect(() => {
+    if (loading) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(() => { if (!document.hidden) setListTick(v => v + 1); }, 15_000);
+    };
+    schedule(); document.addEventListener("visibilitychange", schedule);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
+  }, [loading, listTick, revision, search]);
   const change = () => { if (mounted.current) setRevision((v) => v + 1); };
   function choose(id: string, jobId?: string) {
     setParameters(new URLSearchParams({ study: id, ...(jobId ? { job: jobId } : {}) })); setCreating(false); setMobileList(false);
   }
   async function moreStudies() {
-    if (loading) return; const requested = search; setLoading(true); setListError("");
-    try { const page = await api.studies(studies.length, requested);
-      if (mounted.current && searchRef.current === requested) { setStudies((old) => [...old, ...page.items.filter((item) => !old.some((s) => s.id === item.id))]); setTotal(page.total); }
-    } catch (error) { if (mounted.current && searchRef.current === requested) setListError(errorMessage(error)); }
-    finally { if (mounted.current && searchRef.current === requested) setLoading(false); }
+    if (loading) return;
+    const requested = search, controller = new AbortController(); listController.current = controller;
+    setLoading(true); setListError("");
+    try {
+      const page = await api.studies(studies.length, requested, controller.signal);
+      if (mounted.current && !controller.signal.aborted && searchRef.current === requested) {
+        setStudies(old => {
+          const next = [...old, ...page.items.filter(item => !old.some(s => s.id === item.id))];
+          loadedStudyCountRef.current.count = next.length; return next;
+        });
+        setTotal(page.total);
+      }
+    } catch (error) { if (mounted.current && !controller.signal.aborted && searchRef.current === requested) setListError(errorMessage(error)); }
+    finally { if (mounted.current && !controller.signal.aborted && searchRef.current === requested) setLoading(false); }
   }
+  useEffect(() => () => listController.current?.abort(), []);
   async function generate(studyId: string, input?: Draft, retryOf?: string) {
     const existing = operationRef.current[studyId]; if (existing?.state === "pending" || !available) return;
     const op: Operation = existing ?? { key: crypto.randomUUID(), query: input?.query.trim() ?? "", days: input?.days ?? 30, retryOf, state: "pending" };
@@ -56,10 +96,10 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
     try {
       if (op.retryOf) await api.retry(studyId, op.retryOf, op.key); else await api.generate(studyId, op.query, op.days, op.key);
       if (!mounted.current) return;
-      operationRef.current[studyId] = undefined; setOperations((old) => ({ ...old, [studyId]: undefined })); setDrafts((old) => ({ ...old, [studyId]: { query: "", days: op.days } })); change();
+      operationRef.current[studyId] = undefined; setOperations((old) => ({ ...old, [studyId]: undefined })); if (!op.retryOf) setDrafts((old) => ({ ...old, [studyId]: { query: "", days: op.days } })); change();
     } catch (error) {
       if (!mounted.current || isAbort(error)) return;
-      if (error instanceof WorkbenchError && error.uncertain) { operationRef.current[studyId] = { ...op, state: "unknown", error: error.message }; setOperations((old) => ({ ...old, [studyId]: operationRef.current[studyId] })); }
+      if (error instanceof WorkbenchError && error.uncertain) { operationRef.current[studyId] = { ...op, state: "unknown", error: error.message }; setOperations((old) => ({ ...old, [studyId]: operationRef.current[studyId] })); change(); }
       else { operationRef.current[studyId] = undefined; setOperations((old) => ({ ...old, [studyId]: undefined })); setOpError((old) => ({ ...old, [studyId]: errorMessage(error) })); }
     }
   }
@@ -70,7 +110,8 @@ export default function WorkbenchWorkspace({ api, available, researchSearch, onN
     setOperations(old => { const next = { ...old }; delete next[id]; return next; });
     setOpError(old => { const next = { ...old }; delete next[id]; return next; });
     setDeletionMessage(deletionAcceptedNotice);
-    if (id === selected) { setCurrentStudy(undefined); setParameters({}); setCreating(true); }
+    setCurrentStudy(old => old?.id === id ? undefined : old);
+    if (id === selectedRef.current) { setParameters({}); setCreating(true); }
     change();
   }
   const pinnedStudy = !creating && currentStudy?.id === selected && !studies.some(study => study.id === selected) ? currentStudy : undefined;

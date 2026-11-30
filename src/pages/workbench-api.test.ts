@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchApi, parseJob, workbenchEntry, validUsageDay } from "./workbench-api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkbenchApi, WorkbenchError, TimeoutError, isTimeout, isAbort, parseJob, workbenchEntry, validUsageDay } from "./workbench-api";
 const member = { user_id: "a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const session = { authenticated: true, member, csrf_token: "test-csrf", expires_at: "2099-01-01T00:00:00Z" };
 const study = { id: "s1", name: "测试研究", description: "", createdAt: "2026-11-28T00:00:00Z", updatedAt: "2026-11-28T00:00:00Z", reportCount: 0, activeJobCount: 0 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z")); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 describe("same-origin workbench client", () => {
   it("rejects missing identity before a write and uses CSRF and a stable operation key once authenticated", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json(study)); vi.stubGlobal("fetch", fetcher);
@@ -132,4 +133,78 @@ it("distinguishes the website's explicit pre-acceptance readiness rejection from
   await expect(api.generate("s1", "原研究问题", 30, "generation-key")).rejects.toMatchObject({ code: "service_unavailable", uncertain: true });
   await expect(api.updateMember("a", { daily_generation_limit: 7 })).rejects.toMatchObject({ code: "not_ready", uncertain: true });
   expect(fetcher).toHaveBeenCalledTimes(5);
+});
+
+const receiptJob = { id: "accepted", studyId: "s1", number: 1, query: "已受理的问题", days: 30, status: "queued", createdAt: study.createdAt };
+describe("accepted submission receipt validation", () => {
+  it.each(["generate", "retry", "createStudy"] as const)("keeps %s uncertain after a malformed 2xx receipt", async method => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json({ id: "incomplete" }, 202)));
+    const api = new WorkbenchApi(); await api.session();
+    const operation = method === "generate" ? api.generate("s1", "原参数", 30, "original")
+      : method === "retry" ? api.retry("s1", "failed", "original") : api.createStudy("原名称", "", "original");
+    await expect(operation).rejects.toMatchObject({ uncertain: true, status: 200, code: "invalid_response", message: expect.stringMatching(/无法解析.*尚未确认/) });
+  });
+  it.each(["generate", "retry"] as const)("preserves a specific field-validation error from %s", async method => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json({ ...receiptJob, report: { html: "/wrong-report.html" } })));
+    const api = new WorkbenchApi(); await api.session();
+    await expect(method === "generate" ? api.generate("s1", "原参数", 30, "same") : api.retry("s1", "failed", "same"))
+      .rejects.toMatchObject({ uncertain: true, status: 200, code: "invalid_report_path" });
+  });
+  it("leaves invalid identifiers, missing CSRF, and explicit 4xx rejections definite", async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json({ detail: { code: "quota_exceeded" } }, 429))
+      .mockResolvedValueOnce(new Response("invalid JSON", { status: 400 })); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi();
+    await expect(api.generate("s1", "原参数", 30, "same")).rejects.toMatchObject({ uncertain: false, status: 401 });
+    await expect(api.retry("../s1", "failed", "same")).rejects.toMatchObject({ uncertain: false }); expect(fetcher).not.toHaveBeenCalled();
+    await api.session();
+    await expect(api.generate("s1", "原参数", 30, "same")).rejects.toMatchObject({ uncertain: false, status: 429 });
+    await expect(api.retry("s1", "failed", "same")).rejects.toMatchObject({ uncertain: false, status: 400 });
+  });
+});
+
+describe("request deadlines and real cancellation", () => {
+  const drain = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  it.each(["fetch", "blob", "json"] as const)("times out a stalled %s even if it ignores abort", async stage => {
+    vi.useFakeTimers();
+    const response = stage === "blob" ? new Response("", { headers: { "content-type": "text/html" } }) : json(study);
+    if (stage === "blob") response.blob = vi.fn(() => new Promise<Blob>(() => {}));
+    if (stage === "json") response.json = vi.fn(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", vi.fn(() => stage === "fetch" ? new Promise<Response>(() => {}) : Promise.resolve(response)));
+    const api = new WorkbenchApi();
+    const result = (stage === "json" ? api.study("s1") : api.report("s1", "j1", "html")).catch(error => error);
+    await drain(); await vi.advanceTimersByTimeAsync(14_999);
+    let settled = false; void result.then(() => { settled = true; }); await drain(); expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1); const error = await result;
+    expect(error).toBeInstanceOf(TimeoutError); expect(error).toMatchObject({ name: "TimeoutError", code: "timeout", status: 0, uncertain: false });
+    expect(error.message).toBe(stage === "json" ? "请求超时，请稍后重试。" : "读取报告文件超时，请检查网络后重试。");
+    expect(isTimeout(error)).toBe(true); expect(isAbort(error)).toBe(false); expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["fetch", "blob", "json"] as const)("classifies an external abort during %s as cancellation and removes listeners", async stage => {
+    vi.useFakeTimers(); let internal!: AbortSignal;
+    const response = stage === "blob" ? new Response("", { headers: { "content-type": "text/html" } }) : json(study);
+    if (stage === "blob") response.blob = () => new Promise<Blob>(() => {});
+    if (stage === "json") response.json = () => new Promise(() => {});
+    vi.stubGlobal("fetch", vi.fn((_path, options) => { internal = options.signal; return stage === "fetch" ? new Promise<Response>(() => {}) : Promise.resolve(response); }));
+    const controller = new AbortController(), api = new WorkbenchApi();
+    const result = (stage === "json" ? api.study("s1", controller.signal) : api.report("s1", "j1", "html", controller.signal)).catch(error => error);
+    await drain(); const remove = vi.spyOn(internal, "removeEventListener"); controller.abort(); const error = await result;
+    expect(error).toMatchObject({ name: "AbortError" }); expect(isAbort(error)).toBe(true); expect(isTimeout(error)).toBe(false);
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function)); expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(["fetch", "json"] as const)("marks a write %s deadline uncertain at 30 seconds", async stage => {
+    vi.useFakeTimers();
+    const response = json(receiptJob); response.json = () => new Promise(() => {});
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json(session)).mockImplementationOnce(() => stage === "fetch" ? new Promise(() => {}) : Promise.resolve(response)));
+    const api = new WorkbenchApi(); await api.session(); const result = api.generate("s1", "原问题", 30, "original-key").catch(error => error);
+    await drain(); await vi.advanceTimersByTimeAsync(30_000);
+    const error = await result;
+    expect(error).toBeInstanceOf(TimeoutError); expect(error).toMatchObject({ code: "timeout", status: 0, uncertain: true, message: "请求超时，提交结果尚未确认。请检查本次提交结果，不要新建另一次生成。" });
+    expect(isAbort(error)).toBe(false); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("gives external cancellation priority over a simultaneous deadline", async () => {
+    vi.useFakeTimers(); vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const controller = new AbortController(), api = new WorkbenchApi(), result = api.study("s1", controller.signal).catch(error => error);
+    vi.advanceTimersByTime(15_000); controller.abort(); expect(isAbort(await result)).toBe(true);
+    expect(isTimeout(new WorkbenchError("timeout", "timeout"))).toBe(true);
+  });
 });
