@@ -6,13 +6,15 @@ export const communitySources = [
   { key: "github:vllm-project/vllm-ascend", label: "vLLM Ascend" },
 ] as const;
 
+export function prDirection(entry: IndexedPR): DirectionKey {
+  return directionDefinitions.find((direction) => direction.key === entry.stage)?.key ?? "unclassified";
+}
+
 /** Uses the homepage's already deduplicated, source/date-filtered PR entries. */
 export function directionDistribution(entries: readonly IndexedPR[]) {
   const counts = new Map<DirectionKey, number>();
   for (const entry of entries) {
-    const direction =
-      directionDefinitions.find((d) => d.key === entry.stage)?.key ??
-      "unclassified";
+    const direction = prDirection(entry);
     counts.set(direction, (counts.get(direction) ?? 0) + 1);
   }
   return {

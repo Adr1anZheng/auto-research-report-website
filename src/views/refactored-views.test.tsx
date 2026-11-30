@@ -33,7 +33,8 @@ describe("refactored website views", () => {
     expect(html).toContain(days[0]);
     expect(html).toContain("累计工程 PR（去重）");
     expect(html).toContain("沿着推理流程，查看社区改动");
-    expect(html).toContain("展开完整推理生命周期连线全图");
+    expect(html).toContain("显示完整连线");
+    expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
     expect(html).toContain("四大核心推理专题");
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");

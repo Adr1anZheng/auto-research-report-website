@@ -6,7 +6,7 @@ export type Dock = { above: boolean; right: boolean };
 const margin = 12;
 const gap = 12;
 
-function constrainPosition(position: Point, size: Size, viewport: Size): Point {
+export function constrainPosition(position: Point, size: Size, viewport: Size): Point {
   function constrain(offset: number, length: number, available: number) {
     const last = Math.max(0, available - length);
     const inset = Math.min(margin, last / 2);
@@ -57,5 +57,8 @@ export function resizePanel(
 }
 
 export function viewportSize(): Size {
-  return { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
+  return {
+    width: document.documentElement.clientWidth || window.innerWidth,
+    height: document.documentElement.clientHeight || window.innerHeight,
+  };
 }

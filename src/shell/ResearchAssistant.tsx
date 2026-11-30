@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowUp, GripHorizontal, MoveDiagonal2, Plus, Square, X } from "lucide-react";
+import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, Square } from "lucide-react";
 import assistantMascot from "./assistant-mascot.png";
 import { chooseDock, constrainAssistant, resizePanel, viewportSize, type Dock, type Point, type Size } from "./assistant-position";
 import { askAssistant, maxQuestionLength, type ChatHistory } from "./chat-stream";
@@ -34,7 +34,7 @@ const resizeKeys: Partial<Record<string, Point>> = {
   ArrowDown: { x: 0, y: 16 },
 };
 
-export default function ResearchAssistant({ hidden = false, onHide }: { hidden?: boolean; onHide?: () => void }) {
+export default function ResearchAssistant({ hidden = false }: { hidden?: boolean }) {
   const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -79,23 +79,25 @@ export default function ResearchAssistant({ hidden = false, onHide }: { hidden?:
     };
 
     updatePositions();
-    const observer = new ResizeObserver(updatePositions);
-    observer.observe(button);
-    if (dialog) observer.observe(dialog);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(updatePositions);
+    observer?.observe(button);
+    if (dialog) observer?.observe(dialog);
     window.addEventListener("resize", updatePositions);
     return () => {
       window.removeEventListener("resize", updatePositions);
-      observer.disconnect();
+      observer?.disconnect();
     };
   }, [dock, expanded, open, hidden]);
 
   useEffect(() => () => inFlight.current?.controller.abort(), []);
   useEffect(() => {
-    if (open) input.current?.focus({ preventScroll: true });
-  }, [open]);
+    if (open && !hidden) {
+      (endpoint ? input.current : panel.current)?.focus({ preventScroll: true });
+    }
+  }, [open, hidden]);
   useLayoutEffect(() => {
-    if (expanded) transcript.current?.focus({ preventScroll: true });
-  }, [expanded]);
+    if (expanded && open && !hidden) transcript.current?.focus({ preventScroll: true });
+  }, [expanded, open, hidden]);
   useLayoutEffect(() => {
     if (follow.current && transcript.current) {
       transcript.current.scrollTop = transcript.current.scrollHeight;
@@ -114,15 +116,14 @@ export default function ResearchAssistant({ hidden = false, onHide }: { hidden?:
     updateTurn(request.id, (turn) => ({ ...turn, status: "stopped" }));
   }
 
-  function close() {
-    stop();
+  function minimize() {
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   }
 
   function toggle() {
     if (open) {
-      close();
+      minimize();
       return;
     }
     const bounds = trigger.current?.getBoundingClientRect();
@@ -200,10 +201,11 @@ export default function ResearchAssistant({ hidden = false, onHide }: { hidden?:
           style={dialogSize}
           role="dialog"
           aria-labelledby={titleId}
+          tabIndex={-1}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.stopPropagation();
-              close();
+              minimize();
             }
           }}
         >
@@ -218,8 +220,8 @@ export default function ResearchAssistant({ hidden = false, onHide }: { hidden?:
                   <Plus size={19} aria-hidden />
                 </button>
               )}
-              <button type="button" title="关闭" aria-label="关闭提问窗口" onClick={close}>
-                <X size={20} aria-hidden />
+              <button type="button" title="最小化" aria-label="最小化提问窗口" onClick={minimize}>
+                <Minus size={20} aria-hidden />
               </button>
             </div>
           </header>
@@ -317,9 +319,6 @@ export default function ResearchAssistant({ hidden = false, onHide }: { hidden?:
       >
         <Mascot />
       </button>
-      {!open && onHide && <button type="button" className="research-assistant-hide"
-        aria-label="隐藏浮动提问入口，页尾可恢复" title="隐藏浮动入口，可在页尾重新显示"
-        onClick={onHide}><X size={18} aria-hidden /></button>}
     </aside>
   );
 }

@@ -321,10 +321,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden || privateResearch} onHide={() => {
-        setAssistantHidden(true);
-        mainRef.current?.focus({ preventScroll: true });
-      }} />
+      <ResearchAssistant hidden={assistantHidden || privateResearch} />
     </div>
   );
 }

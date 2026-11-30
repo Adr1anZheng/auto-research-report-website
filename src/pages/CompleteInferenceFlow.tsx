@@ -110,10 +110,12 @@ export default function CompleteInferenceFlow({
   entries,
   selection,
   onSelect,
+  embedded = false,
 }: {
   entries: IndexedPR[];
   selection: string | null;
   onSelect: (stage: FlowStage) => void;
+  embedded?: boolean;
 }) {
   const id = useId();
   const counts = new Map<string, number>();
@@ -131,25 +133,13 @@ export default function CompleteInferenceFlow({
   const located = stages.reduce((sum, stage) => sum + count(stage.key), 0);
   const unplaced = entries.length - located;
 
-  function choose(stage: FlowStage) {
-    onSelect(stage);
-    requestAnimationFrame(() => {
-      const workbench = document.querySelector<HTMLElement>(
-        ".inference-map-v2 .map-v2-workbench",
-      );
-      workbench
-        ?.querySelector<HTMLElement>("h3")
-        ?.focus({ preventScroll: true });
-      workbench?.scrollIntoView({ block: "start" });
-    });
-  }
-
   return (
     <section
-      className="complete-inference-flow"
-      aria-labelledby={id + "-title"}
+      className={"complete-inference-flow" + (embedded ? " is-embedded" : "")}
+      aria-labelledby={embedded ? undefined : id + "-title"}
+      aria-label={embedded ? "完整推理生命周期连线" : undefined}
     >
-      <header className="complete-flow-heading">
+      {!embedded && <header className="complete-flow-heading">
         <div>
           <h2 id={id + "-title"}>推理流程全图</h2>
           <p>看清主路径、可选优化与资源复用，再深入查看每个环节。</p>
@@ -157,7 +147,7 @@ export default function CompleteInferenceFlow({
         <span className="complete-flow-total">
           <strong>{located}</strong> 个 PR 已定位
         </span>
-      </header>
+      </header>}
       <div className="complete-flow-toolbar">
         <div className="complete-flow-legend" aria-label="连线图例">
           <span>
@@ -173,6 +163,7 @@ export default function CompleteInferenceFlow({
             资源复用
           </span>
         </div>
+        {embedded && <span className="complete-flow-total"><strong>{located}</strong> 个 PR 已定位</span>}
         <span className="complete-flow-hint">
           <MoveHorizontal size={14} aria-hidden />
           左右滑动查看全图
@@ -200,9 +191,9 @@ export default function CompleteInferenceFlow({
           >
             <defs>
               {[
-                ["main", "#44876f"],
-                ["option", "#927eae"],
-                ["reuse", "#af9056"],
+                ["main", "var(--color-vllm)"],
+                ["option", "var(--color-ascend)"],
+                ["reuse", "var(--color-paper)"],
               ].map(([key, color]) => (
                 <marker
                   key={key}
@@ -275,7 +266,7 @@ export default function CompleteInferenceFlow({
                 data-stage={stage.key}
                 aria-pressed={selected === stage.key}
                 aria-label={`${stage.label}，${count(stage.key)} 个 PR，查看交互演示与实际 PR`}
-                onClick={() => choose(stage.key)}
+                onClick={() => onSelect(stage.key)}
               >
                 {stage.kind === "resource" ? (
                   <>

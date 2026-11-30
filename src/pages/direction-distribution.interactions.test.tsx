@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it } from "vitest";
+import DirectionDistribution from "./DirectionDistribution";
+import { directionDefinitions } from "../optimization";
+import type { IndexedPR } from "./InferenceMap";
+
+const upstream = "github:vllm-project/vllm", ascend = upstream + "-ascend";
+const pr = (repo: string, number: number, stage: string): IndexedPR => ({
+  workId: `${repo}#${number}`, number: `V${number}`, stage, day: "2026-11-30", version: "a".repeat(64), title: `方向测试 PR ${number}`,
+});
+const entries = [pr(upstream, 1, "decode"), pr(upstream, 2, "decode"), pr(upstream, 3, "prefill"), pr(ascend, 4, "decode"), pr(ascend, 5, "prefill")];
+const label = (key: string) => directionDefinitions.find(direction => direction.key === key)!.label;
+const tree = (items = entries, path = "/") => <MemoryRouter initialEntries={[path]}><DirectionDistribution entries={items} /></MemoryRouter>;
+const show = (items = entries, path = "/") => render(tree(items, path));
+const legend = (key: string) => screen.getByRole("button", { name: label(key) });
+const slice = (container: HTMLElement, key: string) => container.querySelector<SVGElement>(`.distribution-slice[data-direction="${key}"]`)!;
+afterEach(cleanup);
+
+describe("interactive cumulative PR direction donuts", () => {
+  it.each(["slice", "legend"])("selects and clears a direction through the %s with matching PR evidence", (control) => {
+    const { container } = show();
+    const target = control === "slice" ? slice(container, "decode") : legend("decode");
+    fireEvent.click(target);
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
+    expect(slice(container, "decode").getAttribute("aria-pressed")).toBe("true");
+    expect(slice(container, "decode").getAttribute("stroke-width")).toBe("23");
+    expect(slice(container, "prefill").getAttribute("opacity")).toBe("0.25");
+    expect(legend("decode").closest("tr")?.classList.contains("is-selected")).toBe(true);
+    expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("60.0%");
+    expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("3 / 5 个 PR");
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(`${label("decode")} · 3 个 PR`);
+    expect(screen.getByRole("searchbox", { name: "搜索所选方向 PR" })).toBeTruthy();
+    expect(screen.queryByRole("searchbox", { name: "搜索所选环节 PR" })).toBeNull();
+    expect(screen.getAllByRole("link").map(link => link.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining("方向测试 PR 1"), expect.stringContaining("方向测试 PR 2"), expect.stringContaining("方向测试 PR 4"),
+    ]));
+    expect(screen.queryByText("方向测试 PR 3")).toBeNull();
+    fireEvent.click(target);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(container.querySelector(".distribution-ring-label strong")?.textContent).toBe("5");
+    expect(container.querySelector(".distribution-ring-label span")?.textContent).toBe("累计 PR");
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("false");
+    expect(slice(container, "prefill").getAttribute("opacity")).toBe("1");
+  });
+
+  it("shares selection across community rings while retaining independent denominators", () => {
+    const { container } = show(entries, "/?distribution=compare");
+    const rings = container.querySelectorAll<HTMLElement>(".distribution-community");
+    expect(rings).toHaveLength(2);
+    fireEvent.click(slice(rings[1], "decode"));
+    expect(rings[0].querySelector(".distribution-ring-label")?.textContent).toBe("66.7%2 / 3 个 PR");
+    expect(rings[1].querySelector(".distribution-ring-label")?.textContent).toBe("50.0%1 / 2 个 PR");
+    for (const ring of rings) expect(slice(ring, "decode").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+    fireEvent.click(legend("decode"));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    for (const ring of rings) expect(slice(ring, "decode").getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("supports Enter and Space on slices and shows a direction-specific empty state after filtering to zero", () => {
+    const view = show();
+    fireEvent.keyDown(slice(view.container, "decode"), { key: "Enter" });
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.keyDown(slice(view.container, "decode"), { key: " " });
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(legend("decode"));
+    view.rerender(tree(entries.filter(entry => entry.stage === "prefill")));
+    expect(legend("decode").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("0 / 2 个 PR")).toBeTruthy();
+    expect(screen.getByText("0.0%", { selector: ".distribution-ring-label strong" })).toBeTruthy();
+    expect(screen.getByText("当前日期与来源范围内，这个方向没有收录 PR。")).toBeTruthy();
+    view.rerender(tree([]));
+    expect(screen.getByText("0 / 0 个 PR")).toBeTruthy();
+    expect(within(legend("decode").closest("tr")!).getByText("—")).toBeTruthy();
+    fireEvent.click(legend("decode"));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByText("所选范围没有可统计的方向数据。")).toBeTruthy();
+  });
+
+  it("renders a complete, keyboard-selectable circle for a single direction", () => {
+    const { container } = show([entries[0]]);
+    const onlySlice = slice(container, "decode");
+    expect((onlySlice.getAttribute("d")!.match(/A /g) ?? []).length).toBe(2);
+    fireEvent.keyDown(onlySlice, { key: "Enter" });
+    expect(screen.getByText("100.0%", { selector: ".distribution-ring-label strong" })).toBeTruthy();
+    expect(screen.getByText("1 / 1 个 PR")).toBeTruthy();
+  });
+});
