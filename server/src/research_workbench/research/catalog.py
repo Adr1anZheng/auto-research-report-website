@@ -215,6 +215,7 @@ class CatalogStoreMixin:
                 report_id=report_id,
                 fmt=fmt,
                 verify=not head,
+                strict=self.config.strict_artifact_verification,
             )
         except (ArtifactFileError, OSError):
             with self._connection(write=True) as conn:
@@ -223,7 +224,8 @@ class CatalogStoreMixin:
                     (report_id, fmt),
                 )
                 conn.execute(
-                    "UPDATE wb_research_reports SET content_state='unavailable' WHERE report_id=? AND delete_requested_at IS NULL",
+                    "UPDATE wb_research_reports SET content_state='unavailable' WHERE report_id=? AND delete_requested_at IS NULL "
+                    "AND NOT EXISTS (SELECT 1 FROM wb_research_artifacts WHERE report_id=wb_research_reports.report_id AND state='ready')",
                     (report_id,),
                 )
             raise ResearchError("artifact_unavailable", "报告文件暂不可用。", 503) from None
@@ -278,6 +280,16 @@ class CatalogStoreMixin:
         now = self.clock()
         done = 0
         failed = 0
+        # Finalized failures can outlive a crashed publisher (including a cleaned remote job).
+        with self._connection(write=True) as conn:
+            rows = conn.execute(
+                "SELECT d.* FROM wb_research_deliveries d WHERE d.finalized=1 "
+                "AND NOT EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=d.job_id AND r.delete_requested_at IS NULL) "
+                "AND NOT EXISTS (SELECT 1 FROM wb_artifact_operations p WHERE p.report_id=d.job_id AND p.kind='purge') LIMIT ?",
+                (limit,),
+            ).fetchall()
+            for row in rows:
+                self._queue_failed_publication_purge(conn, row)
         with self._connection() as conn:
             candidates = conn.execute(
                 "SELECT operation_id FROM wb_artifact_operations WHERE state!='complete' AND next_at<=? AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_at,created_at,operation_id LIMIT ?",
@@ -309,6 +321,12 @@ class CatalogStoreMixin:
                     # Remote identity/revision remains authoritative. Dispatcher verifies local files
                     # and finishes the original publish; maintenance never executes a query.
                     with self._connection(write=True) as conn:
+                        delivery = conn.execute(
+                            "SELECT * FROM wb_research_deliveries WHERE job_id=?",
+                            (op["report_id"],),
+                        ).fetchone()
+                        if delivery and delivery["finalized"]:
+                            self._queue_failed_publication_purge(conn, delivery)
                         conn.execute(
                             "UPDATE wb_research_deliveries SET next_at=0 WHERE job_id=? AND finalized=0",
                             (op["report_id"],),
@@ -373,6 +391,23 @@ class CatalogStoreMixin:
                         ),
                     )
         return dict(completed=done, failed=failed)
+
+    def _queue_failed_publication_purge(self, conn, delivery):
+        if (
+            delivery["finalized"]
+            and not conn.execute(
+                "SELECT 1 FROM wb_research_reports WHERE report_id=? AND delete_requested_at IS NULL",
+                (delivery["job_id"],),
+            ).fetchone()
+        ):
+            self._operation(
+                conn, "purge", delivery["job_id"], delivery["owner_user_id"], delivery["study_id"]
+            )
+            conn.execute(
+                "UPDATE wb_artifact_operations SET state='complete',manifest_json='{}',lease_token=NULL,lease_until=NULL "
+                "WHERE kind='publish' AND report_id=?",
+                (delivery["job_id"],),
+            )
 
     def _login(self, conn, owner):
         if conn.execute(

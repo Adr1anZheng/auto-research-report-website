@@ -107,7 +107,8 @@ def _original_formats(original, candidate, root):
     candidate.row_factory = sqlite3.Row
     count = 0
     for row in original.execute(
-        "SELECT id,owner_user_id,study_id,report_json,html,pdf FROM wb_research_jobs WHERE status='complete'"
+        "SELECT id,owner_user_id,study_id,report_json,html,pdf FROM wb_research_jobs "
+        "WHERE length(report_json)>0 OR length(html)>0 OR length(pdf)>0"
     ):
         revoked = original.execute(
             "SELECT 1 FROM wb_research_tombstones WHERE (kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?) LIMIT 1",
@@ -122,7 +123,7 @@ def _original_formats(original, candidate, root):
                 raise ValueError("old deletion cannot become a readable report")
             continue
         if row["report_json"] is None or row["html"] is None:
-            continue
+            raise ValueError("unexported legacy blobs have incomplete formats")
         if metadata is None or (metadata["owner_user_id"], metadata["study_id"]) != (
             row["owner_user_id"],
             row["study_id"],

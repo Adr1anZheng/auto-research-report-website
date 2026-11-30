@@ -170,7 +170,7 @@ def test_disabled_target_still_readable_by_active_admin_without_owner_write_bypa
             )
     audit = rows(
         env,
-        "SELECT actor_user_id,target_user_id,actor_kind,artifact_format FROM wb_research_audit WHERE action='report.admin_read'",
+        "SELECT actor_user_id,target_user_id,actor_kind,artifact_format FROM wb_research_audit WHERE action='report.admin_read' ORDER BY sequence",
     )
     assert audit[-1] == dict(
         actor_user_id="M", target_user_id="A", actor_kind="member", artifact_format="json"
@@ -689,10 +689,7 @@ def test_missing_selected_format_is_real_unavailable_error_and_head_never_reads_
     error(
         "artifact_unavailable", lambda: env.store.open_artifact("M", job["id"], "pdf", admin=True)
     )
-    assert (
-        rows(env, "SELECT content_state FROM wb_research_reports")[0]["content_state"]
-        == "unavailable"
-    )
+    assert rows(env, "SELECT content_state FROM wb_research_reports")[0]["content_state"] == "ready"
 
 
 def test_report_snapshot_uses_submission_name_and_final_structured_issues(env):

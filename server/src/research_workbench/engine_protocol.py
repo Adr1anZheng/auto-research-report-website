@@ -37,6 +37,7 @@ class EngineConfig:
     timeout_seconds: float = 5
     request_ttl_seconds: int = DEFAULT_REQUEST_TTL_SECONDS
     allow_private_http: bool = False
+    stream_timeout_seconds: float = 180.0
 
     def __post_init__(self):
         parsed = urlsplit(self.origin)
@@ -75,6 +76,7 @@ class EngineConfig:
             raise ValueError("invalid generation configuration identity")
         if (
             not 0 < self.timeout_seconds <= 30
+            or not 0 < self.stream_timeout_seconds <= 3600
             or not 60 <= self.request_ttl_seconds <= MAX_REQUEST_TTL_SECONDS
         ):
             raise ValueError("invalid engine request bounds")
@@ -95,4 +97,6 @@ class EngineConfig:
             token,
             env.get("WORKBENCH_ENGINE_GENERATION_CONFIG", "default"),
             allow_private_http=flag == "1",
+            timeout_seconds=float(env.get("WORKBENCH_ENGINE_TIMEOUT_SECONDS", "5")),
+            stream_timeout_seconds=float(env.get("WORKBENCH_ENGINE_STREAM_TIMEOUT_SECONDS", "180")),
         )

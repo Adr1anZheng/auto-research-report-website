@@ -8,10 +8,12 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -134,7 +136,7 @@ class Engine:
         self.proc = None
         self.start()
 
-    def start(self, resume=False):
+    def start(self, resume=False, bind_retries=3):
         command = [
             self.python,
             "-u",
@@ -163,16 +165,26 @@ class Engine:
             start_new_session=True,
         )
         with httpx.Client(base_url=self.origin, timeout=0.2, trust_env=False) as client:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
-                assert self.proc.poll() is None
+                if self.proc.poll() is not None:
+                    # A released ephemeral port can be claimed before the child binds.
+                    # Retry only initial startup, before any caller stores the origin.
+                    log = (self.root / "engine.log").read_bytes()[-8192:].lower()
+                    if not resume and bind_retries and b"address already in use" in log:
+                        self.port = free_port()
+                        self.origin = "http://127.0.0.1:" + str(self.port)
+                        return self.start(bind_retries=bind_retries - 1)
+                    self.close()
+                    raise AssertionError("controlled engine exited during startup")
                 try:
                     if client.get("/healthz").status_code == 200:
                         return
                 except httpx.HTTPError:
                     pass
                 time.sleep(0.05)
-        raise AssertionError("controlled engine did not start")
+        self.close()
+        raise AssertionError("controlled engine did not start within 15 seconds")
 
     def release(self):
         (self.state / "release-worker").touch()
@@ -191,8 +203,9 @@ class Engine:
         self.start(True)
 
     def close(self):
-        self.release()
-        if self.proc.poll() is None:
+        if self.state.exists():
+            self.release()
+        if self.proc is not None and self.proc.poll() is None:
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=5)
@@ -200,6 +213,81 @@ class Engine:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
         self.log.close()
+
+
+@pytest.mark.parametrize("original_query", [False, True])
+def test_engine_initial_bind_collision_retries_before_origin_is_used(
+    tmp_path, monkeypatch, original_query
+):
+    interpreter = tmp_path / "installed-engine-python"
+    interpreter.touch()
+    monkeypatch.setenv("RESEARCH_ENGINE_PYTHON", str(interpreter))
+    monkeypatch.setenv("PYTHONPATH", "/website-only-packages")
+    ports = iter([12345, 23456])
+    commands, options, probes = [], [], []
+
+    class Process:
+        def __init__(self, returncode):
+            self.returncode = returncode
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+        def wait(self, timeout):
+            assert self.returncode is not None
+            return self.returncode
+
+    def popen(command, **kwargs):
+        commands.append(command)
+        options.append(kwargs)
+        if len(commands) == 1:
+            kwargs["stdout"].write(b"Address already in use\n")
+            kwargs["stdout"].flush()
+            return Process(1)
+        return Process(None)
+
+    class Client:
+        def __init__(self, *, base_url, **kwargs):
+            self.origin = base_url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def get(self, path):
+            probes.append((self.origin, path))
+            return SimpleNamespace(status_code=200)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(httpx, "Client", Client)
+    monkeypatch.setattr(sys.modules[__name__], "free_port", lambda: next(ports))
+    engine = Engine(tmp_path, original_query=original_query)
+    try:
+        assert len(commands) == 2
+        assert [command[command.index("--port") + 1] for command in commands] == [
+            "12345", "23456"
+        ]
+        for command, kwargs in zip(commands, options, strict=True):
+            assert command[0] == str(interpreter)
+            assert ("--original-query" in command) is original_query
+            assert "--resume-isolated" not in command
+            assert kwargs["cwd"] == engine.repo
+            assert kwargs["env"] == {
+                k: v
+                for k, v in os.environ.items()
+                if k in {"PATH", "HOME", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+            }
+        assert engine.origin == "http://127.0.0.1:23456"
+        assert probes == [(engine.origin, "/healthz")]
+    finally:
+        engine.close()
+    assert engine.proc.poll() == 0
+    assert engine.log.closed
 
 
 class WireFaults:

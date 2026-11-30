@@ -4,8 +4,8 @@ The auth resolver is called with this store's connection, including inside the
 same write transaction that accepts a job and reserves its personal quota.
 """
 
+import hashlib
 import json
-import math
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -21,6 +21,15 @@ from .config import ResearchConfig
 from .delivery import DeliveryStoreMixin
 from .errors import ResearchError, missing
 from .files import ReportFiles
+from .journal import (
+    JournalError,
+    atomic_write,
+    frame,
+    locked,
+    records,
+    sync_directory,
+    validate_fact,
+)
 from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA
 
 ACTIVE = ("queued", "running")
@@ -56,12 +65,13 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
             raise ValueError("Research requires an absolute database path")
         require_archive_schema(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.config = config or ResearchConfig()
+        self.config = config or ResearchConfig.from_env()
         self.member_resolver = member_resolver
         self.clock = clock
         self._next_prune_at = 0
         self._generation_config = None
         self._request_ttl_seconds = None
+        self._journal_session = uuid4().hex
         self.journal = Path(
             self.config.deletion_journal or self.path.with_suffix(".deletions.jsonl")
         )
@@ -102,9 +112,7 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
             if versions not in ([], [ARCHIVE_SCHEMA_VERSION]):
                 raise ValueError("Unsupported workbench research schema")
             conn.executescript(DELIVERY_SCHEMA)
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                self._replay(conn)
+            self._replay_batches()
             unknown = conn.execute(
                 "SELECT 1 FROM wb_research_jobs j WHERE status IN ('queued','running') "
                 "AND NOT EXISTS (SELECT 1 FROM wb_research_deliveries d WHERE d.job_id=j.id) LIMIT 1"
@@ -223,48 +231,31 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
         if usage is not None:
             fact["accounting"] = dict(usage)
         self.journal.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        descriptor = os.open(
-            self.journal,
-            os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "ab") as stream:
+        with (
+            locked(self.journal),
+            os.fdopen(
+                os.open(
+                    self.journal,
+                    os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                ),
+                "ab",
+            ) as stream,
+        ):
+            # Refuse appending behind an uncertain deletion instruction.
+            with self.journal.open("rb") as existing:
+                for _, prior in records(existing, self._journal_offset(existing)):
+                    self._apply_fact(conn, prior)
             os.fchmod(stream.fileno(), 0o600)
-            stream.write((_json(fact) + "\n").encode())
+            stream.write(frame(fact))
             stream.flush()
             os.fsync(stream.fileno())
+            sync_directory(self.journal.parent)
         # Write-ahead deletion fact survives a crash or restoration of an older DB.
         self._apply_fact(conn, fact)
 
     def _apply_fact(self, conn, fact):
-        if (
-            not isinstance(fact, dict)
-            or not {"kind", "objectId", "ownerUserId", "studyId", "at", "reason"} <= set(fact)
-            or bool(
-                set(fact)
-                - {
-                    "kind",
-                    "objectId",
-                    "ownerUserId",
-                    "studyId",
-                    "at",
-                    "reason",
-                    "execution",
-                    "confirmations",
-                    "accounting",
-                }
-            )
-            or fact["kind"] not in {"study", "job", "report"}
-            or fact["reason"] not in {"deleted", "expired"}
-            or any(
-                not isinstance(fact[k], str) or not 1 <= len(fact[k]) <= 200
-                for k in ("objectId", "ownerUserId", "studyId")
-            )
-            or type(fact["at"]) not in (int, float)
-            or not math.isfinite(fact["at"])
-            or fact["at"] < 0
-        ):
-            raise ValueError("Invalid deletion facts")
+        validate_fact(fact)
         self._revoke_delivery(conn, fact)
         conn.execute(
             "INSERT OR IGNORE INTO wb_research_tombstones VALUES (?,?,?,?,?,?)",
@@ -296,13 +287,84 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
 
     def _replay(self, conn):
         if self.journal.exists():
-            for line in self.journal.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    self._apply_fact(conn, json.loads(line))
+            with locked(self.journal), self.journal.open("rb") as stream:
+                for offset, fact in records(stream):
+                    try:
+                        self._apply_fact(conn, fact)
+                    except ValueError:
+                        raise JournalError(offset, "invalid deletion instruction") from None
+
+    @property
+    def journal_cursor(self):
+        return self.path.with_name(self.path.name + ".deletion-cursor.json")
+
+    @staticmethod
+    def _journal_prefix(stream, offset):
+        stream.seek(0)
+        first = stream.read(min(4096, offset))
+        stream.seek(max(0, offset - 4096))
+        return hashlib.sha256(first + stream.read(min(4096, offset))).hexdigest()
+
+    def _journal_offset(self, stream):
+        try:
+            cursor = json.loads(self.journal_cursor.read_text())
+            info = os.fstat(stream.fileno())
+            offset = cursor["offset"]
+            if (
+                cursor["session"] != self._journal_session
+                or type(offset) is not int
+                or not 0 <= offset <= info.st_size
+                or cursor["identity"] != [info.st_dev, info.st_ino]
+                or cursor["prefix"] != self._journal_prefix(stream, offset)
+                or offset == info.st_size
+                and cursor["ctime"] != info.st_ctime_ns
+            ):
+                return 0
+            return offset
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+
+    def _replay_batches(self):
+        # Lock order is always SQLite -> journal. Commit each bounded batch BEFORE the
+        # cursor: a crash can repeat facts, never skip uncommitted deletions. A fresh store
+        # fully replays, so restoring an older DB can never inherit a newer cursor.
+        while self.journal.exists():
+            with (
+                self._connection(write=True) as conn,
+                locked(self.journal),
+                self.journal.open("rb") as stream,
+            ):
+                start = self._journal_offset(stream)
+                count, offset = 0, start
+                for offset, fact in records(stream, start):
+                    try:
+                        self._apply_fact(conn, fact)
+                    except ValueError:
+                        raise JournalError(offset, "invalid deletion instruction") from None
+                    count += 1
+                    if count == 100:
+                        break
+                if count < 100:
+                    offset = stream.tell()
+                conn.commit()
+                info = os.fstat(stream.fileno())
+                atomic_write(
+                    self.journal_cursor,
+                    _json(
+                        dict(
+                            session=self._journal_session,
+                            identity=[info.st_dev, info.st_ino],
+                            offset=offset,
+                            prefix=self._journal_prefix(stream, offset),
+                            ctime=info.st_ctime_ns,
+                        )
+                    ).encode(),
+                )
+            if count < 100:
+                break
 
     def _prune(self, conn):
         now = self.clock()
-        self._replay(conn)
         expired = conn.execute(
             "SELECT report_id,owner_user_id,study_id FROM wb_research_reports WHERE archived_at IS NULL AND delete_requested_at IS NULL AND user_readable_until<=? ORDER BY user_readable_until,report_id LIMIT 100",
             (now,),
@@ -325,18 +387,19 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
         studies = conn.execute(
             """SELECT id FROM wb_research_studies s WHERE updated_at<=?
             AND NOT EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=s.id AND j.status IN ('queued','running'))
-            AND NOT EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.study_id=s.id AND r.delete_requested_at IS NULL AND r.user_readable_until>?)""",
+            AND NOT EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.study_id=s.id AND r.delete_requested_at IS NULL AND r.user_readable_until>?) LIMIT 100""",
             (now - self.config.study_retention_seconds, now),
         ).fetchall()
         for row in studies:
             conn.execute("DELETE FROM wb_research_studies WHERE id=?", (row["id"],))
         conn.execute(
-            "DELETE FROM wb_research_audit WHERE at<=?",
+            "DELETE FROM wb_research_audit WHERE sequence IN (SELECT sequence FROM wb_research_audit WHERE at<=? ORDER BY at LIMIT 100)",
             (now - self.config.audit_retention_seconds,),
         )
         return {"reports": len(expired), "studies": len(studies)}
 
     def prune(self):
+        self._replay_batches()
         with self._connection(write=True) as conn:
             result = self._prune(conn)
         self._next_prune_at = self.clock() + self.config.maintenance_interval_seconds

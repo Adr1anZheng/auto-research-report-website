@@ -33,6 +33,25 @@ MUTABLE_JOB_FIELDS = {
 }
 
 
+def _validate_legacy_payloads(conn, exported=None):
+    """Every surviving nonempty legacy payload must have a complete export path."""
+    for row in conn.execute(
+        "SELECT id,status,report_json IS NOT NULL,html IS NOT NULL,study_id FROM wb_research_jobs "
+        "WHERE length(report_json)>0 OR length(html)>0 OR length(pdf)>0"
+    ):
+        if exported is not None:
+            if row[0] not in exported:
+                raise ValueError("unexported legacy blobs remain; refusing to clear payloads")
+        elif not conn.execute(
+            "SELECT 1 FROM wb_research_tombstones WHERE (kind='study' AND object_id=?) "
+            "OR (kind IN ('job','report') AND object_id=?)",
+            (row[4], row[0]),
+        ).fetchone() and (row[1] != "complete" or not row[2] or not row[3]):
+            raise ValueError(
+                "unexported legacy blobs have no complete report; explicit recovery required"
+            )
+
+
 def _path(value):
     path = Path(value)
     if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
@@ -101,6 +120,7 @@ def _candidate(database_path, artifact_root, deletion_journal, candidate_lock=No
                 "SELECT 1 FROM wb_research_jobs j LEFT JOIN wb_research_studies s ON s.id=j.study_id WHERE s.id IS NULL OR j.owner_user_id!=s.owner_user_id LIMIT 1"
             ).fetchone():
                 raise ValueError("candidate ownership mismatch")
+            _validate_legacy_payloads(conn)
         yield database, root, journal
 
 
@@ -399,6 +419,7 @@ def _verify(database, root, journal, receipt, now):
             raise ValueError("candidate integrity failed")
         if _inventory(conn) != receipt["protected"]:
             raise ValueError("candidate stable records changed")
+        _validate_legacy_payloads(conn, receipt["reports"])
         count = 0
         total = 0
         for identity, expected in receipt["reports"].items():
@@ -438,7 +459,9 @@ def _verify(database, root, journal, receipt, now):
                     or artifact["sha256"] != meta["sha256"]
                 ):
                     raise ValueError("candidate file manifest changed")
-                with files.open(artifact["storage_key"], meta, report_id=identity, fmt=fmt):
+                with files.open(
+                    artifact["storage_key"], meta, report_id=identity, fmt=fmt, strict=True
+                ):
                     pass
                 old = job[LEGACY_PAYLOADS[fmt]] if job else None
                 if old is None and receipt["phase"] not in {"finalizing", "finalized"}:
@@ -495,7 +518,16 @@ def finalize_legacy_catalog(
         receipt["phase"] = "finalizing"
         _save_pending(marker, receipt)
         with closing(sqlite3.connect(database)) as conn:
-            conn.execute("UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL")
+            identities = list(receipt["reports"])
+            for offset in range(0, len(identities), 500):
+                batch = identities[offset : offset + 500]
+                conn.execute(
+                    "UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL "
+                    "WHERE id IN (SELECT job_id FROM wb_research_reports WHERE job_id IN ("
+                    + ",".join("?" for _ in batch)
+                    + "))",
+                    batch,
+                )
             conn.commit()
         receipt["phase"] = "finalized"
         _save_pending(marker, receipt)

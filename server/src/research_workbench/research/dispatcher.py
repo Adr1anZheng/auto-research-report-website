@@ -5,6 +5,7 @@ import sqlite3
 from threading import Event, Thread
 from time import time
 
+from ..archive_contract import RECOVERY_GENERATION_BLOCK
 from .engine_client import TERMINAL, EngineError, EngineRejected
 
 LOG = logging.getLogger(__name__)
@@ -22,13 +23,28 @@ class RemoteDispatcher:
         self.thread = Thread(target=self._run, name="website-research-dispatch", daemon=True)
 
     def start(self):
-        self.thread.start()
+        if not self.recovery_blocked():
+            self.thread.start()
+
+    def recovery_blocked(self):
+        return (self.store.path.parent / RECOVERY_GENERATION_BLOCK).exists()
+
+    def _remote(self, method, *args):
+        # Recheck immediately before EVERY remote action, including post-publication ACK.
+        if self.recovery_blocked():
+            raise EngineError("recovery_blocked")
+        return getattr(self.client, method)(*args)
 
     def notify(self):
         self.wake.set()
 
     def ready(self):
-        return self.client.configured and self.thread.is_alive() and not self.stopping.is_set()
+        return (
+            self.client.configured
+            and self.thread.is_alive()
+            and not self.stopping.is_set()
+            and not self.recovery_blocked()
+        )
 
     def stop(self):
         self.stopping.set()
@@ -49,7 +65,7 @@ class RemoteDispatcher:
                 self.wake.wait(self.store.config.reconcile_interval_seconds)
 
     def run_once(self):
-        if not self.client.configured:
+        if not self.client.configured or self.recovery_blocked():
             return False
         delivery = self.store.claim_delivery()
         if delivery is None:
@@ -66,24 +82,34 @@ class RemoteDispatcher:
                 row["generation_config"],
             )
             if action == "ack":
-                snapshot = self.client.ack(execution_id, digest, config)
+                snapshot = self._remote("ack", execution_id, digest, config)
             elif action == "cancel":
-                snapshot = self.client.cancel(execution_id, digest, config)
+                snapshot = self._remote("cancel", execution_id, digest, config)
             else:
-                snapshot = self.client.get(execution_id, digest, config)
+                snapshot = self._remote("get", execution_id, digest, config)
                 if snapshot is None:
+                    if (
+                        row["attempted"]
+                        or row["remote_revision"]
+                        or row["remote_state"]
+                        or row["snapshot_json"]
+                    ):
+                        self.store.quarantine_delivery(job_id, token)
+                        error = "engine_execution_missing"
+                        return True
                     # Recheck membership after GET, before any possible PUT.
                     prepared = self.store.prepare_delivery(job_id, token)
                     if prepared is None:
                         return True
                     row, payload, action = prepared
-                    snapshot = (
-                        self.client.cancel(execution_id, digest, config)
-                        if action == "cancel"
-                        else self.client.ack(execution_id, digest, config)
-                        if action == "ack"
-                        else self.client.submit(execution_id, payload)
-                    )
+                    if action in {"cancel", "ack"}:
+                        snapshot = self._remote(action, execution_id, digest, config)
+                    else:
+                        if self.recovery_blocked():
+                            raise EngineError("recovery_blocked")
+                        if not self.store.mark_submission_attempt(job_id, token):
+                            return True
+                        snapshot = self._remote("submit", execution_id, payload)
             needs_archive = self.store.record_snapshot(job_id, token, snapshot)
             if needs_archive:
                 artifacts = self.client.artifacts(snapshot)
@@ -92,7 +118,7 @@ class RemoteDispatcher:
             if final is not None and final[0]["finalized"] and snapshot["status"] in TERMINAL:
                 # ACK is strictly after the archive/failure/revocation transaction.
                 if snapshot["status"] != "cleared":
-                    snapshot = self.client.ack(execution_id, digest, config)
+                    snapshot = self._remote("ack", execution_id, digest, config)
                     self.store.record_snapshot(job_id, token, snapshot)
                 self.store.mark_cleaned(job_id, token, snapshot)
         except EngineRejected as exc:

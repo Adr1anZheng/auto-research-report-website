@@ -190,14 +190,16 @@ class EngineClient:
         return f"/internal/v1/executions/{execution_id}"
 
     @contextmanager
-    def _stream(self, method, path, **kwargs):
+    def _stream(self, method, path, *, artifact=False, **kwargs):
         if self.http is None:
             raise EngineError("engine_unconfigured")
         request = self.http.build_request(method, path, **kwargs)
         # Even a server Set-Cookie cannot turn this client into a browser session.
         request.headers.pop("cookie", None)
         request.headers.pop("origin", None)
-        deadline = monotonic() + self.config.timeout_seconds
+        deadline = monotonic() + (
+            self.config.stream_timeout_seconds if artifact else self.config.timeout_seconds
+        )
         response = self.http.send(request, stream=True, follow_redirects=False)
         try:
             if monotonic() > deadline:
@@ -298,7 +300,7 @@ class EngineClient:
         for fmt, manifest in snapshot["artifacts"].items():
             try:
                 path = self._path(snapshot["executionId"]) + "/artifacts/" + fmt
-                with self._stream("GET", path) as (response, deadline):
+                with self._stream("GET", path, artifact=True) as (response, deadline):
                     length = response.headers.get("content-length", "")
                     if (
                         response.status_code != 200

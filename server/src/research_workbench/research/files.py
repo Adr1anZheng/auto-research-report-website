@@ -7,6 +7,8 @@ import json
 import os
 import re
 import stat
+import tempfile
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -135,6 +137,7 @@ class ReportFiles:
         if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
             raise ValueError("An absolute dedicated artifact root is required")
         self.root = path
+        self._verified = OrderedDict()
         with self._root(create=True) as fd:
             for name in ("objects", "staging", "locks"):
                 with self._walk(fd, (name,), create=True):
@@ -362,10 +365,12 @@ class ReportFiles:
                     with artifact_operation_lock(self.root):
                         if cancelled():
                             raise ArtifactCancelled()
+                        self._clear_staging(root, report_id)
                         return commit(self.references(report_id, known_version, manifest), metadata)
             with self._walk(root, ("staging", report_id), create=True) as staging_parent:
                 with self._walk(staging_parent, (operation_id,), create=True) as staging:
                     # Only this immutable execution owns the staging operation.
+                    identities = {}
                     for fmt, meta in manifest.items():
                         if cancelled():
                             raise ArtifactCancelled()
@@ -386,6 +391,7 @@ class ReportFiles:
                                 stream.write(chunk)
                             stream.flush()
                             os.fsync(stream.fileno())
+                            identities[fmt] = self._identity(os.fstat(stream.fileno()))
                         if received != meta["bytes"] or digest.hexdigest() != meta["sha256"]:
                             raise ArtifactFileError("artifact_integrity_failed")
                     if set(os.listdir(staging)) != {"report." + fmt for fmt in manifest}:
@@ -409,28 +415,77 @@ class ReportFiles:
                             )
                             os.fsync(parent)
                             os.fsync(staging_parent)
+                            for fmt, meta in manifest.items():
+                                self._remember(
+                                    refs[fmt]["storage_key"], (identities[fmt], meta["sha256"])
+                                )
                         else:
                             self._remove(staging_parent, operation_id)
                     if cancelled():
                         raise ArtifactCancelled()
+                    self._clear_staging(root, report_id)
                     return commit(refs, metadata)
 
-    def open(self, key, meta, *, report_id, fmt, verify=True):
+    def _clear_staging(self, root, report_id):
+        with self._walk(root, ("staging",)) as parent:
+            self._remove(parent, report_id)
+
+    @staticmethod
+    def _identity(info):
+        # ctime cannot be restored with utime: include it to catch same-size/same-mtime edits.
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_mode,
+            info.st_nlink,
+        )
+
+    def _remember(self, key, identity):
+        self._verified[key] = identity
+        self._verified.move_to_end(key)
+        if len(self._verified) > 1024:
+            self._verified.popitem(last=False)
+
+    def open(self, key, meta, *, report_id, fmt, verify=True, strict=False):
         parts = self._key_parts(key, report_id=report_id, fmt=fmt)
         try:
             with self._root() as root, self._walk(root, parts[:-1]) as parent:
                 descriptor = self._regular(parent, parts[-1])
                 stream = os.fdopen(descriptor, "rb")
                 try:
-                    if os.fstat(stream.fileno()).st_size != meta["bytes"]:
+                    info = os.fstat(stream.fileno())
+                    if (
+                        info.st_size != meta["bytes"]
+                        or not 0 <= meta["bytes"] <= MAX_ARTIFACT_BYTES
+                    ):
                         raise ArtifactFileError("artifact_integrity_failed")
-                    if verify:
-                        digest = hashlib.sha256()
-                        for chunk in iter(lambda: stream.read(65536), b""):
-                            digest.update(chunk)
-                        if digest.hexdigest() != meta["sha256"]:
-                            raise ArtifactFileError("artifact_integrity_failed")
-                        stream.seek(0)
+                    identity = (self._identity(info), meta["sha256"])
+                    if verify and (strict or self._verified.get(key) != identity):
+                        # Verify cold/changed files before response headers, retaining a private
+                        # disk snapshot with bounded memory. Hot reads use write-time identity.
+                        content = tempfile.TemporaryFile(mode="w+b")
+                        try:
+                            digest = hashlib.sha256()
+                            for chunk in iter(lambda: stream.read(65536), b""):
+                                if content.tell() + len(chunk) > meta["bytes"]:
+                                    raise ArtifactFileError("artifact_integrity_failed")
+                                digest.update(chunk)
+                                content.write(chunk)
+                            if (
+                                digest.hexdigest() != meta["sha256"]
+                                or self._identity(os.fstat(stream.fileno())) != identity[0]
+                            ):
+                                raise ArtifactFileError("artifact_integrity_failed")
+                        except BaseException:
+                            content.close()
+                            raise
+                        self._remember(key, identity)
+                        stream.close()
+                        content.seek(0)
+                        return content
                     return stream
                 except BaseException:
                     stream.close()
