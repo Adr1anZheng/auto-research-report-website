@@ -8,6 +8,13 @@
   color: var(--ink-primary);
 }
 
+.complete-inference-flow.is-embedded {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .complete-flow-heading {
   display: flex;
   align-items: center;

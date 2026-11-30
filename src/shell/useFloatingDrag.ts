@@ -19,7 +19,7 @@ export function useFloatingDrag(target: RefObject<HTMLElement | null>, drag: (st
         bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
         pointer: { x: event.clientX, y: event.clientY },
       };
-      event.currentTarget.setPointerCapture(event.pointerId);
+      event.currentTarget.setPointerCapture?.(event.pointerId);
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const start = gesture.current;

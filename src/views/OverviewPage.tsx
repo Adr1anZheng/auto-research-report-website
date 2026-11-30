@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import {
   ArrowDown,
   ArrowRight,
@@ -6,20 +6,18 @@ import {
   BookOpen,
   CalendarDays,
   FileText,
-  Filter,
   GitPullRequest,
   Layers,
-  RotateCcw,
   Sparkles,
 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import CompleteInferenceFlow from "../pages/CompleteInferenceFlow";
 import DirectionDistribution from "../pages/DirectionDistribution";
 import InferenceMap from "../pages/InferenceMap";
 import ReportTrends, { uniquePRs } from "../pages/ReportTrends";
 import { selectChapterIntros, type FlowIndex } from "../pages/chapter-intros";
 import { localReports, type Catalog } from "../pages/report-preview-data";
 import { getAclGraphAnalysisStats } from "../pages/aclgraph-analysis";
+import OverviewFilters from "./OverviewFilters";
 import "./overview.css";
 import inferenceStages from "../inference-stages.json";
 const stageNames: Record<string,string> = inferenceStages;
@@ -40,6 +38,7 @@ export default function OverviewPage({
   result?: { data?: FlowIndex; error?: string };
 }) {
   const [query, setQuery] = useSearchParams();
+  const contentRef = useRef<HTMLDivElement>(null);
   const source = query.get("source") ?? "";
   const from = query.get("from") ?? "";
   const to = query.get("to") ?? "";
@@ -50,36 +49,13 @@ export default function OverviewPage({
   const latest = catalog.days[latestDay];
   const latestCounts = latest.versions.find((version) => version.sha256 === latest.current)?.counts;
 
-  function filter(key: string, value: string) {
+  function selectStage(stage: string) {
     const next = new URLSearchParams(query);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    if (key === "from" && value && to && value > to) next.set("to", value);
-    if (key === "to" && value && from && value < from) next.set("from", value);
+    if (stage) next.set("stage", stage);
+    else next.delete("stage");
     setQuery(next, { replace: true });
   }
 
-  function applyPresetWindow(windowSize: number | null) {
-    const next = new URLSearchParams(query);
-    if (!windowSize || days.length <= windowSize) {
-      next.delete("from");
-      next.delete("to");
-    } else {
-      next.set("from", days[windowSize - 1]);
-      next.set("to", days[0]);
-    }
-    setQuery(next, { replace: true });
-  }
-
-  function resetScope() {
-    const next = new URLSearchParams(query);
-    next.delete("source");
-    next.delete("from");
-    next.delete("to");
-    setQuery(next, { replace: true });
-  }
-
-  const chronological = useMemo(() => [...days].reverse(), [days]);
   const scopedDays = useMemo(
     () => days.filter((day) => (!from || day >= from) && (!to || day <= to)),
     [days, from, to],
@@ -140,17 +116,12 @@ export default function OverviewPage({
     };
   }, [catalog, data, days, scopedDays, source]);
 
-  const hasCustomFilter = Boolean(source || from || to);
-  const preset7Active = days.length > 7 && from === days[6] && (!to || to === days[0]);
-  const preset14Active = days.length > 14 && from === days[13] && (!to || to === days[0]);
-  const presetAllActive = !from && !to;
-
   const latestTotal = latestCounts
     ? latestCounts.upstream + latestCounts.ascend + latestCounts.papers
     : 0;
 
   return (
-    <div className="docx-overview overview-v3">
+    <div className="docx-overview overview-v3" ref={contentRef}>
       {/* Hero Masthead */}
       <section className="overview-hero" aria-label="研报门户导览">
         <div className="overview-hero-copy">
@@ -242,118 +213,8 @@ export default function OverviewPage({
         </Link>
       </section>
 
-      {/* Unified Scope Filter Console */}
-      <div className="overview-filter-bar" role="group" aria-label="首页统计筛选">
-        <div className="filter-group-community" role="group" aria-label="社区来源切换">
-          <span className="filter-group-label">
-            <Filter size={13} aria-hidden /> 社区
-          </span>
-          <div className="segmented-pills">
-            {(
-              [
-                ["", "全部来源", ""],
-                ["github:vllm-project/vllm", "vLLM", "dot-vllm"],
-                ["github:vllm-project/vllm-ascend", "vLLM Ascend", "dot-ascend"],
-              ] as const
-            ).map(([val, text, dotClass]) => (
-              <button
-                key={val || "all"}
-                type="button"
-                aria-pressed={source === val}
-                className={source === val ? "pill-btn active" : "pill-btn"}
-                onClick={() => filter("source", val)}
-              >
-                {dotClass && <i className={dotClass} aria-hidden />}
-                {text}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="filter-group-dates">
-          <div className="date-presets" role="group" aria-label="快捷日期窗口">
-            <button
-              type="button"
-              className={presetAllActive ? "preset-chip active" : "preset-chip"}
-              onClick={() => applyPresetWindow(null)}
-            >
-              全部期次
-            </button>
-            {days.length > 7 && (
-              <button
-                type="button"
-                className={preset7Active ? "preset-chip active" : "preset-chip"}
-                onClick={() => applyPresetWindow(7)}
-              >
-                近 7 期
-              </button>
-            )}
-            {days.length > 14 && (
-              <button
-                type="button"
-                className={preset14Active ? "preset-chip active" : "preset-chip"}
-                onClick={() => applyPresetWindow(14)}
-              >
-                近 14 期
-              </button>
-            )}
-          </div>
-
-          <div className="date-selects">
-            <label>
-              <span>起始</span>
-              <select
-                name="from"
-                aria-label="起始日期"
-                value={from}
-                onChange={(event) => filter("from", event.target.value)}
-              >
-                <option value="">不限</option>
-                {chronological.map((day) => (
-                  <option key={day} value={day}>
-                    {day}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className="date-sep" aria-hidden="true">
-              —
-            </span>
-            <label>
-              <span>截止</span>
-              <select
-                name="to"
-                aria-label="结束日期"
-                value={to}
-                onChange={(event) => filter("to", event.target.value)}
-              >
-                <option value="">不限</option>
-                {chronological.map((day) => (
-                  <option key={day} value={day}>
-                    {day}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          {hasCustomFilter && (
-            <button type="button" className="filter-reset-btn" onClick={resetScope}>
-              <RotateCcw size={13} aria-hidden /> 重置
-            </button>
-          )}
-        </div>
-
-        <div className="overview-scope-pill" role="status">
-          范围内 <strong>{scopedDays.length}</strong> 期日报
-          {data && (
-            <>
-              {" · "}
-              <strong>{entries.length}</strong> 项去重 PR
-            </>
-          )}
-        </div>
-      </div>
+      <OverviewFilters contentRef={contentRef} days={days}
+        reportCount={scopedDays.length} prCount={data ? entries.length : undefined} />
 
       {result?.error ? (
         <div className="overview-status-card error" role="alert">
@@ -450,25 +311,11 @@ export default function OverviewPage({
               entries={entries}
               intros={intros}
               selection={query.get("stage")}
-              select={(stage) => filter("stage", stage)}
+              select={selectStage}
               scope={JSON.stringify([source, from, to])}
             />
           <p className="overview-group-mod-link"><Link to={"/group-mods" + (query.get("stage") ? "?stage=" + encodeURIComponent(query.get("stage")!) : "")}>查看本环节的组内 MOD 与社区对照</Link></p>
 
-            <details className="overview-flow-reference">
-              <summary>
-                <span className="flow-ref-summary-title">
-                  <Layers size={16} aria-hidden />
-                  展开完整推理生命周期连线全图
-                </span>
-                <span className="flow-ref-summary-sub">请求主路径、P/D 分离传输、推测解码与缓存复用拓扑</span>
-              </summary>
-              <CompleteInferenceFlow
-                entries={entries}
-                selection={query.get("stage")}
-                onSelect={(stage) => filter("stage", stage)}
-              />
-            </details>
           </div>
 
           {/* Community Trends & Cumulative Distribution */}

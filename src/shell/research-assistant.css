@@ -1,5 +1,5 @@
 .research-assistant {
-  --assistant-logo-size: min(120px, 40vw, 26dvh);
+  --assistant-logo-size: 64px;
   --assistant-gap: 12px;
   --assistant-prompt-width: 360px;
   --assistant-expanded-width: 600px;
@@ -352,22 +352,6 @@
   }
 }
 
-/* Readers can remove the entire floating control while reading or using a diagram. */
-.research-assistant .research-assistant-hide {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 50%;
-  color: var(--ink-secondary);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-sm);
-}
-
-.research-assistant-hide:focus-visible,
 .research-assistant-visibility:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 3px;
