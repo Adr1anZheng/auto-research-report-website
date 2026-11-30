@@ -11,6 +11,7 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
 }) {
   const more = useRef<HTMLDetailsElement>(null), alive = useRef(true), download = useRef<AbortController | undefined>(undefined), readable = useRef(false);
   const [downloading, setDownloading] = useState(false), [downloadError, setDownloadError] = useState(""), [downloadArchived, setDownloadArchived] = useState(false);
+  const [failedFormat, setFailedFormat] = useState<ReportFormat | null>(null);
   useEffect(() => {
     alive.current = true;
     const close = (event: PointerEvent) => { if (more.current && event.target instanceof Node && !more.current.contains(event.target)) more.current.open = false; };
@@ -29,18 +30,18 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
   function closeMenu() { if (more.current) { more.current.open = false; more.current.querySelector("summary")?.focus(); } }
   async function save(format: ReportFormat) {
     if (busy || download.current || !readable.current || deadlineReached(until) || !formats.includes(format)) return;
-    const controller = new AbortController(); download.current = controller; setDownloading(true); setDownloadError("");
+    const controller = new AbortController(); download.current = controller; setDownloading(true); setDownloadError(""); setFailedFormat(null);
     try {
       const blob = await api.report(job.studyId, job.id, format, controller.signal);
       if (!alive.current || controller.signal.aborted || !readable.current) return;
-      if (deadlineReached(until)) { setDownloadArchived(true); setDownloadError(archivedReportNotice); return; }
+      if (deadlineReached(until)) { setDownloadArchived(true); setDownloadError(archivedReportNotice); setFailedFormat(null); return; }
       const url = URL.createObjectURL(blob), link = document.createElement("a");
       link.href = url; link.download = `report-${job.reportId ?? job.id}.${format}`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {
       if (alive.current && !controller.signal.aborted && !isAbort(failure)) {
-        if (failure instanceof WorkbenchError && failure.code === "report_archived") { setDownloadArchived(true); setDownloadError(archivedReportNotice); }
-        else setDownloadError(errorMessage(failure));
+        if (failure instanceof WorkbenchError && failure.code === "report_archived") { setDownloadArchived(true); setDownloadError(archivedReportNotice); setFailedFormat(null); }
+        else { setDownloadError(errorMessage(failure)); setFailedFormat(format); }
       }
     } finally { if (alive.current) setDownloading(false); if (download.current === controller) download.current = undefined; }
   }
@@ -59,7 +60,7 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
       <span>{job.status === "complete" ? expired ? "已到期并存档" : "本人在线截止" : "本次尚未生成报告文件"}{job.status === "complete" && <> <time dateTime={until} title={dateText(until)}>{listDateText(until, true)}</time></>}</span>
       {job.retryOf && <span>来自失败重试</span>}
     </div>
-    {downloading && <p className="wb-meta" role="status">正在下载…</p>}{downloadError && <p className="wb-error-text" role="alert">{downloadError}</p>}
+    {downloading && <p className="wb-meta" role="status">正在下载…</p>}{downloadError && <p className="wb-error-text" role="alert">{downloadError}{failedFormat && <button disabled={!available || busy || downloading} onClick={() => void save(failedFormat)}>重试下载 {failedFormat.toUpperCase()}</button>}</p>}
     {pending(job) && <p className="wb-job-update">{interrupted ? "状态暂未更新 · " : ""}{job.status === "queued" ? "等待开始" : workbenchStageLabels[job.stage ?? ""] ? `正在${workbenchStageLabels[job.stage!]}` : "具体执行阶段尚未提供"}</p>}
     {job.status === "failed" && <div className="wb-job-update"><p>{job.error || "本次生成未完成，可重试。"}</p>{job.retryable !== false && <button disabled={retryDisabled} onClick={onRetry}>重试（计一次生成）</button>}</div>}
   </article></li>;

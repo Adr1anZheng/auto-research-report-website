@@ -65,7 +65,28 @@ function identifier(value: unknown): string {
 export class WorkbenchError extends Error {
   constructor(message: string, readonly code = "unavailable", readonly status = 0, readonly uncertain = false, readonly account?: string) { super(message); }
 }
-export const isAbort = (error: unknown) => error instanceof DOMException && error.name === "AbortError";
+export class TimeoutError extends WorkbenchError {
+  constructor(message: string, uncertain = false) { super(message, "timeout", 0, uncertain); this.name = "TimeoutError"; }
+}
+export const isTimeout = (error: unknown): error is TimeoutError => error instanceof TimeoutError || (error instanceof WorkbenchError && error.code === "timeout");
+export const isAbort = (error: unknown) => !isTimeout(error) && error instanceof DOMException && error.name === "AbortError";
+
+/** Some body readers (and fetch adapters) do not reject when their signal aborts. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", abort);
+    const abort = () => { cleanup(); reject(new DOMException("Aborted", "AbortError")); };
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    promise.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
+  });
+}
+function submissionParseError(error: unknown, creating = false) {
+  return new WorkbenchError(creating
+    ? "无法解析创建研究的提交响应，保存状态尚未确认。请检查本次创建结果或刷新研究列表，不要重新创建。"
+    : "无法解析提交响应，任务状态尚未确认。请检查本次提交结果或刷新任务列表，不要新建另一次生成。",
+  error instanceof WorkbenchError ? error.code : "invalid_response", 200, true);
+}
 export const errorMessage = (error: unknown) => error instanceof WorkbenchError ? error.message : unavailable;
 export function parseMember(value: unknown): Member {
   const data = obj(value);
@@ -237,39 +258,47 @@ export class WorkbenchApi {
     this.controllers.add(controller);
     const abort = () => controller.abort();
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, write ? 30_000 : 15_000);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, write ? 30_000 : 15_000);
+    const checkCancelled = () => {
+      if (signal?.aborted || epoch !== this.epoch) throw new DOMException("Aborted", "AbortError");
+      if (timedOut) throw new TimeoutError(write
+        ? "请求超时，提交结果尚未确认。请检查本次提交结果，不要新建另一次生成。"
+        : file ? "读取报告文件超时，请检查网络后重试。" : "请求超时，请稍后重试。", write);
+    };
     const headers: Record<string, string> = {};
     if (write) { headers["X-CSRF-Token"] = this.csrf; headers["Content-Type"] = "application/json"; }
     if (key) headers["Idempotency-Key"] = key;
     try {
       let response: Response;
       try {
-        response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-          credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal });
+        checkCancelled();
+        response = await abortable(fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+          credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal }), controller.signal);
       } catch {
-        if (signal?.aborted || epoch !== this.epoch) throw new DOMException("Aborted", "AbortError");
+        checkCancelled();
         throw new WorkbenchError(write ? uncertain : unavailable, "network_error", 0, write);
       }
-      if (epoch !== this.epoch || signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      checkCancelled();
       if (response.status === 204) return undefined;
       if (file && response.ok) {
         const expected = path.endsWith(".pdf") ? "application/pdf" : path.endsWith(".json") ? "application/json" : "text/html";
         if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== expected) throw new WorkbenchError("报告格式暂不可用，请重新读取记录。", "invalid_report_format");
-        const blob = await response.blob();
-        if (epoch !== this.epoch || signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const blob = await abortable(response.blob(), controller.signal);
+        checkCancelled();
         return blob;
       }
       let data: Record<string, any>;
-      try { data = obj(await response.json()); }
+      try { data = obj(await abortable(response.json(), controller.signal)); }
       catch {
-        if (epoch !== this.epoch || signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        checkCancelled();
         if (path !== "/api/session" && (response.status === 401 || response.status === 403)) {
           const error = new WorkbenchError("请重新登录后再操作。", "authentication_required", response.status);
           this.onSessionRejected?.(error); throw error;
         }
-        throw new WorkbenchError(write ? uncertain : unavailable, "invalid_response", response.status, write);
+        throw new WorkbenchError(write ? uncertain : unavailable, "invalid_response", response.status, write && (response.ok || response.status >= 500));
       }
-      if (epoch !== this.epoch || signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      checkCancelled();
       if (!response.ok) {
         const detail = typeof data.detail === "object" && data.detail ? data.detail : {};
         // The website readiness middleware rejects this exact generation error
@@ -284,7 +313,8 @@ export class WorkbenchApi {
         throw error;
       }
       return data;
-    } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.controllers.delete(controller); }
+    } catch (error) { checkCancelled(); throw error; }
+    finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.controllers.delete(controller); }
   }
   async archives(cursor?: string, studyId?: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ limit: "20" }); if (cursor) query.set("cursor", cursorValue(cursor)!); if (studyId) query.set("study_id", identifier(studyId));
@@ -342,7 +372,8 @@ export class WorkbenchApi {
   }
   async createStudy(name: string, description: string, key: string) {
     const data = await this.request("/api/research/studies", "POST", { name, description }, key);
-    return parseStudy(data.study ?? data);
+    try { return parseStudy(data?.study ?? data); }
+    catch (error) { throw submissionParseError(error, true); }
   }
   async renameStudy(id: string, name: string) {
     const data = await this.request(`/api/research/studies/${identifier(id)}`, "PATCH", { name });
@@ -360,11 +391,13 @@ export class WorkbenchApi {
   }
   async generate(studyId: string, query: string, days: number, key: string) {
     const data = await this.request(`/api/research/studies/${identifier(studyId)}/jobs`, "POST", { query, days }, key);
-    return parseJob(data.job ?? data, studyId);
+    try { return parseJob(data?.job ?? data, studyId); }
+    catch (error) { throw submissionParseError(error); }
   }
   async retry(studyId: string, jobId: string, key: string) {
     const data = await this.request(`${jobPath(studyId, jobId)}/retry`, "POST", {}, key);
-    return parseJob(data.job ?? data, studyId);
+    try { return parseJob(data?.job ?? data, studyId); }
+    catch (error) { throw submissionParseError(error); }
   }
   deleteJob(studyId: string, jobId: string) { return this.request(jobPath(studyId, jobId), "DELETE"); }
   async usage(signal?: AbortSignal) { return parseUsage(await this.request("/api/research/usage", "GET", undefined, undefined, signal)); }

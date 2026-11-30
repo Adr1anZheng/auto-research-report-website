@@ -11,6 +11,8 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
   const [open, setOpen] = useState(false), [rename, setRename] = useState(false), [remove, setRemove] = useState(false);
   const [name, setName] = useState(study.name), [busy, setBusy] = useState(false), [error, setError] = useState(""), [message, setMessage] = useState("");
   const menu = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), nameInput = useRef<HTMLInputElement>(null), mounted = useRef(true);
+  const onDeletedRef = useRef(onDeleted), onChangedRef = useRef(onChanged);
+  onDeletedRef.current = onDeleted; onChangedRef.current = onChanged;
   const menuId = `wb-study-menu-${study.id}`;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -30,14 +32,14 @@ export default function WorkbenchStudyCard({ api, study, selected, pinned, avail
   async function saveName(event: FormEvent) {
     event.preventDefault(); if (busy || !available || !name.trim()) return;
     setBusy(true); setError(""); setMessage("");
-    try { await api.renameStudy(study.id, name.trim()); if (mounted.current) { setRename(false); onChanged(); trigger.current?.focus(); } }
+    try { await api.renameStudy(study.id, name.trim()); if (mounted.current) { setRename(false); onChangedRef.current(); trigger.current?.focus(); } }
     catch (error) { if (mounted.current) setError(errorMessage(error)); }
     finally { if (mounted.current) setBusy(false); }
   }
   async function deleteStudy() {
     if (busy || !available || study.activeJobCount > 0) return;
     setBusy(true); setError(""); setMessage("");
-    try { await api.deleteStudy(study.id); if (mounted.current) onDeleted(study.id); }
+    try { await api.deleteStudy(study.id); if (mounted.current) onDeletedRef.current(study.id); }
     catch (error) { if (mounted.current) setError(errorMessage(error)); }
     finally { if (mounted.current) { setBusy(false); setRemove(false); } }
   }

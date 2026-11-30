@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deadlineReached, useReportDeadline } from "./workbench-retention";
 const finished = Date.parse("2026-11-29T02:00:00Z");
 const deadline = new Date(finished + 30 * 24 * 60 * 60 * 1000).toISOString();
 function ReadAccess({ until = deadline, enforce = true }: { until?: string; enforce?: boolean }) {
   return <p>{useReportDeadline(until, enforce) ? "expired" : "readable"}</p>;
 }
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z")); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe("report online reading deadline", () => {
   it("ends owner access exactly at the supplied 30-day deadline, independent of maintenance", () => {

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WorkbenchArchiveDirectory, { type ArchiveDeletionEntry } from "./WorkbenchArchiveDirectory";
 const entry: ArchiveDeletionEntry = { id:"report-a",studyId:"naturally-removed-study",studyName:"原研究甲",number:7,finishedAt:"2026-09-29T02:00:00Z",readableUntil:"2026-10-29T02:00:00Z",archivedAt:"2026-10-30T02:00:00Z",deleting:false };
-afterEach(cleanup);
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z")); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe("minimal owner archive deletion directory", () => {
   it("retains stable deletion targets after parent history removal without exposing report content or URLs", () => {
     const onDelete=vi.fn();

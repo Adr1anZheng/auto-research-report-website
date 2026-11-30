@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchQuery from "./ResearchQuery";
 import SiteLayout from "../shell/SiteLayout";
 import { WorkbenchSessionProvider } from "./WorkbenchSession";
-const created="2026-11-28T00:00:00Z",until="2026-12-28T00:00:00Z";
+const created="2026-11-28T00:00:00Z",until=new Date(Date.parse(created)+30*86400000).toISOString();
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json"}});
 const member={user_id:"a",github_id:11,github_login:"controlled-a",is_admin:true,status:"active",daily_generation_limit:50,active_job_limit:3};
 const other={...member,user_id:"b",github_id:22,github_login:"controlled-b",is_admin:false,status:"disabled"};
@@ -21,6 +21,7 @@ let deleted:Map<string,"pending"|"complete">;
 function show(path="/research/admin") { return render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><SiteLayout days={[]}><ResearchQuery/></SiteLayout></WorkbenchSessionProvider></MemoryRouter>); }
 async function administration(){show();await screen.findByRole("table",{name:"成员与额度"});fireEvent.click(screen.getByRole("button",{name:"研究记录与存档"}));await screen.findByRole("table",{name:"全部生成记录"});}
 beforeEach(()=>{
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
   vi.stubEnv("VITE_WORKBENCH_MODE","enabled");vi.spyOn(window,"scrollTo").mockImplementation(()=>{});
   vi.stubGlobal("ResizeObserver",class{observe(){}unobserve(){}disconnect(){}});
   Object.defineProperty(URL,"createObjectURL",{configurable:true,value:vi.fn(()=>"blob:controlled")});Object.defineProperty(URL,"revokeObjectURL",{configurable:true,value:vi.fn()});vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
@@ -48,7 +49,7 @@ beforeEach(()=>{
     throw new Error(`Unexpected controlled request ${method} ${path}`);
   });vi.stubGlobal("fetch",fetcher);
 });
-afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks();});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks();vi.useRealTimers();});
 describe("owner archive lifecycle views",()=>{
   it("uses directory quality, opens only HTML, and downloads full JSON only on request",async()=>{
     isAdmin=false;show("/research?study=s1&job=r1");await screen.findByTitle("当前报告预览");expect(screen.getByText("真实目录质量原因")).toBeTruthy();expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(0);

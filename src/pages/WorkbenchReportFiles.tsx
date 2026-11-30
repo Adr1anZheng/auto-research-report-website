@@ -18,12 +18,13 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
   const [serverArchived, setServerArchived] = useState(false), serverExpiry = useRef(false);
   const expired = timedOut || serverArchived;
   const [preview, setPreview] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false), [attempt, setAttempt] = useState(0);
+  const [failedFormat, setFailedFormat] = useState<ReportFormat | null>(null);
   const alive = useRef(true), download = useRef<AbortController | undefined>(undefined);
   const html = formats.includes("html");
   const expiredNow = () => enforceDeadline && (serverExpiry.current || deadlineReached(readableUntil));
-  function failureMessage(failure: unknown) {
-    if (enforceDeadline && failure instanceof WorkbenchError && failure.code === "report_archived") { serverExpiry.current = true; setServerArchived(true); return; }
-    setError(errorMessage(failure));
+  function failureMessage(failure: unknown, format: ReportFormat | null = null) {
+    if (enforceDeadline && failure instanceof WorkbenchError && failure.code === "report_archived") { serverExpiry.current = true; setServerArchived(true); setFailedFormat(null); return; }
+    setFailedFormat(format); setError(errorMessage(failure));
   }
   useEffect(() => {
     alive.current = true;
@@ -31,7 +32,7 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
   }, []);
   useEffect(() => { if (expired || !readAllowed) download.current?.abort(); }, [expired, readAllowed]);
   useEffect(() => {
-    setPreview(""); setError("");
+    setPreview(""); setError(""); setFailedFormat(null);
     if (expired || !readAllowed || !html) return;
     const controller = new AbortController(); let url = "";
     readFile("html", controller.signal).then(async blob => {
@@ -45,13 +46,13 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
   }, [id, readFile, readableUntil, enforceDeadline, expired, readAllowed, html, attempt]);
   async function save(format: ReportFormat) {
     if (busy || !available || !readAllowed || expiredNow() || !formats.includes(format)) return;
-    const controller = new AbortController(); download.current = controller; setBusy(true); setError("");
+    const controller = new AbortController(); download.current = controller; setBusy(true); setError(""); setFailedFormat(null);
     try {
       const blob = await readFile(format, controller.signal);
       if (!alive.current || controller.signal.aborted || expiredNow()) return;
       const url = URL.createObjectURL(blob), link = document.createElement("a");
       link.href = url; link.download = `report-${id}.${format}`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) failureMessage(failure); }
+    } catch (failure) { if (alive.current && !controller.signal.aborted && !isAbort(failure)) failureMessage(failure, format); }
     finally { if (alive.current) setBusy(false); if (download.current === controller) download.current = undefined; }
   }
   const navigation = actions && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}</div>;
@@ -62,6 +63,6 @@ function ReportFiles({ id, formats, readFile, readableUntil, enforceDeadline = t
     <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}<div className="wb-report-downloads" role="group" aria-label="报告格式下载">{formats.map(format => <button key={format} disabled={busy || !available} onClick={() => void save(format)}>下载 {format.toUpperCase()}</button>)}</div></div>
     {!formats.includes("pdf") && html && <p className="wb-muted">PDF 暂不可用，HTML 仍可阅读和下载。</p>}
     {preview ? <iframe title="当前报告预览" src={preview} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" /> : html && !error && <Notice>正在读取报告正文…</Notice>}
-    {error && <Notice error>{error}<button disabled={!available} onClick={() => setAttempt(value => value + 1)}>重新读取报告</button></Notice>}
+    {error && <Notice error>{error}<button disabled={!available} onClick={() => setAttempt(value => value + 1)}>重新读取报告</button>{failedFormat && <button disabled={busy || !available} onClick={() => void save(failedFormat)}>重试下载 {failedFormat.toUpperCase()}</button>}</Notice>}
   </>;
 }

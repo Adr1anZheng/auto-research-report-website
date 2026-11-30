@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AllGenerationTable, ReportArchiveTable, type AdminGenerationRow } from "./WorkbenchResearchTables";
 const base={id:"j1",studyId:"s1",ownerId:"a",githubLogin:"controlled-a",studyName:"研究甲",number:7,query:"保留范围中的真实提问",createdAt:"2026-11-28T00:00:00Z"};
-afterEach(cleanup);
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z")); });
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 describe("read-only administration research views",()=>{
   it("shows all four generation states including a failed question without fabricating a report",()=>{
     const onRecord=vi.fn();const entries:AdminGenerationRow[]=[{...base,status:"queued"},{...base,id:"j2",status:"running",stage:"reviewing"},{...base,id:"j3",status:"failed",error:"受控失败原因"},{...base,id:"j4",status:"complete",reportId:"report-four"}];

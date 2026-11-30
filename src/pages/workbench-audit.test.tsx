@@ -11,11 +11,12 @@ let fetcher: ReturnType<typeof vi.fn>;
 let handler: (url: URL) => Promise<Response>;
 function show() { return render(<WorkbenchAudit api={new WorkbenchApi()} available />); }
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
   handler = async () => json([event("first")]);
   fetcher = vi.fn((input: string) => handler(new URL(input, "http://localhost")));
   vi.stubGlobal("fetch", fetcher);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("audit management filters", () => {
   it("names precise operations without guessing legacy member changes", () => {

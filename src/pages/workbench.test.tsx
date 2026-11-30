@@ -10,7 +10,7 @@ import { generationWait } from "./workbench-ui";
 import type { Job, Study, Member } from "./workbench-api";
 const time = "2026-11-28T00:00:00Z";
 const makeStudy = (id: string, name: string): Study => ({ id, name, description: "受控测试资料", createdAt: time, updatedAt: time, expiresAt: "2027-05-28T00:00:00Z", reportCount: 0, activeJobCount: 0 });
-const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: `2026-11-28T00:0${number}:00Z`, completedAt: time, reportExpiresAt: "2026-12-28T00:00:00Z", reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { reportId: id, userReadableUntil: "2026-12-28T00:00:00Z", report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
+const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: new Date(Date.parse(time) + number * 60000).toISOString(), completedAt: time, reportExpiresAt: new Date(Date.parse(time) + 30 * 86400000).toISOString(), reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { reportId: id, userReadableUntil: new Date(Date.parse(time) + 30 * 86400000).toISOString(), report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
 const member = { user_id: "member-a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 let adminMembers: Member[];
@@ -23,6 +23,7 @@ function show(path = "/research?study=s1", strict = false) {
 function wireJob(job: Job) { return { ...job, quality: job.quality ? { reviewStatus: job.quality.reviewOutcome, synthesisStatus: job.quality.synthesisOutcome, issues: job.quality.issues, issuesTruncated: job.quality.issuesTruncated } : { reviewStatus: job.reviewOutcome ?? job.reviewStatus, synthesisStatus: job.synthesisOutcome ?? job.synthesisStatus, issues: [], issuesTruncated: false } }; }
 function summarize(study: Study) { return { ...study, reportCount: jobs.filter((j) => j.studyId === study.id && j.status === "complete" && !j.reportExpired).length, activeJobCount: jobs.filter((j) => j.studyId === study.id && ["running", "queued"].includes(j.status)).length }; }
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -55,7 +56,9 @@ beforeEach(() => {
       const body = JSON.parse(String(options.body)), study = makeStudy("s-new", body.name); studies.push(study); return json(study);
     }
     if (url.pathname === "/api/research/studies") {
-      const own = studies.filter((s) => s.name.includes(url.searchParams.get("search") || "")); return json({ studies: own.map(summarize), offset: 0, limit: 20, total: own.length });
+      const own = studies.filter((s) => s.name.includes(url.searchParams.get("search") || ""));
+      const offset = Number(url.searchParams.get("offset") ?? 0), limit = Number(url.searchParams.get("limit") ?? 20);
+      return json({ studies: own.slice(offset, offset + limit).map(summarize), offset, limit, total: own.length });
     }
     const match = /^\/api\/research\/studies\/([^/]+)(?:\/jobs(?:\/([^/]+))?(?:\/(retry|report\.(?:html|pdf|json)))?)?$/.exec(url.pathname);
     if (match) {
@@ -72,7 +75,11 @@ beforeEach(() => {
         const next = makeJob(`j-new-${keys.size}`, studyId, body.query, jobs.length + 1); jobs.push(next); keys.set(key, next); charged++;
         if (loseSubmission) { loseSubmission = false; throw new TypeError("controlled response loss"); } return json(wireJob(next));
       }
-      if (!jobId) return json({ jobs: jobs.filter((j) => j.studyId === studyId).map(wireJob), offset: 0, limit: 20, total: jobs.filter((j) => j.studyId === studyId).length });
+      if (!jobId) {
+        const own = jobs.filter(j => j.studyId === studyId);
+        const offset = Number(url.searchParams.get("offset") ?? 0), limit = Number(url.searchParams.get("limit") ?? 20);
+        return json({ jobs: own.slice(offset, offset + limit).map(wireJob), offset, limit, total: own.length });
+      }
       const job = jobs.find((j) => j.id === jobId && j.studyId === studyId);
       if (!job) return json({ detail: { code: "not_found", message: "内容不存在、已到期或当前账号无法访问。" } }, 404);
       if (method === "DELETE") { jobs = jobs.filter((j) => j.id !== jobId); return new Response(null, { status: 204 }); }
@@ -82,7 +89,7 @@ beforeEach(() => {
     throw new Error(`Unexpected test request: ${method} ${path}`);
   }); vi.stubGlobal("fetch", fetcher);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("member workbench interactions using controlled fixtures", () => {
   it("creates an empty study without generation or quota use, with an empty report prompt", async () => {
@@ -778,4 +785,150 @@ it("reads the detached engine's text quality reasons while keeping the original 
   expect(screen.getByText("需修订", { selector: "dd" })).toBeTruthy(); await screen.findByTitle("当前报告预览");
   expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy();
   expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
+});
+
+describe("accepted receipt recovery and mutation races", () => {
+  it.each([false, true])("auto-refreshes malformed accepted receipts and confirms using the original key (retry=%s)", async retry => {
+    if (retry) jobs.push(makeJob("failed-receipt", "s1", "历史失败问题", 3, "failed"));
+    const path = retry ? "/api/research/studies/s1/jobs/failed-receipt/retry" : "/api/research/studies/s1/jobs";
+    let attempts = 0;
+    hook = (requested, options) => {
+      if (requested !== path || options.method !== "POST") return;
+      attempts++;
+      const key = (options.headers as Record<string, string>)["Idempotency-Key"];
+      if (!keys.has(key)) { const accepted = makeJob("accepted-receipt", "s1", "已受理的生成", 4); keys.set(key, accepted); jobs.push(accepted); charged++; }
+      return Promise.resolve(json(attempts === 1 ? { job: { id: "accepted-receipt" } } : wireJob(keys.get(key)!), 202));
+    };
+    show(); await screen.findByText("第二份报告问题");
+    const reads = () => fetcher.mock.calls.filter(([path, options]) => path.startsWith("/api/research/studies/s1/jobs?") && options.method === "GET").length;
+    const before = reads();
+    if (retry) fireEvent.click(within(screen.getByTestId("job-failed-receipt")).getByRole("button", { name: "重试（计一次生成）" }));
+    else { fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "新的问题" } }); fireEvent.click(screen.getByRole("button", { name: "生成报告" })); }
+    await screen.findByRole("button", { name: "检查本次提交结果" }); await screen.findByTestId("job-accepted-receipt");
+    expect(reads()).toBeGreaterThan(before); expect(attempts).toBe(1); expect(charged).toBe(3);
+    const after = reads(); fireEvent.click(screen.getByRole("button", { name: "刷新任务列表" })); await waitFor(() => expect(reads()).toBeGreaterThan(after));
+    fireEvent.click(screen.getByRole("button", { name: "检查本次提交结果" })); await waitFor(() => expect(screen.queryByRole("button", { name: "检查本次提交结果" })).toBeNull());
+    const writes = fetcher.mock.calls.filter(([requested, options]) => requested === path && options.method === "POST");
+    expect(writes).toHaveLength(2); expect(writes[0][1].headers["Idempotency-Key"]).toBeTruthy();
+    expect(writes[1][1].headers["Idempotency-Key"]).toBe(writes[0][1].headers["Idempotency-Key"]); expect(writes[1][1].body).toBe(writes[0][1].body);
+    expect(keys.size).toBe(1); expect(jobs.filter(job => job.id === "accepted-receipt")).toHaveLength(1); expect(charged).toBe(3);
+  });
+  it("preserves a malformed creation receipt's original key and parameters", async () => {
+    let attempts = 0; const created = makeStudy("s-created", "已创建的研究");
+    hook = (path, options) => {
+      if (path !== "/api/research/studies" || options.method !== "POST") return;
+      attempts++; if (attempts === 1) studies.push(created);
+      return Promise.resolve(json(attempts === 1 ? { study: { id: created.id } } : created, 201));
+    };
+    show("/research"); await screen.findByText("研究甲");
+    fireEvent.change(screen.getByLabelText("研究名称"), { target: { value: created.name } });
+    fireEvent.change(screen.getByLabelText("研究说明（选填）"), { target: { value: "保留的说明" } }); fireEvent.click(screen.getByRole("button", { name: "创建研究" }));
+    await screen.findByRole("button", { name: "检查创建结果" }); fireEvent.click(screen.getByRole("button", { name: "检查创建结果" }));
+    await screen.findByRole("heading", { name: created.name });
+    const writes = fetcher.mock.calls.filter(([path, options]) => path === "/api/research/studies" && options.method === "POST");
+    expect(writes).toHaveLength(2); expect(writes[1][1].headers["Idempotency-Key"]).toBe(writes[0][1].headers["Idempotency-Key"]); expect(writes[1][1].body).toBe(writes[0][1].body);
+    expect(studies.filter(study => study.id === created.id)).toHaveLength(1); expect(charged).toBe(2);
+  });
+  it("keeps both active draft fields when a historical failed job is retried", async () => {
+    jobs.push(makeJob("historical", "s1", "历史失败问题", 3, "failed")); show(); await screen.findByTestId("job-historical");
+    fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "正在编辑的另一个问题" } });
+    fireEvent.change(screen.getByLabelText("检索时间"), { target: { value: "90" } });
+    fireEvent.click(within(screen.getByTestId("job-historical")).getByRole("button", { name: "重试（计一次生成）" })); await screen.findByTestId("job-j-new-0");
+    expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("正在编辑的另一个问题");
+    expect((screen.getByLabelText("检索时间") as HTMLSelectElement).value).toBe("90"); expect(charged).toBe(3);
+  });
+  it("does not navigate away from Study B after Study A's deletion settles", async () => {
+    let resolve!: (response: Response) => void;
+    hook = (path, options) => path === "/api/research/studies/s1" && options.method === "DELETE" ? new Promise(done => { resolve = done; }) : undefined;
+    show(); await screen.findByText("第二份报告问题");
+    const card = screen.getByRole("group", { name: "研究 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除研究" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认" }));
+    // A route can change while the network write is pending, e.g. browser history.
+    fireEvent.click(screen.getByRole("button", { name: /研究乙/, hidden: true })); await screen.findByRole("heading", { name: "研究乙", hidden: true });
+    await act(async () => { studies = studies.filter(study => study.id !== "s1"); resolve(new Response(null, { status: 204 })); });
+    await screen.findByRole("heading", { name: "研究乙" }); expect(screen.queryByRole("heading", { name: "新建一项研究" })).toBeNull();
+    expect(screen.getByRole("button", { name: /研究乙/ }).getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("serial polling and retained pagination", () => {
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const showWithPollingClock = async (path = "/research?study=s1") => {
+    // Install the clock before mount so it owns the timers created by the effects.
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
+    await act(async () => { show(path); });
+  };
+  const listReads = () => fetcher.mock.calls.filter(([path, options]) => new URL(path, "http://localhost").pathname === "/api/research/studies" && options.method === "GET");
+  it.each(["study", "jobs", "selected job"])("does not cancel a slow %s status read at five seconds", async target => {
+    jobs = [{ ...makeJob("slow", "s1", "慢速状态", 1, "queued"), completedAt: undefined }];
+    await showWithPollingClock(target === "selected job" ? "/research?study=s1&job=slow" : "/research?study=s1");
+    if (target === "selected job") expect(screen.getByRole("heading", { name: "慢速状态" })).toBeTruthy(); else expect(screen.getByTestId("job-slow")).toBeTruthy();
+    const requests: { signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+    hook = (path, options) => {
+      const matches = target === "study" ? path === "/api/research/studies/s1" : target === "jobs" ? path.startsWith("/api/research/studies/s1/jobs?") : path === "/api/research/studies/s1/jobs/slow";
+      if (matches) return new Promise(resolve => requests.push({ signal: options.signal!, resolve }));
+    };
+    await advance(5000); expect(requests).toHaveLength(1); await advance(6000);
+    expect(requests).toHaveLength(1); expect(requests[0].signal.aborted).toBe(false);
+    await act(async () => { requests[0].resolve(json(target === "study" ? summarize(studies[0]) : target === "jobs" ? { jobs: jobs.map(wireJob), total: 1, offset: 0, limit: 20 } : wireJob(jobs[0]))); });
+    await advance(3999); expect(requests).toHaveLength(1);
+    // The sidebar's 15s tick must not cancel or refresh this active study.
+    await advance(1000); expect(requests).toHaveLength(1); expect(requests[0].signal.aborted).toBe(false);
+    await advance(1); expect(requests).toHaveLength(2); expect(requests[1].signal.aborted).toBe(false);
+  });
+  it.each(["study", "jobs"])("waits for both status reads to settle when %s fails", async failed => {
+    jobs = [{ ...makeJob("slow", "s1", "慢速状态", 1, "queued"), completedAt: undefined }];
+    await showWithPollingClock(); expect(screen.getByTestId("job-slow")).toBeTruthy();
+    const requests: { signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+    hook = (path, options) => {
+      const study = path === "/api/research/studies/s1", history = path.startsWith("/api/research/studies/s1/jobs?");
+      if (!study && !history) return;
+      if (failed === "study" ? study : history) return Promise.reject(new TypeError("controlled status failure"));
+      return new Promise(resolve => requests.push({ signal: options.signal!, resolve }));
+    };
+    await advance(5000); expect(requests).toHaveLength(1);
+    await advance(6000); expect(requests).toHaveLength(1); expect(requests[0].signal.aborted).toBe(false);
+    await act(async () => { requests[0].resolve(json(failed === "study" ? { jobs: jobs.map(wireJob), total: 1, offset: 0, limit: 20 } : summarize(studies[0]))); });
+    expect(screen.getByRole("button", { name: "恢复读取" })).toBeTruthy(); expect(screen.getByTestId("job-slow")).toBeTruthy();
+    await advance(4999); expect(requests).toHaveLength(1);
+    await advance(1); expect(requests).toHaveLength(2); expect(requests[1].signal.aborted).toBe(false);
+  });
+  it("refreshes three loaded study pages on the 15s poll and resets the count on search", async () => {
+    studies = Array.from({ length: 45 }, (_, i) => makeStudy(`paged-${i}`, `分页研究 ${i}`)); jobs = []; await showWithPollingClock("/research");
+    expect(screen.getByText("分页研究 19")).toBeTruthy(); expect(screen.queryByText("分页研究 20")).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多研究" })); }); expect(screen.getByText("分页研究 39")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多研究" })); }); expect(screen.getByText("分页研究 44")).toBeTruthy();
+    const before = listReads().length; await advance(15_000);
+    expect(listReads().slice(before).map(([path]) => new URL(path, "http://localhost").searchParams.get("offset"))).toEqual(["0", "20", "40"]);
+    expect(screen.getByText("分页研究 44")).toBeTruthy(); expect(screen.getAllByRole("group", { name: /^研究 分页研究/ })).toHaveLength(45);
+    const count = listReads().length; fireEvent.change(screen.getByLabelText("搜索本人研究"), { target: { value: "分页研究 4" } });
+    await act(async () => {}); expect(listReads().slice(count).map(([path]) => new URL(path, "http://localhost").searchParams.get("offset"))).toEqual(["0"]);
+    expect(screen.getAllByRole("group", { name: /^研究 分页研究/ })).toHaveLength(6);
+  });
+  it("preserves three loaded job pages on a status refresh", async () => {
+    jobs = Array.from({ length: 45 }, (_, i) => makeJob(`history-${i}`, "s1", `分页生成 ${i}`, i + 1)); show();
+    await screen.findByTestId("job-history-19"); expect(screen.queryByTestId("job-history-20")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "加载更多生成记录" })); await screen.findByTestId("job-history-39");
+    fireEvent.click(screen.getByRole("button", { name: "加载更多生成记录" })); await screen.findByTestId("job-history-44");
+    const reads = () => fetcher.mock.calls.filter(([path]) => path.startsWith("/api/research/studies/s1/jobs?")); const before = reads().length;
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(reads().length).toBe(before + 3)); expect(reads().slice(before).map(([path]) => new URL(path, "http://localhost").searchParams.get("offset"))).toEqual(["0", "20", "40"]);
+    expect(screen.getByTestId("job-history-44")).toBeTruthy(); expect(document.querySelectorAll(".wb-job")).toHaveLength(45);
+  });
+  it("waits for a slow sidebar poll to settle before scheduling the next one", async () => {
+    await showWithPollingClock(); expect(screen.getByText("第二份报告问题")).toBeTruthy();
+    const pending: { signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+    hook = (path, options) => path.startsWith("/api/research/studies?") ? new Promise(resolve => pending.push({ signal: options.signal!, resolve })) : undefined;
+    await advance(15_000); expect(pending).toHaveLength(1); await advance(14_000); expect(pending[0].signal.aborted).toBe(false);
+    await act(async () => { pending[0].resolve(json({ studies: studies.map(summarize), offset: 0, limit: 20, total: studies.length })); });
+    await advance(14_999); expect(pending).toHaveLength(1); await advance(1); expect(pending).toHaveLength(2);
+  });
+  it("suspends hidden polls and resumes both loops when the tab becomes visible", async () => {
+    jobs = [makeJob("visible-job", "s1", "可见时轮询", 1, "queued")]; await showWithPollingClock(); expect(screen.getByTestId("job-visible-job")).toBeTruthy();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const before = fetcher.mock.calls.length; await advance(20_000); expect(fetcher.mock.calls).toHaveLength(before);
+    hidden.mockReturnValue(false); fireEvent(document, new Event("visibilitychange")); const lists = listReads().length;
+    await advance(5000); expect(fetcher.mock.calls.filter(([path]) => path.startsWith("/api/research/studies/s1/jobs?")).length).toBeGreaterThan(1);
+    await advance(10_000); expect(listReads().length).toBe(lists + 1);
+  });
 });
