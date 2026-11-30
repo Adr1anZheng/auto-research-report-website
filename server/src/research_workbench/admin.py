@@ -8,8 +8,11 @@ from datetime import datetime, timezone
 @contextmanager
 def _reader(database):
     # Read-only mode must not recreate a lost database.
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+    with closing(
+        sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+    ) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("BEGIN")
         yield conn
 
@@ -53,6 +56,10 @@ def audit_page(
     until_at=None,
 ):
     """Filter recorded facts before counting/paging; never inspect private content."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("invalid audit limit")
+    if type(offset) is not int or not 0 <= offset <= 1_000_000:
+        raise ValueError("invalid audit offset")
     if result not in {None, "success", "failed", "denied", "unchanged", "unknown"}:
         raise ValueError("invalid audit result filter")
     if from_at is not None and until_at is not None and from_at >= until_at:
@@ -62,16 +69,34 @@ def audit_page(
         actor_kind = "actor_kind" if "actor_kind" in columns else "NULL"
         target_column = "target_user_id" if "target_user_id" in columns else "NULL"
         artifact_format = "artifact_format" if "artifact_format" in columns else "NULL"
+
+        def leg_filter(time_column):
+            conditions, values = [], []
+            if action == "member":
+                conditions.append("(action >= 'member.' AND action < 'member/')")
+            elif action:
+                conditions.append("action=?")
+                values.append(action)
+            if from_at is not None:
+                conditions.append(f"{time_column}>=?")
+                values.append(from_at)
+            if until_at is not None:
+                conditions.append(f"{time_column}<?")
+                values.append(until_at)
+            return (" WHERE " + " AND ".join(conditions) if conditions else ""), values
+
+        auth_where, auth_values = leg_filter("created_at")
+        research_where, research_values = leg_filter("at")
         source = f"""
             WITH recorded AS (
                 SELECT 'auth' AS source,event_id AS id,actor_user_id AS userId,action,
                        target_user_id AS targetUserId,NULL AS studyId,NULL AS jobId,
                        created_at AS at,result,NULL AS actorKind,NULL AS artifactFormat
-                FROM wb_auth_audit
+                FROM wb_auth_audit {auth_where}
                 UNION ALL
                 SELECT 'research','research:' || sequence,actor_user_id,action,
                        {target_column},study_id,job_id,at,result,{actor_kind},{artifact_format}
-                FROM wb_research_audit
+                FROM wb_research_audit {research_where}
             ), classified AS (
                 SELECT *,CASE WHEN actorKind='system' OR (
                     actorKind IS NULL AND (
@@ -92,46 +117,50 @@ def audit_page(
                 FROM classified
             )
         """
-        joins = """FROM facts
-            LEFT JOIN wb_auth_members actor ON actor.user_id=facts.actor_id
-            LEFT JOIN wb_auth_members target ON target.user_id=facts.target_id"""
-        conditions, values = [], []
-        if action == "member":
-            conditions.append("facts.action LIKE 'member.%'")
-        elif action:
-            conditions.append("facts.action=?")
-            values.append(action)
+        conditions, values = [], [*auth_values, *research_values]
+
+        def identity_filter(column, identity):
+            # Resolve once in this snapshot; COUNT does not need per-event member joins.
+            ids = list(
+                dict.fromkeys(
+                    [
+                        identity,
+                        *(
+                            row[0]
+                            for row in conn.execute(
+                                "SELECT user_id FROM wb_auth_members WHERE github_login=? COLLATE NOCASE",
+                                (identity,),
+                            )
+                        ),
+                    ]
+                )
+            )
+            conditions.append(f"{column} IN ({','.join('?' for _ in ids)})")
+            values.extend(ids)
+
         if actor:
             identity = actor.strip().removeprefix("@")
             if identity == "系统":
                 conditions.append("facts.is_system=1")
             else:
-                conditions.append("(facts.actor_id=? OR actor.github_login=? COLLATE NOCASE)")
-                values.extend((identity, identity))
+                identity_filter("facts.actor_id", identity)
         if target:
-            identity = target.strip().removeprefix("@")
-            conditions.append("(facts.target_id=? OR target.github_login=? COLLATE NOCASE)")
-            values.extend((identity, identity))
+            identity_filter("facts.target_id", target.strip().removeprefix("@"))
         if result:
             conditions.append("facts.result_group=?")
             values.append(result)
-        if from_at is not None:
-            conditions.append("facts.at>=?")
-            values.append(from_at)
-        if until_at is not None:
-            conditions.append("facts.at<?")
-            values.append(until_at)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        total = conn.execute(source + "SELECT COUNT(*) " + joins + where, values).fetchone()[0]
+        total = conn.execute(source + "SELECT COUNT(*) FROM facts" + where, values).fetchone()[0]
         rows = conn.execute(
             source
-            + """SELECT facts.*,actor.github_login AS actor_login,
-                target.github_login AS target_login """
-            + joins
+            + "SELECT facts.* FROM facts"
             + where
             + " ORDER BY facts.at DESC,facts.id LIMIT ? OFFSET ?",
             (*values, limit, offset),
         ).fetchall()
+        names = _member_logins(
+            conn, (row[column] for row in rows for column in ("actor_id", "target_id"))
+        )
         events = []
         for row in rows:
             events.append(
@@ -150,8 +179,8 @@ def audit_page(
                     else "unknown",
                     "actorUserId": row["actor_id"],
                     "targetUserId": row["target_id"],
-                    "actorGithubLogin": row["actor_login"] or None,
-                    "targetGithubLogin": row["target_login"] or None,
+                    "actorGithubLogin": names.get(row["actor_id"]),
+                    "targetGithubLogin": names.get(row["target_id"]),
                     "format": row["artifactFormat"],
                 }
             )

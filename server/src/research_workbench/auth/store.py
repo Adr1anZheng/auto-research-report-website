@@ -20,7 +20,10 @@ def _member(row):
 
 
 class AuthStore:
-    def __init__(self, database_path, *, clock=time):
+    def __init__(self, database_path, *, clock=time, touch_interval_seconds=120):
+        if type(touch_interval_seconds) is not int or touch_interval_seconds < 0:
+            raise ValueError("invalid session touch interval")
+        self.touch_interval_seconds = touch_interval_seconds
         self.database_path = Path(database_path)
         self.clock = clock
 
@@ -28,6 +31,7 @@ class AuthStore:
     def connection(self):
         connection = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
         connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=10000")
         try:
             yield connection
         finally:
@@ -54,6 +58,8 @@ class AuthStore:
                 "SELECT version FROM wb_auth_schema ORDER BY version"
             ).fetchall() != [(1,)]:
                 raise ValueError("unsupported auth schema version")
+            if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript("""
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS wb_auth_schema (version INTEGER PRIMARY KEY);
@@ -107,6 +113,10 @@ class AuthStore:
                     created_at REAL NOT NULL,
                     result TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS wb_auth_members_created_user ON wb_auth_members(created_at, user_id);
+                CREATE INDEX IF NOT EXISTS wb_auth_members_login_nocase ON wb_auth_members(github_login COLLATE NOCASE);
+                CREATE INDEX IF NOT EXISTS wb_auth_audit_created_event ON wb_auth_audit(created_at DESC, event_id);
+                CREATE INDEX IF NOT EXISTS wb_auth_audit_action_created ON wb_auth_audit(action, created_at DESC, event_id);
                 COMMIT;
             """)
             if connection.execute(
@@ -208,7 +218,7 @@ class AuthStore:
             )
             return row[1], row[2]
 
-    def create_session(self, identity, absolute_seconds):
+    def create_session(self, identity, absolute_seconds, *, previous_token=None):
         token = secrets.token_urlsafe(32)
         now = self.clock()
         with self.transaction() as connection:
@@ -245,16 +255,35 @@ class AuthStore:
                 )
                 self._audit(connection, row[0], "login", row[0])
                 error = None
+            if previous_token:
+                connection.execute(
+                    "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason=? "
+                    "WHERE token_hash=? AND revoked_at IS NULL",
+                    (
+                        now,
+                        "oauth_account_rejected" if error else "session_replaced",
+                        fingerprint(previous_token),
+                    ),
+                )
         if error is not None:
             raise error
         return token
 
-    def authenticate(self, token, idle_seconds):
-        now = self.clock()
-        with self.transaction() as connection:
+    def authenticate(self, token, idle_seconds, *, touch=True, touch_interval_seconds=None):
+        interval = (
+            self.touch_interval_seconds
+            if touch_interval_seconds is None
+            else touch_interval_seconds
+        )
+        if type(interval) is not int or interval < 0:
+            raise ValueError("invalid session touch interval")
+        effective_interval = min(interval, idle_seconds / 2) if interval > 0 else 0
+        token_hash = fingerprint(token)
+
+        def read_session(connection, now):
             session = connection.execute(
                 "SELECT user_id,last_seen_at,expires_at,revoked_at FROM wb_auth_sessions WHERE token_hash=?",
-                (fingerprint(token),),
+                (token_hash,),
             ).fetchone()
             if session is None:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
@@ -263,11 +292,27 @@ class AuthStore:
                 raise AuthError(401, "session_revoked", "已退出登录，请重新登录。")
             if session[2] <= now or session[1] + idle_seconds <= now:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
+            return member, session
+
+        with self.connection() as connection:
+            # A read snapshot keeps member and session checks consistent without a writer lock.
+            connection.execute("BEGIN")
+            now = self.clock()
+            member, session = read_session(connection, now)
+            if not touch or (effective_interval > 0 and now - session[1] < effective_interval):
+                return member, min(session[2], session[1] + idle_seconds)
+
+        with self.transaction() as connection:
+            # Recheck after acquiring the lock: revocation/expiry can race the initial read.
+            now = self.clock()
+            member, session = read_session(connection, now)
             connection.execute(
-                "UPDATE wb_auth_sessions SET last_seen_at=? WHERE token_hash=?",
-                (now, fingerprint(token)),
+                "UPDATE wb_auth_sessions SET last_seen_at=MAX(last_seen_at, ?) "
+                "WHERE token_hash=? AND revoked_at IS NULL AND expires_at>? "
+                "AND last_seen_at+?>?",
+                (now, token_hash, now, idle_seconds, now),
             )
-            return member, min(session[2], now + idle_seconds)
+            return member, min(session[2], max(session[1], now) + idle_seconds)
 
     def revoke(self, token, *, all_sessions=False):
         now = self.clock()
