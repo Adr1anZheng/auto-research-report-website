@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 PROTOCOL_VERSION = 1
-DEFAULT_REQUEST_TTL_SECONDS = 7 * 86400
+MAX_REQUEST_TTL_SECONDS = 7 * 86400
+DEFAULT_REQUEST_TTL_SECONDS = MAX_REQUEST_TTL_SECONDS
+REQUEST_CLOCK_SKEW_MARGIN_SECONDS = 5 * 60
 MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 EXECUTION_STATUSES = frozenset({"queued", "running", "complete", "failed", "cancelled", "cleared"})
 
@@ -73,7 +75,7 @@ class EngineConfig:
             raise ValueError("invalid generation configuration identity")
         if (
             not 0 < self.timeout_seconds <= 30
-            or not 60 <= self.request_ttl_seconds <= DEFAULT_REQUEST_TTL_SECONDS
+            or not 60 <= self.request_ttl_seconds <= MAX_REQUEST_TTL_SECONDS
         ):
             raise ValueError("invalid engine request bounds")
 

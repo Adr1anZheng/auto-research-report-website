@@ -5,7 +5,11 @@ import json
 import re
 from uuid import UUID, uuid4
 
-from ..engine_protocol import request_digest
+from ..engine_protocol import (
+    MAX_REQUEST_TTL_SECONDS,
+    REQUEST_CLOCK_SKEW_MARGIN_SECONDS,
+    request_digest,
+)
 from .engine_client import HEX, TERMINAL, EngineError, EngineRejected, validate_snapshot
 from .errors import ResearchError
 from .publication import publish_result
@@ -53,7 +57,7 @@ class DeliveryStoreMixin:
             not isinstance(generation_config, str)
             or not 1 <= len(generation_config) <= 128
             or type(request_ttl_seconds) is not int
-            or not 60 <= request_ttl_seconds <= 7 * 86400
+            or not 60 <= request_ttl_seconds <= MAX_REQUEST_TTL_SECONDS
         ):
             raise ValueError("Invalid execution configuration")
         self._generation_config, self._request_ttl_seconds = generation_config, request_ttl_seconds
@@ -61,7 +65,13 @@ class DeliveryStoreMixin:
     def _new_delivery(self, conn, job_id, owner, study_id, query, days, now):
         if self._generation_config is None:
             raise ResearchError("not_ready", "生成服务尚未配置，仍可阅读历史研究。", 503)
-        expires = int(now) + self._request_ttl_seconds
+        # Cap new requests below the engine maximum so small backward clock steps
+        # do not reject fresh work. Never recompute persisted deadlines on retries.
+        ttl = min(
+            self._request_ttl_seconds,
+            MAX_REQUEST_TTL_SECONDS - REQUEST_CLOCK_SKEW_MARGIN_SECONDS,
+        )
+        expires = int(now) + ttl
         digest = request_digest(
             query=query, days=days, generation_config=self._generation_config, expires_at=expires
         )

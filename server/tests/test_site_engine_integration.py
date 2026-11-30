@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 import uvicorn
+from test_research import env as source_env
 
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig, GitHubIdentity, GitHubUnavailable
@@ -301,12 +302,7 @@ def pair(tmp_path, request):
         else None,
         allow_loopback_http=True,
         minimum_free_bytes=0,
-        # This WSL host can step wall time backwards. Leave margin below the
-        # protocol's seven-day maximum so infrastructure drift does not masquerade
-        # as an expired immutable request; expiry boundaries have fixed-clock tests.
-        engine=EngineConfig(
-            wire.origin, engine.token, timeout_seconds=0.4, request_ttl_seconds=6 * 86400
-        ),
+        engine=EngineConfig(wire.origin, engine.token, timeout_seconds=0.4),
     )
     auth = AuthConfig(
         origin,
@@ -648,3 +644,78 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
             response = a.get("/" + path)
             assert response.status_code == 200
             assert hashlib.sha256(response.content).hexdigest() == expected
+
+
+@pytest.fixture
+def deadline_env(tmp_path):
+    yield from source_env.__wrapped__(tmp_path)
+
+
+@pytest.mark.parametrize("engine_clock_offset", [0, -2, -300])
+def test_default_deadline_accepts_clock_skew_and_keeps_real_expiry(
+    deadline_env, tmp_path, engine_clock_offset
+):
+    env = deadline_env
+    env.clock[0] += 0.25
+    job = env.job(env.study())
+    delivery = env.store.claim_delivery()
+    row, payload, action = env.store.prepare_delivery(job["id"], delivery["lease_token"])
+    assert action == "reconcile"
+    python = os.environ["RESEARCH_ENGINE_PYTHON"]
+    # This is the separately installed real EngineStore, not the website's HTTP peer fixture.
+    probe = """
+import json,sys
+from pathlib import Path
+from uuid import uuid4
+from research_execution.storage import EngineError,EngineStore
+value=json.loads(sys.stdin.read())
+clock=[value['websiteNow']+value['offset']]
+store=EngineStore(Path(sys.argv[1]),generation_config=value['payload']['generationConfig'],clock=lambda:clock[0])
+identity=value['executionId']
+payload=value['payload']
+first,new=store.accept(identity,payload)
+assert new and first['status']=='queued' and not first['started']
+second,new=store.accept(identity,payload)
+assert not new and second==first
+for delta in [0,1]:
+    clock[0]=payload['expiresAt']+delta
+    try:
+        store.accept(str(uuid4()),payload)
+    except EngineError as exc:
+        assert (exc.code,exc.status)==('execution_expired',422)
+    else:
+        raise AssertionError('truly expired request was accepted')
+assert store.claim_next() is None
+final=store.get(identity)
+assert final['status']=='failed' and final['errorCode']=='execution_expired' and not final['started']
+reopened=EngineStore(Path(sys.argv[1]),generation_config=payload['generationConfig'],clock=lambda:clock[0])
+retained,new=reopened.accept(identity,payload)
+assert not new and retained==final
+with reopened.connection() as conn:
+    count=conn.execute('SELECT COUNT(*) FROM executions').fetchone()[0]
+assert count==1
+print(json.dumps({'accepted':True,'expiredNewIdsRejected':2,'executionCount':count,'retained':retained['status'],'started':retained['started']}))
+"""
+    output = subprocess.check_output(
+        [python, "-I", "-c", probe, str(tmp_path / "real-engine-clock-state")],
+        input=json.dumps(
+            {
+                "websiteNow": env.clock[0],
+                "offset": engine_clock_offset,
+                "executionId": row["execution_id"],
+                "payload": payload,
+            }
+        ),
+        text=True,
+        timeout=10,
+        env={k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "LANG", "LC_ALL"}},
+    )
+    result = json.loads(output)
+    assert result == {
+        "accepted": True,
+        "expiredNewIdsRejected": 2,
+        "executionCount": 1,
+        "retained": "failed",
+        "started": False,
+    }
+    assert env.store.usage("A")["accepted"] == env.store.usage("A")["charged"] == 1

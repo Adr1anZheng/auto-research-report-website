@@ -32,6 +32,13 @@ PUT exact keys: {protocolVersion:1,requestDigest:lowercase-sha256,query:string,d
 generationConfig:string,expiresAt:int-UTC-epoch-seconds}.
 days is 7/30/90/180/365; query keeps 2..120 character bound.
 expiresAt is immutable at acceptance, at most 7 days ahead.
+For newly created website requests, the configured TTL is capped at 7 days minus
+5 minutes before computing expiresAt. This reserves a bounded clock-skew margin
+without weakening engine expiry validation; shorter configured TTLs stay unchanged.
+Existing outbox deadlines/digests are never recalculated, including after restart,
+delivery retries, configuration changes or an unknown delivery result. The margin
+only changes new execution-request deadlines; report retention remains 30 days
+from actual completion.
 Use research_workbench.engine_protocol.request_digest over the other five fields:
 canonical JSON ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False;
 UTF-8 SHA256.

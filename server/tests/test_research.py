@@ -15,7 +15,7 @@ from engine_fixture import CONFIG, TOKEN, EngineRig
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
-from research_workbench.engine_protocol import EngineConfig
+from research_workbench.engine_protocol import EngineConfig, request_digest
 from research_workbench.research import (
     RemoteDispatcher,
     ResearchConfig,
@@ -152,6 +152,59 @@ def website(env):
         return TestClient(app, cookies={"test-session": token}, headers={"X-CSRF-Token": token})
 
     return client, sessions
+
+
+@pytest.mark.parametrize("ttl", [None, 7 * 86400, 7 * 86400 - 1, 6 * 86400, 60])
+def test_new_request_deadline_leaves_five_minutes_below_protocol_maximum(env, ttl):
+    if ttl is not None:
+        env.store.configure_execution(CONFIG, ttl)
+    env.clock[0] += 0.25
+    study = env.study()
+    job = env.job(study)
+    delivery = env.store.claim_delivery()
+    row, payload, action = env.store.prepare_delivery(job["id"], delivery["lease_token"])
+    requested = env.client.config.request_ttl_seconds if ttl is None else ttl
+    assert action == "reconcile"
+    assert payload["expiresAt"] == int(env.clock[0]) + min(requested, 7 * 86400 - 300)
+    assert row["execution_id"] == job["id"]
+    assert payload["requestDigest"] == request_digest(
+        query=SECRET,
+        days=30,
+        generation_config=CONFIG,
+        expires_at=payload["expiresAt"],
+    )
+
+
+def test_existing_request_keeps_original_deadline_digest_and_charge_after_restart(env):
+    study = env.study()
+    job, _ = env.store.enqueue("A", study["id"], SECRET, idempotency_key="legacy-deadline")
+    # Represent a request persisted before the clock margin policy was introduced.
+    original_expires = int(env.clock[0]) + 7 * 86400
+    original_digest = request_digest(
+        query=SECRET, days=30, generation_config=CONFIG, expires_at=original_expires
+    )
+    with sqlite3.connect(env.store.path) as conn:
+        conn.execute(
+            "UPDATE wb_research_deliveries SET expires_at=?,request_digest=? WHERE job_id=?",
+            (original_expires, original_digest, job["id"]),
+        )
+    env.clock[0] += 2
+    restarted = ResearchStore(
+        env.store.path,
+        member_resolver=env.store.member_resolver,
+        config=env.store.config,
+        clock=lambda: env.clock[0],
+    )
+    restarted.configure_execution(CONFIG, env.client.config.request_ttl_seconds)
+    same, reused = restarted.enqueue("A", study["id"], SECRET, idempotency_key="legacy-deadline")
+    assert reused and same["id"] == job["id"]
+    delivery = restarted.claim_delivery()
+    row, payload, _ = restarted.prepare_delivery(job["id"], delivery["lease_token"])
+    assert row["execution_id"] == job["id"]
+    assert payload["expiresAt"] == original_expires
+    assert payload["requestDigest"] == original_digest
+    assert restarted.usage("A")["accepted"] == restarted.usage("A")["charged"] == 1
+    assert env.engine.count() == 0
 
 
 def test_same_transaction_saves_owner_job_charge_and_outbox_or_nothing(env):
