@@ -5,10 +5,11 @@ import TopicDirectoryCard from "./TopicDirectoryCard";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { formatRepositoryLabel, type AclGraphProblem } from "./aclgraph-analysis";
 import PipelineReorderingGuide from "./PipelineReorderingGuide";
+import { PipelineMethodComparison, PipelineReadingPagination } from "./PipelineReorderingReading";
 import {
   PIPELINE_DESCRIPTION, PIPELINE_PATH, PIPELINE_PROBLEMS, PIPELINE_PROVENANCE, PIPELINE_SCOPE,
   PIPELINE_TITLE, PIPELINE_UPDATED_AT, PIPELINE_CATEGORIES, getPipelineCategoryProblems,
-  pipelineCategoryHref, pipelineSections, pipelineStats, resolvePipelineSearch, type PipelineCategory,
+  pipelineCategoryHref, pipelineCardHref, pipelineSections, pipelineStats, resolvePipelineSearch, type PipelineCategory,
 } from "./pipeline-reordering";
 import "./pipeline-reordering.css";
 
@@ -17,7 +18,7 @@ export function PipelineReorderingTopicCard() {
     title={PIPELINE_TITLE}
     description={PIPELINE_DESCRIPTION}
     path={PIPELINE_PATH}
-    status="技术专题 · 首版雏形"
+    status="技术专题 · 持续整理"
     summary={PIPELINE_CATEGORIES.length + " 类优化 · " + pipelineStats.problems + " 个问题"}
     detail={pipelineStats.papers + " 篇论文 · " + pipelineStats.prs + " 条 PR · 四类导引与剖析"}
     repositories={{ vllm: pipelineStats.upstreamPrs, "vllm-ascend": pipelineStats.ascendPrs }}
@@ -34,7 +35,7 @@ function PipelineProblemRelations({ problem }: { problem: AclGraphProblem }) {
     <ul>{entry.relations.map((relation, index) => <li key={index}>
       <div className="pipeline-relation-links">{relation.cardIds.map(id => {
         const card = cards.find(item => item.id === id);
-        return card ? <Link key={id} to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id + "&card=" + id}>
+        return card ? <Link key={id} to={pipelineCardHref(problem.id, id)}>
           {card.kind === "paper" ? card.title : formatRepositoryLabel(card.repository) + " #" + card.number}
         </Link> : null;
       })}</div>
@@ -78,7 +79,7 @@ export default function PipelineReorderingTopic() {
 
   return <TopicDetailLayout
     title={PIPELINE_TITLE}
-    subtitle="首版雏形 · 按主机设备、计算通信、设备内算子与跨设备阶段分类阅读"
+    subtitle="主机与设备 · 计算与通信 · 设备内算子 · 跨设备与跨阶段"
     className="pipeline-topic"
     navLabel="流水线重排专题分区"
     sections={pipelineSections.map(({ id, label }) => ({
@@ -92,6 +93,7 @@ export default function PipelineReorderingTopic() {
         <details><summary>专题范围</summary><p>{PIPELINE_SCOPE.summary}</p><p>{PIPELINE_SCOPE.selection}</p></details>
         <details><summary>材料范围与核对口径</summary><p>{PIPELINE_PROVENANCE.note}</p><p>{PIPELINE_SCOPE.boundary}</p><p>内容调整：{PIPELINE_UPDATED_AT}。材料状态与指标条件以详情中的来源记录为准。</p></details>
       </section>
+      <PipelineMethodComparison category={category} />
       <AclGraphAnalysis
         key={category.id}
         problems={categoryProblems}
@@ -107,5 +109,6 @@ export default function PipelineReorderingTopic() {
         renderProblemFooter={problem => <PipelineProblemRelations problem={problem} />}
       />
     </>}
+    <PipelineReadingPagination category={category} section={section} />
   </TopicDetailLayout>;
 }

@@ -4,11 +4,7 @@ import {
   ArrowUpRight,
   Check,
   Cpu,
-  Database,
   GitPullRequest,
-  HardDrive,
-  Layers,
-  Network,
   RotateCcw,
   Search,
   Sparkles,
@@ -58,59 +54,6 @@ type RouteSpec = {
   keywords: string[];
 };
 
-const kvCacheRoutes: RouteSpec[] = [
-  {
-    id: "management",
-    title: "块与容量管理",
-    problem:
-      "服务启动期的图捕获预热、稀疏索引分数矩阵与多进程显存占用若按静态上限预留，极易触发启动 OOM 或低估运行时真实可用块数。",
-    flow: ["探测真实设备空闲预算", "捕获前按单请求收缩物理块", "运行期按预算扩展与分块计算"],
-    tradeoff:
-      "需区分独立未分区加速卡与共享设备场景；预热临时 KV 块必须在图固化或正式服务前按序释放。",
-    keywords: ["VRAM 定容", "预热收缩", "稀疏分块预算", "按层流水写入"],
-  },
-  {
-    id: "reuse",
-    title: "前缀复用",
-    problem:
-      "多轮对话与 Agent 工具调用共享大量公共前缀，但混合状态模型（Mamba + Attention）、异构 TP 切分及多级缓存池破坏了传统定长块直接命中。",
-    flow: ["对齐跨级前缀与状态快照边界", "调度队首按未命中词元重排", "最小公倍数分片或共享池直读"],
-    tradeoff:
-      "线性注意力与状态空间层必须在合法词元边界保存可恢复检查点，不能仅按常规注意力块任意截断。",
-    keywords: ["Prefix Caching", "Mamba 状态快照", "异构 TP 共享", "缓存感知调度"],
-  },
-  {
-    id: "transfer",
-    title: "跨实例传输",
-    problem:
-      "P/D 分离部署中，逐碎块注册描述符与频繁跨节点握手会放大传输尾延迟，尤其当 Prefill 与 Decode 并行度不对称或叠加草稿模型时。",
-    flow: ["兼容布局按整行合并注册", "流水线逐层异步推送/拉取", "断链优雅排空与自动重握手"],
-    tradeoff:
-      "两端 TP/DCP 不一致或启用推测解码时，需分别规定目标 KV 条带分片与草稿上下文副本传输策略。",
-    keywords: ["NIXL", "Mooncake", "P/D 分离", "整行 RDMA/HCCS 搬运"],
-  },
-  {
-    id: "offload",
-    title: "卸载与分层存储",
-    problem:
-      "大容量主机内存映射与页锁定在启动时同步执行会阻塞引擎就绪；运行期仅凭访问频次淘汰又会误删高重算代价的多会话公共分叉点。",
-    flow: ["统一主机映射与后台节流锁页", "融合算子顺带写回主机缓存池", "按会话演进与重算代价淘汰"],
-    tradeoff:
-      "后台预触页全部就绪前须门控卸载读路径；多连接器共存时需同步最小有效块数以防越界拷贝。",
-    keywords: ["CPU Offload", "HugeTLB 后台锁页", "MLAPO 融合写回", "分叉感知淘汰"],
-  },
-  {
-    id: "layout",
-    title: "布局与量化",
-    problem:
-      "长上下文解码受限于 HBM 访存带宽，MLA 潜变量压缩、FP8/MXFP4 低比特缓存与跨 DCP 条带映射需要兼顾容量收益与算子原生步长。",
-    flow: ["压缩潜变量与低精度块布局", "跨 DCP 条带求交映射块表", "对齐硬件注意力核原生头宽"],
-    tradeoff:
-      "紧凑存储格式依赖特定后端内核（如 FlashMLA、AITER、CANN FIA）对块大小与缩放因子的原生支持。",
-    keywords: ["MLA 潜变量", "FP8 / MXFP4 KV", "DCP 条带映射", "块表对齐"],
-  },
-];
-
 const speculativeRoutes: RouteSpec[] = [
   {
     id: "methods",
@@ -143,183 +86,6 @@ const speculativeRoutes: RouteSpec[] = [
     keywords: ["MRV2 / ACLGraph", "小批量专用层", "不规则批次分块", "自适应回退"],
   },
 ];
-
-function KvCacheVisualGuide() {
-  const [scenario, setScenario] = useState<"paged" | "transfer" | "offload">("paged");
-
-  return (
-    <section className="eng-guide-shell" aria-labelledby="kv-guide-title">
-      <div className="eng-console-card">
-        <div className="eng-console-top">
-          <div>
-            <span className="eng-console-kicker">MECHANISM WALKTHROUGH · 核心机制图解</span>
-            <h2 id="kv-guide-title">一次推理请求中，KV Cache 怎样省空间、免重算、跨卡搬运？</h2>
-          </div>
-          <div className="eng-scenario-tabs" role="tablist" aria-label="KV Cache 核心机制切换">
-            {(
-              [
-                ["paged", "01 分页块表与前缀共享"],
-                ["transfer", "02 P/D 异构整行搬运"],
-                ["offload", "03 多级存储卸载淘汰"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={scenario === key}
-                className={scenario === key ? "eng-tab-btn active" : "eng-tab-btn"}
-                onClick={() => setScenario(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {scenario === "paged" && (
-          <div className="eng-diagram-grid two-col">
-            <div className="eng-diagram-pane">
-              <h3>逻辑序列视图（按需申请定长块，消除尾部预留碎片）</h3>
-              <div className="kv-req-row">
-                <span className="kv-req-tag">请求 A</span>
-                <div className="kv-blocks">
-                  <span className="kv-blk shared">系统提示词 → P0</span>
-                  <span className="kv-blk shared">工具定义 → P1</span>
-                  <span className="kv-blk private-a">用户问题 A → P4</span>
-                </div>
-              </div>
-              <div className="kv-req-row">
-                <span className="kv-req-tag">请求 B</span>
-                <div className="kv-blocks">
-                  <span className="kv-blk shared">系统提示词 → P0</span>
-                  <span className="kv-blk shared">工具定义 → P1</span>
-                  <span className="kv-blk private-b">用户问题 B → P7</span>
-                </div>
-              </div>
-              <p className="eng-pane-note">
-                调度器识别相同前缀哈希后直接跳过公共部分重算，并优先接纳未缓存词元更少的请求。
-              </p>
-            </div>
-
-            <div className="eng-diagram-pane highlight">
-              <h3>物理显存块池（HBM / NPU 物理页引用计数）</h3>
-              <div className="kv-pool-grid">
-                <div className="kv-phys shared">
-                  <strong>P0 · 系统前缀</strong>
-                  <small>ref = 2 · 零拷贝共享</small>
-                </div>
-                <div className="kv-phys shared">
-                  <strong>P1 · 工具前缀</strong>
-                  <small>ref = 2 · 零拷贝共享</small>
-                </div>
-                <div className="kv-phys active">
-                  <strong>P4 · 请求 A 独享</strong>
-                  <small>ref = 1 · 增量追加</small>
-                </div>
-                <div className="kv-phys active">
-                  <strong>P7 · 请求 B 独享</strong>
-                  <small>ref = 1 · 增量追加</small>
-                </div>
-              </div>
-              <p className="eng-pane-note">
-                混合架构（Mamba + Attention）需在提交词元边界同步保存状态检查点，才能安全跨请求恢复。
-              </p>
-            </div>
-          </div>
-        )}
-
-        {scenario === "transfer" && (
-          <div className="eng-diagram-grid two-col">
-            <div className="eng-diagram-pane">
-              <h3>Prefill 实例（计算密集 · 并行编码生成 KV）</h3>
-              <div className="kv-transfer-flow">
-                <div className="kv-node-box">
-                  <Cpu size={16} aria-hidden />
-                  <div>
-                    <strong>按层流水线就绪（Layer-wise Ready）</strong>
-                    <small>兼容 GQA 布局时合并相邻块，按完整行注册描述符</small>
-                  </div>
-                </div>
-                <div className="kv-wire-badge">NIXL / Mooncake 零拷贝连续数组提交 →</div>
-              </div>
-            </div>
-
-            <div className="eng-diagram-pane highlight">
-              <h3>Decode 实例（访存密集 · 异构 TP/DCP 条带接收）</h3>
-              <div className="kv-transfer-flow">
-                <div className="kv-node-box">
-                  <Network size={16} aria-hidden />
-                  <div>
-                    <strong>LCM 最小公倍数分片 / 条带求交映射</strong>
-                    <small>两端并行度不同时避免重复写，所有流水段完成后放行解码</small>
-                  </div>
-                </div>
-                <div className="kv-wire-badge subtle">断链检测：排空在途读取后自动重建对端握手</div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {scenario === "offload" && (
-          <div className="eng-diagram-grid two-col">
-            <div className="eng-diagram-pane">
-              <h3>冷启动与写入路径（隐藏主机缓冲开销）</h3>
-              <div className="kv-tier-stack">
-                <div className="kv-tier">
-                  <strong>1. 统一主机映射 + 后台分段锁页</strong>
-                  <span>引擎先对外服务，后台线程节流预触页，全就绪后开启卸载</span>
-                </div>
-                <div className="kv-tier">
-                  <strong>2. 融合算子顺带写回（如 MLAPO → CPU 池）</strong>
-                  <span>生成注意力 KV 的同时写入主机池，省去独立设备复制内核</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="eng-diagram-pane highlight">
-              <h3>容量回收路径（会话演进与分叉感知淘汰）</h3>
-              <div className="kv-tier-stack">
-                <div className="kv-tier good">
-                  <strong>保留：多轮对话公共分叉点 & 高重算成本块</strong>
-                  <span>后续分支请求高概率再次命中</span>
-                </div>
-                <div className="kv-tier evict">
-                  <strong>优先淘汰：已被新会话轮次取代的旧快照</strong>
-                  <span>请求结束即移入优先回收队列，提升有效命中密度</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="eng-pillars-strip">
-        <div className="eng-pillar">
-          <Database size={17} aria-hidden />
-          <div>
-            <strong>容量定界</strong>
-            <p>校准预热峰值与物理空闲上界，防止启动期显存溢出与运行期过度保守。</p>
-          </div>
-        </div>
-        <div className="eng-pillar">
-          <Layers size={17} aria-hidden />
-          <div>
-            <strong>状态一致性</strong>
-            <p>跨混合模型层、稀疏注意力与多模态编码器维护严格的块边界与生命周期。</p>
-          </div>
-        </div>
-        <div className="eng-pillar">
-          <HardDrive size={17} aria-hidden />
-          <div>
-            <strong>带宽折叠</strong>
-            <p>通过低比特缓存（FP8/MXFP4）、整行传输与主机分层卸载突破单卡容量与访存墙。</p>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
 
 function SpeculativeVisualGuide() {
   const [mode, setMode] = useState<"verify" | "arch" | "graph">("verify");
@@ -510,7 +276,6 @@ export default function EngineeringTopicWorkbench({ topic }: { topic: Topic }) {
   }, [focus]);
 
   const routes = useMemo<RouteSpec[]>(() => {
-    if (topic.id === "kv-cache") return kvCacheRoutes;
     if (topic.id === "speculative-decoding") return speculativeRoutes;
     return Object.entries(topic.labels).map(([id, title]) => ({
       id,
@@ -660,9 +425,7 @@ export default function EngineeringTopicWorkbench({ topic }: { topic: Topic }) {
 
       {/* 01 Visual Mechanism Guide */}
       <div id="topic-visual-guide" tabIndex={-1} className="eng-anchor-block">
-        {topic.id === "kv-cache" ? (
-          <KvCacheVisualGuide />
-        ) : topic.id === "speculative-decoding" ? (
+        {topic.id === "speculative-decoding" ? (
           <SpeculativeVisualGuide />
         ) : null}
       </div>

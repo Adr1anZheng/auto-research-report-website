@@ -62,7 +62,7 @@ describe("pipeline evidence and navigation", () => {
       cardCount += (analysis.match(/data-card-id=/g) ?? []).length;
     }
     expect(cardCount).toBe(pipelineStats.totalCards);
-    expect(render(pipelineCategoryHref("cross-device", "guide"))).toContain("流水阶段调度、空泡与负载均衡尚待补充");
+    expect(render(pipelineCategoryHref("cross-device", "guide"))).toContain("微批数和慢阶段怎样影响流水空泡");
     expect(render(pipelineCategoryHref("compute-communication", "guide"))).toContain("教学模型");
   });
 
@@ -83,6 +83,7 @@ describe("pipeline evidence and navigation", () => {
     expect(validateAclGraphProblems(PIPELINE_PROBLEMS)).toEqual([]);
     const cards = PIPELINE_PROBLEMS.flatMap(p => [...p.papers, ...p.prs]);
     expect(cards.map(card => card.id).sort()).toEqual([
+      "paper-agrawal2024sarathi", "paper-hwang2026pipeline",
       "paper-zhu2025nanoflow", "paper-chen2025opara", "paper-hong2026flashoverlap", "paper-zuo2025cloudmatrix384",
       "pr-vllm-64145", "pr-vllm-66052", "pr-vllm-63483", "pr-vllm-66465",
       "pr-vllm-ascend-19716", "pr-vllm-ascend-19909", "pr-vllm-ascend-22200", "pr-vllm-ascend-20242",
@@ -159,9 +160,9 @@ describe("pipeline evidence and navigation", () => {
     expect(html).not.toContain("稍后将展示 6 大核心问题");
   });
 
-  it("finds the new topic through global search when an existing catalog is loaded", () => {
+  it.each(["DBO", "Sarathi-Serve", "Revisiting Pipeline Parallelism", "流水空泡"])("finds the topic through global search for %s", query => {
     const matches = computeCommandSearchResults({
-      query: "DBO", category: "topic", topics: [{ id: "aclgraph", title: "ACL Graph", description: "" }],
+      query, category: "topic", topics: [{ id: "aclgraph", title: "ACL Graph", description: "" }],
       days: [], deduplicatedPRs: [], mods: [], aclProblems: [],
     });
     expect(matches.some(m => m.to === PIPELINE_PATH)).toBe(true);

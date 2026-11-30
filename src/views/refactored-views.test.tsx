@@ -36,7 +36,8 @@ describe("refactored website views", () => {
     expect(html).toContain("显示完整连线");
     expect(html).not.toContain("展开完整推理生命周期连线全图");
     expect(html).toContain("ACL Graph：昇腾推理图执行");
-    expect(html).toContain("四大核心推理专题");
+    expect(html).toContain("核心推理技术专题");
+    expect(html).not.toContain("/topics/kv-cache");
     expect(html).toContain("分布式推理控制面：调度、KV 与实例池");
     expect(html).toContain('href="/topics/distributed-inference-control-plane"');
     expect(html).toContain("导引 · 专题剖析");
@@ -89,7 +90,7 @@ describe("refactored website views", () => {
     expect(html).toContain("vLLM #61788");
   });
 
-  it("preserves independent KV learning and the current Speculative Decoding guide", () => {
+  it("withdraws KV reading while preserving the current Speculative Decoding guide", () => {
     const kvHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/topics/kv-cache"]}>
         <Routes>
@@ -97,12 +98,9 @@ describe("refactored website views", () => {
         </Routes>
       </MemoryRouter>,
     );
-    expect(kvHtml).toContain('aria-label="KV Cache 专题分区"');
-    expect(kvHtml).toContain('aria-label="入门阅读路径"');
-    expect(kvHtml).toContain('id="kv-basics-process"');
-    expect(kvHtml).toContain("估算 KV 存储量");
-    expect(kvHtml).toContain("view=papers");
-    expect(kvHtml).toContain("view=report");
+    expect(kvHtml).toContain("没有找到该专题。");
+    expect(kvHtml).toContain('href="/topics"');
+    expect(kvHtml).not.toContain('id="kv-basics-process"');
 
     const specHtml = renderToStaticMarkup(
       <MemoryRouter initialEntries={["/topics/speculative-decoding"]}>

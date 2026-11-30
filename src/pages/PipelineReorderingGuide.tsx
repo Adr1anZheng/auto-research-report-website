@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { ArrowRight, BookOpen, CircleCheck, Cpu, GitBranch, Network, Timer } from "lucide-react";
 import { Link } from "react-router-dom";
+import PipelineStageExperiment from "./PipelineStageExperiment";
+import { PipelineGlossary, PipelineEvaluationNotes } from "./PipelineReorderingReading";
 import {
-  PIPELINE_PATH, buildPipelineSchedule, getPipelineCategoryProblems, pipelineCategoryHref, pipelineScenarios,
+  PIPELINE_PATH, buildPipelineSchedule, getPipelineCategoryProblems, pipelineCategoryHref, pipelineCardHref, pipelineScenarios,
   type PipelineCategory, type PipelineScenario, type PipelineTask,
 } from "./pipeline-reordering";
 
@@ -94,7 +96,7 @@ function PipelineBufferFigure() {
         <div className="pipeline-buffer-cells"><span>缓冲 N 保留本步索引</span><span>缓冲 N+1 准备下一步</span></div>
         <p>设备读取缓冲 N：本步值不变，拷贝完成后再复用。</p>
       </div>
-      <figcaption>vLLM #66052 对 ShardQ 索引采用了逐步暂存修复；验证条件和限制保留在详情中。<Link to={PIPELINE_PATH + "?view=analysis&problem=host-buffer&card=pr-vllm-66052"}>查看已合入的修复案例</Link></figcaption>
+      <figcaption>vLLM #66052 对 ShardQ 索引采用了逐步暂存修复；验证条件和限制保留在详情中。<Link to={pipelineCardHref("host-buffer", "pr-vllm-66052")}>查看已合入的修复案例</Link></figcaption>
     </figure>
   </section>;
 }
@@ -150,10 +152,12 @@ export default function PipelineReorderingGuide({ category }: { category: Pipeli
       <p className="pipeline-model-note"><strong>采用前核对：</strong>{category.boundary}</p>
     </section>
 
+    <PipelineGlossary category={category} />
     {category.id === "host-device" && <><PipelineHostDeviceFigure /><PipelineBufferFigure /></>}
     {category.id === "compute-communication" && <><PipelineDependencyFigure /><PipelineOverlapExperiment /></>}
     {category.id === "operator" && <PipelineOperatorFigure />}
-    {category.id === "cross-device" && <PipelineStageFigure />}
+    {category.id === "cross-device" && <><PipelineStageFigure /><PipelineStageExperiment /></>}
+    <PipelineEvaluationNotes category={category} />
 
     <section aria-labelledby="pipeline-questions-title">
       <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">从本类导引进入具体问题</p><h3 id="pipeline-questions-title">{category.title}有哪些问题与进展？</h3></div><Link to={pipelineCategoryHref(category.id, "analysis")}>查看本类剖析</Link></header>

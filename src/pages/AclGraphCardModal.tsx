@@ -68,6 +68,7 @@ export default function AclGraphCardModal({
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const dismissFromBackdrop = useRef(false);
   const { card, problem } = entry;
   const problemNumber = String(problem.index).padStart(2, "0");
   const position = navScope === "problem"
@@ -134,7 +135,12 @@ export default function AclGraphCardModal({
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [entry.card.id]);
 
-  return <div className="acl-modal-backdrop" onClick={onClose}>
+  return <div className="acl-modal-backdrop"
+    onPointerDown={event => { dismissFromBackdrop.current = event.target === event.currentTarget; }}
+    onClick={event => {
+      if (dismissFromBackdrop.current && event.target === event.currentTarget) onClose();
+      dismissFromBackdrop.current = false;
+    }}>
     <div
       className={`acl-card-modal acl-modal-${card.kind}`}
       ref={dialogRef}

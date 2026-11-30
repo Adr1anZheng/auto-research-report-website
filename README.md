@@ -220,14 +220,14 @@ npm run build
 
 ## 技术专题
 
-### 流水线重排首版雏形
+### 流水线重排专题
 
 新增 /#/topics/pipeline-reordering 导引及 ?view=analysis 专题剖析，沿用 ACL Graph 的问题卡片、搜索、来源详情与深链接。导引用两个独立微批的计算/通信时间线演示资源互补、通信占优及资源争用；时间为教学单位，不是实测。目录和全局搜索均提供入口。
 
-当前首版组织五个问题、四篇论文和八条工程 PR，后续按相关性补充，不设固定数量。问题按“背景与场景—现有工作与进展—研究机会”展开，已有合入修复的缓冲区覆盖案例单独呈现为工程问题，并如实记录暂无明确新增研究机会。导引补充微批依赖图和输入寿命对比图；问题下的材料关系可直达原有卡片，旧卡片链接继续有效。冻结内容与来源边界见 src/pages/pipeline-reordering-data.json 和 topics/pipeline-reordering/README.md。
+当前组织六个问题、六篇论文和八条工程 PR，后续按相关性补充，不设固定数量。问题按“背景与场景—现有工作与进展—研究机会”展开，已有合入修复的缓冲区覆盖案例单独呈现为工程问题，并如实记录暂无明确新增研究机会。导引补充微批依赖图和输入寿命对比图；问题下的材料关系可直达原有卡片，旧卡片链接继续有效。冻结内容与来源边界见 src/pages/pipeline-reordering-data.json 和 topics/pipeline-reordering/README.md。
 
 
-导航「技术专题」读取 `public/word-reports/topics.json`。ACL Graph 技术专题提供导引（默认入口）、综述（`?view=paper`，含同版 PDF、HTML、LaTeX、BibTeX、Markdown 与源码 ZIP）和动态报告（`?view=report`）。动态报告可展开 PR 趋势、可筛选的 PR 索引、具体分析和版本记录。旧 `?view=evidence` 链接转到动态报告的 PR 与趋势，旧取材附录链接继续定位到 PR 索引。KV Cache 和推测解码沿用原有 PR 索引、筛选与日报回溯入口。
+导航「技术专题」读取 `public/word-reports/topics.json`。ACL Graph 技术专题提供导引（默认入口）、综述（`?view=paper`，含同版 PDF、HTML、LaTeX、BibTeX、Markdown 与源码 ZIP）和动态报告（`?view=report`）。动态报告可展开 PR 趋势、可筛选的 PR 索引、具体分析和版本记录。旧 `?view=evidence` 链接转到动态报告的 PR 与趋势，旧取材附录链接继续定位到 PR 索引。KV Cache 专题已撤下公开页面和导航，旧地址沿用普通未找到专题处理；推测解码保留其专题入口。
 
 技术专题从后端独立构建。取材复用此仓库的日报归档，论文及原始 PR 核验进入专题研究稿。后端 `build-topic-reports` 写入冻结的 `topic-reports/<id>/<version>/`，然后更新 `topics.json`。上游使用 `topics/README.md` 中的命令构建；站点提交索引及新增版本目录后，现有 Pages 构建即可发布。发布前执行 `python -X utf8 -m unittest discover -s scripts`、`npm test` 和 `npm run build`，覆盖索引、历史链、资产 SHA-256 及页面路由。
 

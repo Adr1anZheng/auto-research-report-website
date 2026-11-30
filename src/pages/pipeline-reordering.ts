@@ -72,9 +72,10 @@ export const PIPELINE_CATEGORIES = [
       "先保持通信顺序、消息匹配和有效行约定，再调整本地执行。"
     ],
     "boundary": "流水阶段传输与同组集合通信的约束不同，不能直接互相外推。",
-    "coverage": "当前材料主要覆盖多卡推进和阶段数据约定；流水阶段调度、空泡与负载均衡尚待补充专题材料。",
+    "coverage": "当前涵盖微批空泡、固定与动态分块、Decode 再平衡，以及多卡推进和阶段数据约定；各项结论保留硬件、引擎和延迟约束。",
     "problemIds": [
-      "distributed"
+      "distributed",
+      "stage-bubbles"
     ]
   }
 ];
@@ -89,6 +90,12 @@ export function pipelineCategoryHref(categoryId: string, section: "guide" | "ana
   const params = new URLSearchParams();
   if (section === "analysis") params.set("view", "analysis");
   params.set("category", categoryId);
+  return PIPELINE_PATH + "?" + params.toString();
+}
+export function pipelineCardHref(problemId: string, cardId: string) {
+  const params = new URLSearchParams({ view: "analysis", problem: problemId, card: cardId });
+  const category = getPipelineCategoryForProblem(problemId);
+  if (category) params.set("category", category.id);
   return PIPELINE_PATH + "?" + params.toString();
 }
 export const pipelineStats = getAclGraphAnalysisStats(PIPELINE_PROBLEMS);
@@ -142,4 +149,27 @@ export function buildPipelineSchedule(compute: number, communication: number, ov
     { id: "comm-b", lane: "communication", batch: "B", start: commBStart, end: commBStart + communication },
   ];
   return { tasks, total: commBStart + communication };
+}
+
+
+export type StageTask = { stage: number; batch: number; start: number; end: number };
+/** One forward pass of independent microbatches, fixed stage times, no transfer or autoregressive feedback cost. */
+export function buildStageSchedule(durations: readonly number[], batches: number) {
+  if (!durations.length || durations.length > 8 || durations.some(n => !Number.isFinite(n) || n <= 0)
+    || !Number.isSafeInteger(batches) || batches < 1 || batches > 32) throw new RangeError("Invalid pipeline stage configuration.");
+  const ends = durations.map(() => 0);
+  const tasks: StageTask[] = [];
+  for (let batch = 0; batch < batches; batch++) {
+    let ready = 0;
+    durations.forEach((duration, stage) => {
+      const start = Math.max(ready, ends[stage]);
+      const end = start + duration;
+      tasks.push({ stage, batch, start, end });
+      ends[stage] = end;
+      ready = end;
+    });
+  }
+  const total = Math.max(...ends);
+  const work = batches * durations.reduce((sum, n) => sum + n, 0);
+  return { tasks, total, serialTotal: work, idle: durations.length * total - work, utilization: work / (durations.length * total) };
 }

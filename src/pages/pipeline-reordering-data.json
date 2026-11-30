@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-30",
+  "updatedAt": "2026-12-01",
   "status": "prototype",
   "provenance": {
     "reusedFrom": "ACL Graph 专题冻结剖析卡片",
@@ -10,7 +10,7 @@
       64145,
       66052
     ],
-    "note": "论文和部分 PR 沿用既有专题的冻结材料与阅读记录；vLLM #64145、#66052 的原文和补丁于 2026-11-27 核对。本轮按开发指引调整问题定义、已有进展和材料关系，未新增硬件实验。来源结论、本页归纳与待验证设想分别标明。",
+    "note": "原有四篇论文和部分 PR 沿用冻结材料；vLLM #64145、#66052 于 2026-11-27 核对。2026-12-01 新增 Sarathi-Serve 与 OSDI 2026 流水并行论文的原文阅读，核对关键图表、方法和实验条件；未新增硬件实验。来源结论、本页归纳与待验证设想分别标明。",
     "contentGuide": "社区研报技术专题开发指南（用户提供，2026-11-30）"
   },
   "problems": [
@@ -890,6 +890,180 @@
             "pr-vllm-66052"
           ],
           "summary": "该 PR 直接给出问题触发、逐步暂存机制和正确性回归。它解释为什么加深流水必须同时保证输入寿命，不提供吞吐提升的独立对照。"
+        }
+      ]
+    },
+    {
+      "id": "stage-bubbles",
+      "index": 6,
+      "slug": "stage-bubbles",
+      "title": "微批工作量不均，使相邻流水阶段空等",
+      "shortTitle": "阶段负载与流水空泡",
+      "priorityBadge": "已有调度方法 · 负载与 SLO 相关",
+      "gap": {
+        "background": "分析对象是在线大模型服务的流水并行微批。相邻阶段同一时刻处理不同微批；若其 Prefill 长度、Decode 请求数或上下文不同，工作量会不均，后续阶段只能等待。期望保持每个请求的阶段依赖，同时减少等待并满足首词元和生成间隔目标。",
+        "existingLimitations": "Sarathi-Serve 已用分块 Prefill 与受词元预算约束的混合批减少微批差异。OSDI 2026 的 Revisiting Pipeline Parallelism 进一步提供反馈式、预测式动态块长和 Decode 延迟再平衡，并与离线调好块长的 PP 基线比较。小块可能降低计算效率；Decode 再平衡会让部分请求多等，论文也报告了 P99 TPOT 回退。已有方法的范围和代价需一起判断。",
+        "researchOpportunity": "待验证设想：在目标硬件上固定模型、请求轨迹与双重延迟目标，比较调好参数的静态 PP、动态分块和附加 Decode 再平衡；同时记录阶段空闲、TTFT、TPOT 分位数、goodput 和 KV 水位。动态块长已有具体方案，本页不将其写成尚未提出的新研究点；跨硬件、并行配置和突发负载的适用性仍需实测。",
+        "keyTakeaway": "先与调好的静态 PP 比较，再判断动态调度能否减少空泡并满足尾延迟目标。"
+      },
+      "papers": [
+        {
+          "id": "paper-agrawal2024sarathi",
+          "kind": "paper",
+          "paperId": "agrawal2024sarathi",
+          "arxivId": "2403.02310",
+          "title": "Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve",
+          "url": "https://www.usenix.org/conference/osdi24/presentation/agrawal",
+          "authors": [
+            "Amey Agrawal",
+            "Nitin Kedia",
+            "Ashish Panwar",
+            "Jayashree Mohan",
+            "Nipun Kwatra",
+            "Bhargav Gulavani",
+            "Alexey Tumanov",
+            "Ramachandran Ramjee"
+          ],
+          "venueOrYear": "OSDI 2024",
+          "venueName": "OSDI",
+          "venueTier": "ccf_a",
+          "publicationStatus": "accepted",
+          "readDepth": "fulltext",
+          "summaryLine": "将 Prefill 分块并与 Decode 组成受词元预算约束的混合批，缩小微批耗时差异，兼顾生成间隔与流水利用率。",
+          "problem": {
+            "scenario": "在线推理把不同长度 Prefill 与逐词元 Decode 混合到流水并行的微批中。",
+            "existingGap": "长 Prefill 会阻塞正在生成的请求；相邻微批计算量差异也会让后续阶段空等。单纯增大批量或只追求吞吐，不能同时约束生成尾延迟。",
+            "impact": "产生生成停顿与跨阶段空泡，降低满足延迟约束时的可承载请求速率。"
+          },
+          "method": {
+            "keyIdea": "先给持续 Decode 留出位置，再用分块 Prefill 填充固定词元预算，使微批计算量较均匀。",
+            "designPoints": [
+              {
+                "title": "分块 Prefill",
+                "challengeAddressed": "整段长提示占用一次迭代过久。",
+                "mechanism": "将提示分到多轮计算；每块注意力仍读取此前各块的 KV，保留原有依赖。"
+              },
+              {
+                "title": "受预算约束的混合批",
+                "challengeAddressed": "Prefill 需要算力，Decode 需要及时推进。",
+                "mechanism": "优先纳入持续 Decode，再放入未完成和新进入的 Prefill 块；总词元预算限制单轮计算量。"
+              },
+              {
+                "title": "按部署选择预算",
+                "challengeAddressed": "小块会增加开销并降低计算效率。",
+                "mechanism": "结合延迟目标与剖析选择预算，计入重复 KV 读取、内核发射与流水空泡。"
+              }
+            ]
+          },
+          "effectsAndLimits": {
+            "performanceSummary": "§5.3 的 Falcon-180B 对照中，相对同为 TP4-PP2 的 vLLM 加作者 PP 实现，严格与宽松 SLO 下的服务容量分别提高 3.6× 和 1.48×；指标是延迟约束下的可承载负载，不是单请求加速比。",
+            "experimentalConditions": "两节点各 4 张 A100 80GB，节点内 TP4、节点间 PP2，100 Gbps Ethernet；openchat_sharegpt4 请求长度与 Poisson 到达。P99 TBT 约束按表 3 的严格/宽松设置；这是论文当时的历史基线。",
+            "limitations": "小块增加发射和 KV 重读成本，预算依赖硬件、模型与 SLO。论文没有与 P/D 分离方案的定量比较；本页未做硬件复现。",
+            "engineeringApplicability": "原型基于历史 vLLM，使用 NCCL 与相应注意力内核；不据此认定当前引擎或昇腾部署已经具有相同结果。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "sarathi-design",
+              "section": "原始论文 §3.3、图 8、§4.1–4.3，印刷页 123–125",
+              "quoteExcerpt": "中文归纳（非逐字引文）：变化的 Prefill/Decode 组成使微批耗时不同；分块与混合组批共同减少停顿，预算需要权衡效率和延迟。",
+              "metrics": [
+                "预算并非越小越好"
+              ],
+              "sourceUrl": "https://www.usenix.org/system/files/osdi24-agrawal.pdf#page=8"
+            },
+            {
+              "refId": "sarathi-pp-eval",
+              "section": "原始论文 §5.3、图 13、§5.4，印刷页 128–129",
+              "quoteExcerpt": "中文归纳（非逐字引文）：指定双节点 TP4-PP2 部署中，同并行配置的容量对照因 SLO 松紧而不同；分块存在额外开销。",
+              "metrics": [
+                "严格 SLO：容量 3.6×",
+                "宽松 SLO：容量 1.48×",
+                "相对同配置历史 PP 基线"
+              ],
+              "sourceUrl": "https://www.usenix.org/system/files/osdi24-agrawal.pdf#page=13"
+            }
+          ]
+        },
+        {
+          "id": "paper-hwang2026pipeline",
+          "kind": "paper",
+          "paperId": "hwang2026pipeline",
+          "title": "Revisiting Pipeline Parallelism for LLM Serving",
+          "url": "https://www.usenix.org/conference/osdi26/presentation/hwang",
+          "authors": [
+            "Soonjae Hwang",
+            "Jeongseob Ahn"
+          ],
+          "venueOrYear": "OSDI 2026",
+          "venueName": "OSDI",
+          "venueTier": "ccf_a",
+          "publicationStatus": "accepted",
+          "readDepth": "fulltext",
+          "summaryLine": "依据 TTFT/TPOT 预算动态调整 Prefill 块长，并延迟部分 Decode 请求以再平衡微批；保留整体收益与尾延迟代价。",
+          "problem": {
+            "scenario": "在线请求的进入、退出与长度变化，使流水阶段同时处理的微批工作量不均。",
+            "existingGap": "固定块长不能适应负载变化；只有 Decode 时，调整 Prefill 块长也无法解决请求数差异。",
+            "impact": "流水空泡持续存在；默认 PP 配置的利用率与延迟可能较差，静态调参基线也会显著影响结论。"
+          },
+          "method": {
+            "keyIdea": "在 TTFT、TPOT 和 KV 空间约束下动态选块，并对 Decode 微批负载单独再平衡。",
+            "designPoints": [
+              {
+                "title": "反馈式动态分块",
+                "challengeAddressed": "块长需要随排队压力和生成延迟调整。",
+                "mechanism": "依据 TTFT/TPOT 剩余预算及 KV 水位，按流水深度间隔增减块长。"
+              },
+              {
+                "title": "预测式动态分块",
+                "challengeAddressed": "历史反馈存在延迟，反应较慢。",
+                "mechanism": "线性层离线剖析与注意力在线校准共同预测候选耗时，在延迟上界与吞吐下界之间选较小可行块。"
+              },
+              {
+                "title": "Decode 延迟调度",
+                "challengeAddressed": "Decode-only 微批仍可能负载失衡。",
+                "mechanism": "暂缓部分请求并在后续微批恢复，结合硬件高效批量边界再平衡；被暂缓请求承担额外等待。"
+              }
+            ]
+          },
+          "effectsAndLimits": {
+            "performanceSummary": "§5.2.1 中，AzureConv 上预测式方案相对离线选好块长的 PPstatic，使 P90 TPOT 和端到端延迟最多降低 35% 和 31%。§5.2.4 合成 Decode-heavy 对照中，附加延迟调度改善完成时间，但 P99 TPOT 比不含延迟调度的预测方案恶化 15%。",
+            "experimentalConditions": "单机 4 张 A100 40GB、PCIe 4.0；Qwen2.5 32B/14B BF16；SGLang 0.4.1、PyTorch 2.5.1、CUDA 12.4、FlashInfer。Azure Conversation、ShareGPT、CNN 及反转长度的 Decode-heavy 负载；goodput 以 P90 TTFT/TPOT 同时达标计，默认预算 2000/200ms。",
+            "limitations": "延迟调度主要作用于 Decode 失衡，并非所有负载都有收益；严格 SLO 下可能没有可行 PP 块长。结果不覆盖多节点、昇腾或所有模型，本页未复现。",
+            "engineeringApplicability": "论文在指定 SGLang 版本实现，并与调好块长的 PP 基线比较；迁移时需重验预测器、KV 水位、批量边界和请求尾延迟。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "hwang-design",
+              "section": "原始论文 §4.1–4.2、图 6–7，印刷页 1808–1810",
+              "quoteExcerpt": "中文归纳（非逐字引文）：动态分块受双重延迟预算约束；Decode 再平衡暂缓并恢复请求，减少阶段等待。",
+              "metrics": [
+                "greedy / predictive 动态分块",
+                "延迟调度会增加部分请求的等待"
+              ],
+              "sourceUrl": "https://www.usenix.org/system/files/osdi26-hwang.pdf#page=7"
+            },
+            {
+              "refId": "hwang-eval",
+              "section": "原始论文 §5.1–5.2.4、图 9/13，印刷页 1810–1815",
+              "quoteExcerpt": "中文归纳（非逐字引文）：与 PPstatic 的比较保留负载及分位数；Decode 再平衡的整体收益伴随部分请求的 TPOT 代价。",
+              "metrics": [
+                "AzureConv：P90 TPOT 最多 −35%，E2E 最多 −31%",
+                "合成 Decode-heavy：DS 的 P99 TPOT +15%",
+                "goodput 使用 P90 双 SLO"
+              ],
+              "sourceUrl": "https://www.usenix.org/system/files/osdi26-hwang.pdf#page=10"
+            }
+          ]
+        }
+      ],
+      "prs": [],
+      "relations": [
+        {
+          "cardIds": [
+            "paper-agrawal2024sarathi",
+            "paper-hwang2026pipeline"
+          ],
+          "summary": "两篇论文都通过缩小微批工作量差异减少跨阶段空泡。Sarathi-Serve 侧重预算内的分块与混合组批；2026 年工作增加动态块长和 Decode 再平衡。硬件、引擎和负载不同，本页只对照机制与条件，不直接排列性能高低。"
         }
       ]
     }
