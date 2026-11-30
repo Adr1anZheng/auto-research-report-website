@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { ArrowRight, BookOpen, CircleCheck, Cpu, GitBranch, Layers, Network, Timer } from "lucide-react";
+import { ArrowRight, BookOpen, CircleCheck, Cpu, GitBranch, Network, Timer } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
-  PIPELINE_PATH, PIPELINE_PROBLEMS, buildPipelineSchedule, pipelineScenarios,
-  type PipelineScenario, type PipelineTask,
+  PIPELINE_PATH, buildPipelineSchedule, getPipelineCategoryProblems, pipelineCategoryHref, pipelineScenarios,
+  type PipelineCategory, type PipelineScenario, type PipelineTask,
 } from "./pipeline-reordering";
 
 function Timeline({ overlap, compute, communication, penalty, scale }: { overlap: boolean; compute: number; communication: number; penalty: number; scale: number }) {
@@ -99,33 +99,73 @@ function PipelineBufferFigure() {
   </section>;
 }
 
-export default function PipelineReorderingGuide() {
-  return <div className="pipeline-guide">
-    <section className="pipeline-intro">
-      <p className="pipeline-eyebrow">PIPELINE REORDERING · 导引</p>
-      <h2>算子没有少算，<br className="pipeline-desktop-break" />等待能不能更少？</h2>
-      <p>一次推理要经过主机准备、设备计算和跨卡通信。流水线重排先找出哪些工作相互依赖，再把已经就绪、可以独立推进的工作安排到等待区间，缩短整步的完成时间。</p>
-      <div className="pipeline-principles">
-        <span><CircleCheck size={17} aria-hidden="true" /> 保留数据依赖</span>
-        <span><GitBranch size={17} aria-hidden="true" /> 调整执行时机</span>
-        <span><Layers size={17} aria-hidden="true" /> 核对资源与状态</span>
+function PipelineHostDeviceFigure() {
+  return <section className="pipeline-experiment" aria-labelledby="pipeline-host-device-title">
+    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">跨轮衔接示意</p><h3 id="pipeline-host-device-title">本步在设备执行，主机准备下一步</h3></div><Cpu size={25} aria-hidden="true" /></header>
+    <figure className="pipeline-host-figure" aria-label="主机准备与设备执行跨轮交叠示意">
+      <div className="pipeline-process-row"><strong>主机</strong><span>准备第 N 步输入</span><span>准备第 N+1 步可提前完成的输入</span></div>
+      <div className="pipeline-process-row"><strong>设备</strong><span className="pipeline-process-wait">等待输入</span><span>执行第 N 步</span></div>
+      <figcaption>后半段表示主机准备与设备执行可以交叠。设备执行完第 N 步后，仍要等待第 N+1 步的全部必要输入就绪。方块宽度不代表实测时间。</figcaption>
+    </figure>
+  </section>;
+}
+
+function PipelineOperatorFigure() {
+  return <section className="pipeline-experiment" aria-labelledby="pipeline-operator-title">
+    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">设备内依赖与资源示意</p><h3 id="pipeline-operator-title">先确认独立，再核对是否争用同一资源</h3></div><GitBranch size={25} aria-hidden="true" /></header>
+    <figure className="pipeline-operator-figure" aria-label="算子数据依赖与共享设备资源示意">
+      <div className="pipeline-operator-chains">
+        <div><span>算子 A</span><ArrowRight size={18} aria-hidden="true" /><span>算子 B：依赖 A</span></div>
+        <div><span>独立算子 C</span><span className="pipeline-process-wait">可与 A 交错发射</span></div>
       </div>
+      <div className="pipeline-shared-resource"><strong>A 与 C 共用设备资源</strong><span>执行单元 · 寄存器 · 存储带宽</span></div>
+      <figcaption>B 必须等 A 的结果；C 没有该数据依赖，但与 A 并发时仍可能降速。发射顺序和资源预算要一起核对。</figcaption>
+    </figure>
+    <p className="pipeline-model-note">计算通信重叠也可能产生设备内争用，可在<Link to={pipelineCategoryHref("compute-communication", "guide")}>计算与通信流水的交互图</Link>中切换“资源争用”观察这一现象。</p>
+  </section>;
+}
+
+function PipelineStageFigure() {
+  return <section className="pipeline-experiment" aria-labelledby="pipeline-stage-title">
+    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">相邻阶段推进示意</p><h3 id="pipeline-stage-title">前一阶段处理 B，后一阶段处理 A</h3></div><Network size={25} aria-hidden="true" /></header>
+    <figure className="pipeline-stage-figure" aria-label="两个微批在相邻设备阶段同时推进示意">
+      <div className="pipeline-stage"><strong>设备 1 · 阶段 1</strong><span>微批 B 的计算</span><small>微批 A 的输出已发送</small></div>
+      <div className="pipeline-stage-transfer"><ArrowRight size={24} aria-hidden="true" /><span>按微批匹配传输</span></div>
+      <div className="pipeline-stage"><strong>设备 2 · 阶段 2</strong><span>微批 A 的计算</span><small>收到 B 后再处理 B</small></div>
+      <figcaption>两个设备可以同时处理不同微批；每个微批仍按阶段顺序推进。阶段耗时不均会带来等待，消息和有效行还需正确匹配。这是执行过程示意，不是硬件性能结果。</figcaption>
+    </figure>
+    <p className="pipeline-model-note">集合通信还要求同组参与方按约定推进，与这里的阶段间传输分别核对。</p>
+  </section>;
+}
+
+export default function PipelineReorderingGuide({ category }: { category: PipelineCategory }) {
+  const problems = getPipelineCategoryProblems(category);
+  return <div className="pipeline-guide" aria-label={category.title + "导引"}>
+    <section className="pipeline-intro">
+      <p className="pipeline-eyebrow">PIPELINE REORDERING · 本类导引</p>
+      <h2>{category.title}</h2>
+      <p className="pipeline-guide-question">{category.question}</p>
+      <p>{category.introduction}</p>
+      <ul className="pipeline-guide-methods">{category.methods.map(method => <li key={method}><CircleCheck size={17} aria-hidden="true" /><span>{method}</span></li>)}</ul>
+      <p className="pipeline-model-note"><strong>采用前核对：</strong>{category.boundary}</p>
     </section>
 
-    <PipelineDependencyFigure />
-    <PipelineOverlapExperiment />
-    <PipelineBufferFigure />
+    {category.id === "host-device" && <><PipelineHostDeviceFigure /><PipelineBufferFigure /></>}
+    {category.id === "compute-communication" && <><PipelineDependencyFigure /><PipelineOverlapExperiment /></>}
+    {category.id === "operator" && <PipelineOperatorFigure />}
+    {category.id === "cross-device" && <PipelineStageFigure />}
 
     <section aria-labelledby="pipeline-questions-title">
-      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">专题问题地图</p><h3 id="pipeline-questions-title">从哪里等，追到为什么等</h3></div></header>
-      <div className="pipeline-question-grid">{PIPELINE_PROBLEMS.map(problem => <Link
+      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">从本类导引进入具体问题</p><h3 id="pipeline-questions-title">{category.title}有哪些问题与进展？</h3></div><Link to={pipelineCategoryHref(category.id, "analysis")}>查看本类剖析</Link></header>
+      <p className="pipeline-category-coverage">{category.coverage}</p>
+      <div className="pipeline-question-grid">{problems.map(problem => <Link
         className="pipeline-question-card" key={problem.id}
-        to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id}
+        to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id + "&category=" + category.id}
       ><span className="pipeline-question-tag">{problem.shortTitle}</span><h4>{problem.title}</h4><p>{problem.gap.keyTakeaway}</p><span className="pipeline-question-meta">{problem.papers.length > 0 && (problem.papers.length + " 篇论文 · ")}{problem.prs.length} 条 PR<span>查看剖析</span></span></Link>)}</div>
     </section>
 
     <section className="pipeline-boundaries" aria-labelledby="pipeline-boundaries-title">
-      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">从图示走向真实系统</p><h3 id="pipeline-boundaries-title">每次重排，都要同时回答三个问题</h3></div></header>
+      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">贯穿四类的正确性与收益约束</p><h3 id="pipeline-boundaries-title">每次重排，都要同时回答三个问题</h3></div></header>
       <div className="pipeline-boundary-grid">
         <article><h4>输入真的就绪了吗？</h4><p>消费者只能读取本步已完成的结果。主机提前构建下一步时，前一步尚在上传的元数据也必须继续保留。</p></article>
         <article><h4>资源足够同时执行吗？</h4><p>计算和通信可能争用执行单元与带宽。对比串行、只拆批、拆批并重叠，才能区分隐藏等待与并发降速。</p></article>
@@ -134,7 +174,7 @@ export default function PipelineReorderingGuide() {
     </section>
 
     <aside className="pipeline-reading-note">
-      <BookOpen size={21} aria-hidden="true" /><div><h3>与图重放结合看</h3><p>图重放复用捕获的任务和依赖，减少重复提交；流水线重排关注任务何时执行、怎样交叠。把重排计划放进图中，还要核对捕获能力、动态状态与流间依赖。</p><Link to="/topics/aclgraph">阅读 ACL Graph 导引</Link><Link to={PIPELINE_PATH + "?view=analysis"}>进入流水线重排剖析</Link></div>
+      <BookOpen size={21} aria-hidden="true" /><div><h3>与图重放结合看</h3><p>图重放复用捕获的任务和依赖，减少重复提交；流水线重排关注任务何时执行、怎样交叠。把重排计划放进图中，还要核对捕获能力、动态状态与流间依赖。</p><Link to="/topics/aclgraph">阅读 ACL Graph 导引</Link><Link to={pipelineCategoryHref(category.id, "analysis")}>进入本类专题剖析</Link></div>
     </aside>
   </div>;
 }

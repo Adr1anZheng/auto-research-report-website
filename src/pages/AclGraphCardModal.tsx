@@ -18,6 +18,7 @@ export type AclGraphCardModalProps = {
   entry: AclGraphModalEntry;
   problemCardTotal: number;
   globalCardTotal: number;
+  globalScopeLabel?: string;
   navScope: AclGraphModalNavScope;
   onNavScopeChange: (scope: AclGraphModalNavScope) => void;
   previous?: AclGraphModalEntry;
@@ -63,7 +64,7 @@ function FieldGrid({ fields }: { fields: readonly (readonly [string, string])[] 
 
 export default function AclGraphCardModal({
   entry, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
-  previous, next, onSelectEntry, onClose,
+  previous, next, onSelectEntry, onClose, globalScopeLabel = "全专题",
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -71,7 +72,7 @@ export default function AclGraphCardModal({
   const problemNumber = String(problem.index).padStart(2, "0");
   const position = navScope === "problem"
     ? `问题 ${problemNumber} · 第 ${entry.problemCardIndex + 1} / ${problemCardTotal} 张`
-    : `全专题 · 第 ${entry.globalIndex + 1} / ${globalCardTotal} 张`;
+    : `${globalScopeLabel} · 第 ${entry.globalIndex + 1} / ${globalCardTotal} 张`;
   const venueBadge = card.kind === "paper" ? getVenueBadge(card.venueTier, card.venueName) : null;
   const arxivUrl = card.kind === "paper" && card.arxivId ? safeAnalysisUrl(`https://arxiv.org/abs/${card.arxivId}`) : undefined;
   const sourceUrl = safeAnalysisUrl(card.url) ?? arxivUrl;
@@ -252,7 +253,7 @@ export default function AclGraphCardModal({
         <div className="acl-modal-controls">
           <div className="acl-scope-toggle" role="group" aria-label="卡片切换范围">
             <button type="button" aria-pressed={navScope === "problem"} onClick={() => onNavScopeChange("problem")}>本问题内</button>
-            <button type="button" aria-pressed={navScope === "global"} onClick={() => onNavScopeChange("global")}>全专题</button>
+            <button type="button" aria-pressed={navScope === "global"} onClick={() => onNavScopeChange("global")}>{globalScopeLabel}</button>
           </div>
           <span className="acl-modal-readout" aria-live="polite">{position}</span>
           <small className="acl-modal-keyboard-hint">← / → 切换 · Esc 关闭</small>

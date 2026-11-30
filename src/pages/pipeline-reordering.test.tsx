@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import TopicPages from "./TopicPages";
 import PipelineReorderingTopic from "./PipelineReorderingTopic";
 import {
-  PIPELINE_PATH, PIPELINE_PROBLEMS, buildPipelineSchedule, pipelineStats, resolvePipelineSearch,
+  PIPELINE_PATH, PIPELINE_PROBLEMS, PIPELINE_CATEGORIES, buildPipelineSchedule, pipelineCategoryHref, pipelineStats, resolvePipelineSearch,
 } from "./pipeline-reordering";
 import { validateAclGraphProblems } from "./aclgraph-analysis";
 import { computeCommandSearchResults } from "../shell/CommandSearchModal";
@@ -42,6 +42,43 @@ describe("pipeline schedule teaching model", () => {
 });
 
 describe("pipeline evidence and navigation", () => {
+  it("partitions the existing problems and materials into the same four guide and analysis categories", () => {
+    expect(PIPELINE_CATEGORIES).toHaveLength(4);
+    const assigned = PIPELINE_CATEGORIES.flatMap(category => category.problemIds);
+    expect([...assigned].sort()).toEqual(PIPELINE_PROBLEMS.map(problem => problem.id).sort());
+    let cardCount = 0;
+    for (const category of PIPELINE_CATEGORIES) {
+      const guide = render(pipelineCategoryHref(category.id, "guide"));
+      const analysis = render(pipelineCategoryHref(category.id, "analysis"));
+      expect(guide).toContain('aria-label="' + category.title + '导引"');
+      expect(analysis).toContain(category.title + "：问题与进展");
+      for (const problem of PIPELINE_PROBLEMS) {
+        expect(analysis.includes('id="problem-' + problem.id + '"')).toBe(category.problemIds.includes(problem.id));
+      }
+      for (const view of [guide, analysis]) {
+        expect(view).toContain('href="' + pipelineCategoryHref(category.id, "guide").replaceAll("&", "&amp;") + '"');
+        expect(view).toContain('href="' + pipelineCategoryHref(category.id, "analysis").replaceAll("&", "&amp;") + '"');
+      }
+      cardCount += (analysis.match(/data-card-id=/g) ?? []).length;
+    }
+    expect(cardCount).toBe(pipelineStats.totalCards);
+    expect(render(pipelineCategoryHref("cross-device", "guide"))).toContain("流水阶段调度、空泡与负载均衡尚待补充");
+    expect(render(pipelineCategoryHref("compute-communication", "guide"))).toContain("教学模型");
+  });
+
+  it("lets a valid card or problem determine its category, and rejects an unknown category", () => {
+    const card = resolvePipelineSearch(new URLSearchParams("category=operator&card=pr-vllm-66052"));
+    expect(card.category.id).toBe("host-device");
+    expect(card.params.get("category")).toBe("host-device");
+    expect(card.params.get("problem")).toBe("host-buffer");
+    const problem = resolvePipelineSearch(new URLSearchParams("category=operator&problem=microbatch"));
+    expect(problem.category.id).toBe("compute-communication");
+    const unknown = resolvePipelineSearch(new URLSearchParams("view=analysis&category=unknown"));
+    expect(unknown.category.id).toBe("host-device");
+    expect(unknown.params.toString()).toBe("view=analysis");
+  });
+
+
   it("keeps evidence identities and valid problem-to-material relationships", () => {
     expect(validateAclGraphProblems(PIPELINE_PROBLEMS)).toEqual([]);
     const cards = PIPELINE_PROBLEMS.flatMap(p => [...p.papers, ...p.prs]);
@@ -95,15 +132,20 @@ describe("pipeline evidence and navigation", () => {
     expect(evidence).toContain("冻结综述摘要（非原始 PR 的逐字引文）");
     expect(html).not.toContain("现有工作局限</h3>");
     expect(html).not.toContain("研究机会（Research Gap）");
-    for (const problem of PIPELINE_PROBLEMS) for (const relation of problem.relations) for (const id of relation.cardIds) {
-      expect(html).toContain("problem=" + problem.id + "&amp;card=" + id);
+    for (const category of PIPELINE_CATEGORIES) {
+      const categoryHtml = render(pipelineCategoryHref(category.id, "analysis"));
+      for (const problem of PIPELINE_PROBLEMS.filter(p => category.problemIds.includes(p.id))) {
+        for (const relation of problem.relations) for (const id of relation.cardIds) {
+          expect(categoryHtml).toContain("problem=" + problem.id + "&amp;card=" + id);
+        }
+      }
     }
   });
 
   it("serves the static topic even when the generated topic index is unavailable", () => {
     const html = renderToStaticMarkup(<MemoryRouter initialEntries={[PIPELINE_PATH]}><Routes><Route path="/topics/:topicId" element={<TopicPages error="index unavailable" />} /></Routes></MemoryRouter>);
     expect(html).toContain("流水线重排专题分区");
-    expect(html).toContain("教学模型");
+    expect(html).toContain("主机准备与设备执行跨轮交叠示意");
     expect(html).not.toContain("暂无可用的专题索引");
   });
 

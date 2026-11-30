@@ -90,9 +90,11 @@ export default function AclGraphAnalysis({
   testId = "aclgraph-analysis",
   problemLabels,
   renderProblemFooter,
+  globalScopeLabel,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
   problemLabels?: Partial<ProblemLabels>;
+  globalScopeLabel?: string;
   renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;
 }) {
   const labels: ProblemLabels = {
@@ -252,6 +254,7 @@ export default function AclGraphAnalysis({
       entry={activeEntry}
       problemCardTotal={activeEntry.problem.papers.length + activeEntry.problem.prs.length}
       globalCardTotal={stats.totalCards}
+      globalScopeLabel={globalScopeLabel}
       navScope={navScope}
       onNavScopeChange={setNavScope}
       previous={previous}
