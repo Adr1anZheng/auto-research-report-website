@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .github import GitHubClient, GitHubUnavailable
 from .models import SECRET, AuthError, CurrentMember, GitHubIdentity, github_login, safe_return_to
+from .rate_limit import BoundedRateLimiter
 from .security import AuthSecurityMiddleware, check_csrf, check_host, cookie, csrf_token
 
 
@@ -95,8 +96,42 @@ class AuthService:
         self.config = config
         self.store = store
         self.github = github if github is not None else GitHubClient(config)
+        # Each process permits at most ten full per-key windows across rotating keys.
+        self._rate_limits = {
+            name: BoundedRateLimiter(
+                limit,
+                config.rate_limit_window_seconds,
+                max_keys=config.rate_limit_max_keys,
+                global_limit=limit * 10,
+                clock=self.store.clock,
+            )
+            for name, limit in (
+                ("login", config.oauth_login_rate_limit),
+                ("callback", config.oauth_callback_rate_limit),
+                ("invalid_callback", config.oauth_invalid_callback_rate_limit),
+                ("resolve", config.admin_resolve_rate_limit),
+            )
+        }
         self.initialized = False
         self.router = self._router()
+
+    def reset_rate_limits(self):
+        for limiter in self._rate_limits.values():
+            limiter.reset()
+
+    def _check_rate_limit(self, name, key):
+        allowed, retry_after = self._rate_limits[name].check(key)
+        if not allowed:
+            raise AuthError(
+                429,
+                "rate_limited",
+                "请求过于频繁，请稍后重试。",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    @staticmethod
+    def _client_key(request):
+        return (request.client.host if request.client else None) or "unknown"
 
     def initialize(self):
         self.store.initialize()
@@ -139,26 +174,33 @@ class AuthService:
             samesite="lax",
         )
 
-    def authenticate_request(self, request):
+    def authenticate_request(self, request, *, touch=True):
         self.ensure_available(request)
         token = cookie(request, self._name("session"))
         if token is None:
             raise AuthError(401, "authentication_required", "请使用 GitHub 登录。")
-        member, expires_at = self.store.authenticate(token, self.config.session_idle_seconds)
+        member, expires_at = self.store.authenticate(
+            token,
+            self.config.session_idle_seconds,
+            touch=touch,
+            touch_interval_seconds=self.config.session_touch_interval_seconds,
+        )
         return member, expires_at, token
 
-    def _failure(self, code, return_to, login=None):
+    async def _failure(self, request, code, return_to, login=None, *, clear_session=False):
+        self._check_rate_limit("invalid_callback", self._client_key(request))
         response = RedirectResponse(
             safe_return_to(return_to, self.config.login_return_path), status_code=303
         )
         self._set_cookie(
             response,
             "notice",
-            self.store.notice(code, login, self.config.notice_seconds),
+            await asyncio.to_thread(self.store.notice, code, login, self.config.notice_seconds),
             self.config.notice_seconds,
         )
         self._clear_cookie(response, "oauth")
-        self._clear_cookie(response, "session")
+        if clear_session:
+            self._clear_cookie(response, "session")
         return response
 
     def _router(self):
@@ -167,14 +209,19 @@ class AuthService:
         @router.get("/auth/github/login")
         async def login(request: Request):
             self.ensure_available(request)
-            previous = cookie(request, self._name("session"))
-            if previous:
-                self.store.revoke(previous)
+            self._check_rate_limit("login", self._client_key(request))
             state, binding, verifier = (secrets.token_urlsafe(32) for _ in range(3))
             return_to = safe_return_to(
                 request.query_params.get("return_to"), self.config.login_return_path
             )
-            self.store.begin_oauth(state, binding, verifier, return_to, self.config.oauth_seconds)
+            await asyncio.to_thread(
+                self.store.begin_oauth,
+                state,
+                binding,
+                verifier,
+                return_to,
+                self.config.oauth_seconds,
+            )
             challenge = (
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
                 .decode("ascii")
@@ -184,39 +231,60 @@ class AuthService:
                 self.github.authorization_url(state, challenge), status_code=302
             )
             self._set_cookie(response, "oauth", binding, self.config.oauth_seconds)
-            self._clear_cookie(response, "session")
             self._clear_cookie(response, "notice")
             return response
 
         @router.get("/auth/github/callback")
         async def callback(request: Request):
             self.ensure_available(request)
+            self._check_rate_limit("callback", self._client_key(request))
             return_to = self.config.login_return_path
+            previous = cookie(request, self._name("session"))
             binding = cookie(request, self._name("oauth"))
             states = request.query_params.getlist("state")
+            if not binding and previous:
+                # An unsolicited navigation must not change an existing browser session.
+                return RedirectResponse(
+                    safe_return_to(return_to, self.config.login_return_path), status_code=303
+                )
             if not binding or len(states) != 1 or not SECRET.fullmatch(states[0]):
-                return self._failure("oauth_failed", return_to)
+                return await self._failure(request, "oauth_failed", return_to)
             try:
-                verifier, return_to = self.store.consume_oauth(states[0], binding)
-                codes = request.query_params.getlist("code")
-                if (
-                    request.query_params.getlist("error")
-                    or len(codes) != 1
-                    or not 1 <= len(codes[0]) <= 1024
-                    or not codes[0].isascii()
-                    or any(ord(c) < 33 or ord(c) > 126 for c in codes[0])
-                ):
-                    return self._failure("oauth_failed", return_to)
+                verifier, return_to = await asyncio.to_thread(
+                    self.store.consume_oauth, states[0], binding
+                )
+            except AuthError as error:
+                return await self._failure(request, error.detail["code"], return_to)
+            codes = request.query_params.getlist("code")
+            if (
+                request.query_params.getlist("error")
+                or len(codes) != 1
+                or not 1 <= len(codes[0]) <= 1024
+                or not codes[0].isascii()
+                or any(ord(c) < 33 or ord(c) > 126 for c in codes[0])
+            ):
+                return await self._failure(request, "oauth_failed", return_to)
+            try:
                 identity = await self.github.identity_from_code(codes[0], verifier)
                 if not isinstance(identity, GitHubIdentity):
                     raise GitHubUnavailable()
-                token = self.store.create_session(identity, self.config.session_absolute_seconds)
-            except AuthError as error:
-                return self._failure(
-                    error.detail["code"], return_to, error.detail.get("github_login")
-                )
             except GitHubUnavailable:
-                return self._failure("github_unavailable", return_to)
+                return await self._failure(request, "github_unavailable", return_to)
+            try:
+                token = await asyncio.to_thread(
+                    self.store.create_session,
+                    identity,
+                    self.config.session_absolute_seconds,
+                    previous_token=previous,
+                )
+            except AuthError as error:
+                return await self._failure(
+                    request,
+                    error.detail["code"],
+                    return_to,
+                    error.detail.get("github_login"),
+                    clear_session=True,
+                )
             response = RedirectResponse(return_to, status_code=303)
             self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
             self._clear_cookie(response, "oauth")
@@ -228,7 +296,7 @@ class AuthService:
             self.ensure_available(request)
             notice = cookie(request, self._name("notice"))
             if notice:
-                value = self.store.consume_notice(notice)
+                value = await asyncio.to_thread(self.store.consume_notice, notice)
                 if value:
                     code, login = value
                     messages = {
@@ -244,7 +312,7 @@ class AuthService:
                     response = JSONResponse({"detail": detail}, status_code=status)
                     self._clear_cookie(response, "notice")
                     return response
-            member, expires_at, token = self.authenticate_request(request)
+            member, expires_at, token = await asyncio.to_thread(self.authenticate_request, request)
             return JSONResponse(
                 {
                     "authenticated": True,
@@ -259,14 +327,16 @@ class AuthService:
 
         @router.post("/api/session/logout", status_code=204)
         async def logout(request: Request, member: CurrentMember = Depends(require_member)):
-            self.store.revoke(cookie(request, self._name("session")))
+            await asyncio.to_thread(self.store.revoke, cookie(request, self._name("session")))
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response
 
         @router.post("/api/session/logout-all", status_code=204)
         async def logout_all(request: Request, member: CurrentMember = Depends(require_member)):
-            self.store.revoke(cookie(request, self._name("session")), all_sessions=True)
+            await asyncio.to_thread(
+                self.store.revoke, cookie(request, self._name("session")), all_sessions=True
+            )
             response = Response(status_code=204)
             self._clear_cookie(response, "session")
             return response
@@ -277,10 +347,13 @@ class AuthService:
             limit: int = Query(100, ge=1, le=100),
             offset: int = Query(0, ge=0, le=1000000),
         ):
-            return self.store.list_members(member.user_id, limit=limit, offset=offset)
+            return await asyncio.to_thread(
+                self.store.list_members, member.user_id, limit=limit, offset=offset
+            )
 
         @router.post("/api/admin/members/resolve")
         async def resolve(request: Request, member: CurrentMember = Depends(require_admin)):
+            self._check_rate_limit("resolve", member.user_id)
             body = await _body(request, _Resolve)
             try:
                 identity = await self.github.resolve_identity(body.github_login)
@@ -290,7 +363,9 @@ class AuthService:
                 raise AuthError(
                     503, "github_unavailable", "GitHub 身份查询失败，请稍后重试。"
                 ) from None
-            token = self.store.invitation(member.user_id, identity, self.config.invitation_seconds)
+            token = await asyncio.to_thread(
+                self.store.invitation, member.user_id, identity, self.config.invitation_seconds
+            )
             return {
                 "identity": identity.public(),
                 "confirmation_token": token,
@@ -301,8 +376,10 @@ class AuthService:
         async def admit(request: Request, member: CurrentMember = Depends(require_admin)):
             body = await _body(request, _Confirm)
             return {
-                "member": self.store.admit(
-                    member.user_id, body.confirmation_token, self.config
+                "member": (
+                    await asyncio.to_thread(
+                        self.store.admit, member.user_id, body.confirmation_token, self.config
+                    )
                 ).public()
             }
 
@@ -314,6 +391,12 @@ class AuthService:
             changes = body.model_dump(exclude_unset=True)
             if not changes:
                 raise AuthError(422, "input_invalid", "请选择需要修改的资格或额度。")
-            return {"member": self.store.update_member(member.user_id, user_id, changes).public()}
+            return {
+                "member": (
+                    await asyncio.to_thread(
+                        self.store.update_member, member.user_id, user_id, changes
+                    )
+                ).public()
+            }
 
         return router

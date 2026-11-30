@@ -13,11 +13,16 @@ SECRET = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 class AuthError(HTTPException):
     """Only fixed, safe messages may cross the HTTP boundary."""
 
-    def __init__(self, status_code, code, message, **safe_fields):
+    def __init__(self, status_code, code, message, *, headers=None, **safe_fields):
+        headers = {key.lower(): value for key, value in (headers or {}).items()}
+        cache = headers.pop("cache-control", "")
+        vary = headers.pop("vary", "")
+        headers["Cache-Control"] = ", ".join(filter(None, (cache, "no-store")))
+        headers["Vary"] = ", ".join(filter(None, (vary, "Cookie")))
         super().__init__(
             status_code,
             {"code": code, "message": message, **safe_fields},
-            headers={"Cache-Control": "no-store", "Vary": "Cookie"},
+            headers=headers,
         )
 
 
@@ -66,7 +71,30 @@ class AuthConfig:
     default_active_job_limit: int = 1
     login_return_path: str = "/research"
 
+    session_touch_interval_seconds: int = 120
+    rate_limit_window_seconds: int = 60
+    rate_limit_max_keys: int = 4096
+    oauth_login_rate_limit: int = 30
+    oauth_callback_rate_limit: int = 60
+    oauth_invalid_callback_rate_limit: int = 20
+    admin_resolve_rate_limit: int = 30
+
     def __post_init__(self):
+        if (
+            type(self.session_touch_interval_seconds) is not int
+            or self.session_touch_interval_seconds < 0
+        ):
+            raise ValueError("invalid session touch interval")
+        for value in (
+            self.rate_limit_window_seconds,
+            self.rate_limit_max_keys,
+            self.oauth_login_rate_limit,
+            self.oauth_callback_rate_limit,
+            self.oauth_invalid_callback_rate_limit,
+            self.admin_resolve_rate_limit,
+        ):
+            if type(value) is not int or value <= 0:
+                raise ValueError("rate limits must be positive integers")
         parsed = urlsplit(self.workbench_origin)
         if (
             not parsed.hostname
