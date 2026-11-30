@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-访问终端打印的地址（默认 http://127.0.0.1:5173/）。首页按推理环节展示真实日报中的 PR，点击「日报档案」可阅读已发布的日报。历史 Word 原件在 [GitHub Release](https://github.com/intellistream/auto-research-report-website/releases/tag/word-report-preview-20261023-20261108) 提供下载。
+访问终端打印的地址（默认 http://127.0.0.1:5173/ ） 。首页按推理环节展示真实日报中的 PR，点击「日报档案」可阅读已发布的日报。历史 Word 原件在 [GitHub Release](https://github.com/intellistream/auto-research-report-website/releases/tag/word-report-preview-20261023-20261108) 提供下载。
 
 `npm test` 验证版本、日期、正文、身份、图覆盖、安全链接、产物哈希和运行身份；`npm run build` 执行 TypeScript 检查及静态构建。静态结果在 `dist/`，用 `npm run preview` 预览，不能双击 `index.html` 代替 HTTP 服务。使用 HashRouter，刷新与深链接无需额外的服务器回退配置。
 
