@@ -8,6 +8,19 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 
+const allowedWebsiteOrigins = new Set([
+  "https://github.com/intellistream/auto-research-report-website.git",
+  "https://github.com/intellistream/auto-research-report-website",
+  "git@github.com:intellistream/auto-research-report-website.git",
+  "git@github.com:intellistream/auto-research-report-website",
+  "ssh://git@github.com/intellistream/auto-research-report-website.git",
+  "ssh://git@github.com/intellistream/auto-research-report-website",
+]);
+
+export function isAllowedWebsiteOrigin(origin) {
+  return typeof origin === "string" && allowedWebsiteOrigins.has(origin);
+}
+
 export async function sealBuild(directory, sourceCommit) {
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error("A full reviewed Git SHA is required.");
   const files = {};
@@ -38,8 +51,9 @@ export async function buildWorkbench(output) {
   if (!path.isAbsolute(output) || path.parse(output).root === output) throw new Error("Use a dedicated absolute output directory.");
   try { await lstat(output); throw new Error("The output must not already exist; artifacts are immutable."); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
-  const origin = execFileSync("git", ["remote", "get-url", "origin"], { cwd: root, encoding: "utf8" }).trim();
-  if (origin !== "https://github.com/intellistream/auto-research-report-website.git") throw new Error("Unexpected website repository origin.");
+  // Remove only Git's output newline; whitespace in the configured URL remains invalid.
+  const origin = execFileSync("git", ["remote", "get-url", "origin"], { cwd: root, encoding: "utf8" }).replace(/\n$/, "");
+  if (!isAllowedWebsiteOrigin(origin)) throw new Error("Unexpected website repository origin.");
   const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim();
   if (dirty) throw new Error("Commit or isolate source changes before building a versioned workbench.");
   const source = await readFile(path.join(root, "src/pages/ResearchQuery.tsx"), "utf8");

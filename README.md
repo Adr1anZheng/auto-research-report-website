@@ -7,6 +7,8 @@
 账号、准入、两个上限、唯一用量账本、研究/多报告归属及全部读取权限均由网站后端校验。
 本仓库另含独立执行包 engine/src/research_execution，只接受网站服务器的受信执行请求，浏览器不直连引擎。
 执行包复用固定且未修改的日报原研究程序；独立安装、运行及迁移来源见 [engine/README.md](engine/README.md)。
+日报程序固定为 `intellistream/auto-research-report@0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936`。
+Website 与执行包使用独立 Python 环境；实际双 TCP 集成以 `RESEARCH_ENGINE_PYTHON` 指向执行包环境。
 
 独立安装、运行、内部契约及保留现有数据/会话的安全迁移步骤见[server/README.md](server/README.md)。
 前端继续使用根目录Node22工具链；Python网站后端无需安装SAGE或导入上游账号包。
@@ -35,8 +37,10 @@ npm run dev
 
 公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
 GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
-多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验，管理员没有
-普通本人入口读取他人正文的旁路；明确的管理员只读入口可查看保留范围内未删除的内容。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
+多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
+始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
+在线/冷归档报告的监督读取，不提供管理员修改/删除他人内容的旁路，所有者删除立即对所有角色生效。
+Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
 
 工作台的独立安装、配置检查、运行和迁移步骤见 [server/README.md](server/README.md)，
 前端构建与发布边界见 [docs/workbench-release.md](docs/workbench-release.md)。使用
@@ -135,7 +139,17 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-`.github/workflows/pages.yml` 在 `main` 上执行 `npm ci → npm test → npm run build`，并部署到 GitHub Pages；PR 只做检查不部署。
+[Website](.github/workflows/pages.yml) 的发布链为 `backend → build → sync → deploy`：
+独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
+在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
+`deploy` 仍可执行。网站与本仓库引擎的集成测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
+不会成为公开网站或日报发布的依赖。
+
+Phase 0 的唯一演进基线、域名/权限/隐私边界和后续存储/Agent 接口见
+[基线与收敛契约](docs/contracts/baseline-and-convergence.md)、
+[域名、认证与隐私契约](docs/contracts/domain-auth-rbac-privacy.md)、
+[存储与 Agent 契约](docs/contracts/storage-and-agent-contracts.md)。
 
 首次部署前需在仓库 Settings → Pages → Source 选择 “GitHub Actions”。项目站点地址为 `https://intellistream.github.io/auto-research-report-website/`，因此构建时把 `VITE_BASE_PATH` 设为 `/<repo>/`；改用自定义域名时改为 `/`。
 
@@ -180,7 +194,25 @@ npm run build
 
 ### 工作流发布
 
-上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`，授权范围为上游仓库的 Actions 读取。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。
+网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`；
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml)（**Website**）中的日报运行验证与产物下载
+需要该 token 对上游仓库的 **`Actions: read`** 权限。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+
+独立且不阻塞发布的 [`.github/workflows/engine-integration.yml`](.github/workflows/engine-integration.yml)
+（**Engine Integration**）安装本仓库的 `./engine[dev]`，并将固定且未修改的日报程序
+`intellistream/auto-research-report@0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936` checkout 到 `.test-producer`，
+因此同一 token 还须具有上游仓库的 **`Contents: read`** 权限；只有 `Actions: read` 不足以跨仓库 checkout。
+网站 `server[dev]` 安装在 `.backend-venv`；`.test-producer[api]` 与 `./engine[dev]` 安装在独立的
+`.engine-venv`。两个环境分别执行 `pip check` 并校验包隔离；执行包环境另运行 `verify_producer()`。
+实际双 TCP 测试通过
+`RESEARCH_ENGINE_PYTHON` 使用执行包环境。
+可手动运行；同仓库 PR 自动运行仅在 `vars.ENABLE_ENGINE_INTEGRATION == 'true'` 时启用，
+且只关注 `engine/**`、`server/**` 与该工作流路径；fork PR 跳过此集成 job。
+被启用的检查缺少 token 或权限不足时会明确报错，不会静默漏测。
+此可选检查不得设为公开发布的必需门禁；`pages.yml` 的 `backend → build → sync → deploy` 与它解耦，
+缺少 `Contents: read` 不阻塞公开网站/日报发布。独立 `backend` job 无需上游 token 或
+`RESEARCH_ENGINE_PYTHON`，显式排除 `server/tests/test_site_engine_integration.py`。
 
 复核完成后，在网站仓库的 **Website** 工作流中选择 `main` 并手动运行，填入上游 `source_run_id`、`report_day` 和已核对的 `reviewed_sha256`。三项均留空时执行网站常规重建。工作流只在导入、测试和构建通过后同步档案。同步和 Pages 部署在同一次运行中完成。部署后工作流核对线上版本、当前版 PR 索引和流程图哈希。
 
