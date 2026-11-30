@@ -21,7 +21,7 @@ describe("technical topic directory", () => {
     const cards = renderDirectory(index.topics);
     const paths = [
       "/topics/kv-cache?view=overview", "/topics/aclgraph?view=analysis",
-      "/topics/speculative-decoding?view=report",
+      "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
     ];
     expect(cards).toHaveLength(index.topics.filter(topic => topic.id !== "kv-cache").length + 1);

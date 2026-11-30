@@ -29,7 +29,8 @@ describe("technical topic details", () => {
   it.each([
     ["aclgraph?view=evidence", "专题剖析", 2],
     ["kv-cache?view=evidence&kind=paper", "论文", 4],
-    ["speculative-decoding?view=evidence", "动态报告", 3],
+    ["speculative-decoding?view=evidence", "专题剖析", 2],
+    ["speculative-decoding?view=analysis", "专题剖析", 2],
     ["distributed-inference-control-plane", "总览", 6],
     ["distributed-inference-control-plane?view=guide", "总览", 6],
     ["distributed-inference-control-plane?view=scheduling", "分布式请求调度", 6],
