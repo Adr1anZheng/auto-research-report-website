@@ -19,9 +19,14 @@ import type { Catalog } from "../pages/report-preview-data";
 import CommandSearchModal from "./CommandSearchModal";
 import ResearchAssistant from "./ResearchAssistant";
 import "./shell.css";
+import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
 function getInitialTheme(): "light" | "dark" {
   if (typeof document === "undefined") return "light";
+  try {
+    const saved = localStorage.getItem("sage-research-theme");
+    if (saved === "dark" || saved === "light") return saved;
+  } catch { /* fall back to the document when storage is unavailable */ }
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 }
 
@@ -44,6 +49,9 @@ export default function SiteLayout({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(getInitialTheme);
 
+  useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
+
+  const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
 
@@ -174,6 +182,7 @@ export default function SiteLayout({
             >
               {mobileMenuOpen ? <X size={19} aria-hidden /> : <Menu size={19} aria-hidden />}
             </button>
+            <WorkbenchAccount />
           </div>
         </div>
 
@@ -207,6 +216,8 @@ export default function SiteLayout({
           </nav>
         )}
       </header>
+
+      <WorkbenchSessionNotice />
 
       <div className="docx-workspace site-workspace">
         <main
@@ -310,7 +321,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden} onHide={() => {
+      <ResearchAssistant hidden={assistantHidden || privateResearch} onHide={() => {
         setAssistantHidden(true);
         mainRef.current?.focus({ preventScroll: true });
       }} />

@@ -1,6 +1,20 @@
 # 社区研报网站
 
-展示社区每日研究报告（`auto-research-report` 的产物）。本仓库包含网站前端和已发布的数据快照，实时研究查询由上游调研服务执行。
+## 私人研究工作台后端
+
+本仓库同时交付公开网站前端与独立运行的网站Python后端。公开GitHub Pages只提供公开内容；
+私人工作台由server/src/research_workbench运行，同域提供页面、GitHub回调和浏览器API。
+账号、准入、两个上限、唯一用量账本、研究/多报告归属及全部读取权限均由网站后端校验。
+本仓库另含独立执行包 engine/src/research_execution，只接受网站服务器的受信执行请求，浏览器不直连引擎。
+执行包复用固定且未修改的日报原研究程序；独立安装、运行及迁移来源见 [engine/README.md](engine/README.md)。
+日报程序固定为 `intellistream/auto-research-report@0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936`。
+Website 与执行包使用独立 Python 环境；实际双 TCP 集成以 `RESEARCH_ENGINE_PYTHON` 指向执行包环境。
+
+独立安装、运行、内部契约及保留现有数据/会话的安全迁移步骤见[server/README.md](server/README.md)。
+前端继续使用根目录Node22工具链；Python网站后端无需安装SAGE或导入上游账号包。
+不要将OAuth、内部服务器凭据、SQLite或私人报告放入public、VITE变量或Git。
+
+展示社区每日研究报告（`auto-research-report` 的产物）。本仓库交付公开展示前端与私人研究工作台后端；实际研究生成由受信内部引擎执行。
 
 负责人：Changwu Li / @Li-changwu。日报归档对应 issue #45、#51—#53，支持只读展示和显式导入。三组设计评审、生产接入和发布验收状态以对应 issue 为准。
 
@@ -21,25 +35,22 @@ npm run dev
 
 ### 研究查询
 
-在「研究查询」输入研究方向，选择最近 7、30、90、180 或 365 天，生成包含论文进展、近期 PR 时间线及 Research Gap 的调研报告。完成后可在页内预览、单独打开或下载 HTML。服务提供 PDF 时页面也提供下载，HTML 同样可通过浏览器的打印功能另存为 PDF。
+公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
+GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
+多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
+始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
+在线/冷归档报告的监督读取，不提供管理员修改/删除他人内容的旁路，所有者删除立即对所有角色生效。
+Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
 
-组内模式在当前页显示生成进度和结果。公开模式（`VITE_RESEARCH_MODE=public`）提交后立即提供任务链接，重新打开 `/#/research?task=<任务 UUID>` 可继续查看进度和报告。任务页只读取已有任务，提交新查询使用「发起新调研」。
+工作台的独立安装、配置检查、运行和迁移步骤见 [server/README.md](server/README.md)，
+前端构建与发布边界见 [docs/workbench-release.md](docs/workbench-release.md)。使用
+`node scripts/build-workbench.mjs --output /absolute/new/web` 创建带准确版本回执的工作台，
+再由网站 Python 后端同域提供；普通 `npm run dev` 仍用于公开网站。
 
-本地联调时，先启动上游调研服务，再在网站仓库根目录运行：
-
-```powershell
-$env:RESEARCH_API_PROXY = "http://127.0.0.1:8765"
-npm run dev -- --host 127.0.0.1
-```
-
-打开 `http://127.0.0.1:5173/#/research`。Vite 将 `/api/research` 转发给调研服务。同源部署可通过网关转发此路径。
-
-GitHub Pages 使用独立的 HTTPS 调研服务。将服务地址设为网站仓库的 Actions 变量 `VITE_RESEARCH_API_BASE`，在后端通过 `RESEARCH_ALLOWED_ORIGINS` 放行站点的 Origin（如 `https://lab.sage.org.ai`），再从 `main` 运行 Website 工作流重建页面。GitHub 和模型凭据由后端配置。
-Pages 工作流在该接口变量存在时启用公开模式；组内构建默认使用当前页等待模式。
-
-服务地址会变化时，可另设 Actions 变量 `VITE_RESEARCH_API_CONFIG_URL`，指向受维护的公开 HTTPS JSON 文件（例如 `https://lab.sage.org.ai/auto-research-report-runtime/research-api.json`）。文件格式为 `{"version":1,"apiBase":"https://example-tunnel.trycloudflare.com","updatedAt":"2026-11-23T00:00:00Z"}`，只接受 HTTPS Quick Tunnel 根地址。配置文件不能包含凭据，更新权限只应交给负责发布服务地址的维护者。首次启用后从 `main` 重建一次页面；此后隧道重启只需更新该文件，不需要重建网站，原任务链接保持不变。该变量也会启用 Pages 公开模式。
-
-页面请求任务时，服务地址最多缓存 10 秒；读取配置超时或失败时沿用最近的有效地址，没有有效缓存时使用构建时的接口地址。任务状态查询断线后会自动重连，持续约四分钟仍不可用时可手动重试；任务提交不会自动重发。重新打开已完成任务或切回该标签页时会读取服务地址，并更新报告预览和下载链接。
+公开 Pages 使用 `VITE_WORKBENCH_MODE=public`，`VITE_WORKBENCH_ORIGIN` 仅填写已核实的
+固定 HTTPS 工作台入口。内部引擎 origin、服务器凭据、OAuth 和模型配置只留在私有服务配置，
+不放入 VITE 或公开构建。网站后端使用受认证的持久内部协议调用研究引擎；浏览器不直连引擎，
+不通过临时隧道发现、跨域代理或旧匿名接口回退。
 
 ### 贡献者
 
@@ -128,7 +139,17 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-`.github/workflows/pages.yml` 在 `main` 上执行 `npm ci → npm test → npm run build`，并部署到 GitHub Pages；PR 只做检查不部署。
+[Website](.github/workflows/pages.yml) 的发布链为 `backend → build → sync → deploy`：
+独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
+在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
+`deploy` 仍可执行。网站与本仓库引擎的集成测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
+不会成为公开网站或日报发布的依赖。
+
+Phase 0 的唯一演进基线、域名/权限/隐私边界和后续存储/Agent 接口见
+[基线与收敛契约](docs/contracts/baseline-and-convergence.md)、
+[域名、认证与隐私契约](docs/contracts/domain-auth-rbac-privacy.md)、
+[存储与 Agent 契约](docs/contracts/storage-and-agent-contracts.md)。
 
 首次部署前需在仓库 Settings → Pages → Source 选择 “GitHub Actions”。项目站点地址为 `https://intellistream.github.io/auto-research-report-website/`，因此构建时把 `VITE_BASE_PATH` 设为 `/<repo>/`；改用自定义域名时改为 `/`。
 
@@ -173,7 +194,25 @@ npm run build
 
 ### 工作流发布
 
-上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`，授权范围为上游仓库的 Actions 读取。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。
+网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`；
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml)（**Website**）中的日报运行验证与产物下载
+需要该 token 对上游仓库的 **`Actions: read`** 权限。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+
+独立且不阻塞发布的 [`.github/workflows/engine-integration.yml`](.github/workflows/engine-integration.yml)
+（**Engine Integration**）安装本仓库的 `./engine[dev]`，并将固定且未修改的日报程序
+`intellistream/auto-research-report@0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936` checkout 到 `.test-producer`，
+因此同一 token 还须具有上游仓库的 **`Contents: read`** 权限；只有 `Actions: read` 不足以跨仓库 checkout。
+网站 `server[dev]` 安装在 `.backend-venv`；`.test-producer[api]` 与 `./engine[dev]` 安装在独立的
+`.engine-venv`。两个环境分别执行 `pip check` 并校验包隔离；执行包环境另运行 `verify_producer()`。
+实际双 TCP 测试通过
+`RESEARCH_ENGINE_PYTHON` 使用执行包环境。
+可手动运行；同仓库 PR 自动运行仅在 `vars.ENABLE_ENGINE_INTEGRATION == 'true'` 时启用，
+且只关注 `engine/**`、`server/**` 与该工作流路径；fork PR 跳过此集成 job。
+被启用的检查缺少 token 或权限不足时会明确报错，不会静默漏测。
+此可选检查不得设为公开发布的必需门禁；`pages.yml` 的 `backend → build → sync → deploy` 与它解耦，
+缺少 `Contents: read` 不阻塞公开网站/日报发布。独立 `backend` job 无需上游 token 或
+`RESEARCH_ENGINE_PYTHON`，显式排除 `server/tests/test_site_engine_integration.py`。
 
 复核完成后，在网站仓库的 **Website** 工作流中选择 `main` 并手动运行，填入上游 `source_run_id`、`report_day` 和已核对的 `reviewed_sha256`。三项均留空时执行网站常规重建。工作流只在导入、测试和构建通过后同步档案。同步和 Pages 部署在同一次运行中完成。部署后工作流核对线上版本、当前版 PR 索引和流程图哈希。
 
