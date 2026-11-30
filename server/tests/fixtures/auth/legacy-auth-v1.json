@@ -1,0 +1,59 @@
+{
+  "source_commit": "e485fd15571c5d7010518ff00352d37d8346ece4",
+  "auth_source_commit": "0ce15fbd8d4b922926907da142c6b837f78afd6e",
+  "controlled_now": 1800000000.0,
+  "origin": "https://workbench.example.test",
+  "admin": {
+    "user_id": "bd2b766a-798d-4b6d-90d8-1c458bd0a0e8",
+    "github_id": 101,
+    "github_login": "admin",
+    "is_admin": true,
+    "status": "active",
+    "daily_generation_limit": 5,
+    "active_job_limit": 1
+  },
+  "members": {
+    "alice": {
+      "user_id": "fb437f76-adca-4d18-9350-a67100220e3a",
+      "github_id": 201,
+      "github_login": "alice",
+      "is_admin": false,
+      "status": "active",
+      "daily_generation_limit": 5,
+      "active_job_limit": 1
+    },
+    "bob": {
+      "user_id": "685bfe2a-e6a5-4829-b89c-6639e8a252c4",
+      "github_id": 301,
+      "github_login": "bob",
+      "is_admin": false,
+      "status": "active",
+      "daily_generation_limit": 5,
+      "active_job_limit": 1
+    },
+    "disabled-member": {
+      "user_id": "d908a1fd-4d6d-4dcc-a07a-38b880913bd6",
+      "github_id": 401,
+      "github_login": "disabled-member",
+      "is_admin": false,
+      "status": "active",
+      "daily_generation_limit": 5,
+      "active_job_limit": 1
+    }
+  },
+  "tokens": {
+    "admin": "98rhrahuTK8EaBDEfvGr443dpnb_TjN0nwoVfmukKhg",
+    "alice_one": "k2MwM6wEm8stk3FbYDGhsba-cgHz1ppWZyceq5DNJEo",
+    "alice_two": "7caJSz-T_SRsW6JRGPXQW1mfqE0kj__rvh_3ENJkdPM",
+    "bob_revoked": "FFCNu_-p3aFf15tR0GQbvIwjCsbkSDbV5Fi4gQDQb_4",
+    "disabled": "gkIxxZ0uk7YZE5oJHNgyBaZuidZv-hG7zo6-EpJKebw"
+  },
+  "csrf_alice_one": "64a1307591aa541a5c6f47baf0ebc6f6c15dc0ca6dbf44ffcca8a700ec7c9020",
+  "oauth": {
+    "state": "Si30lFvXVNJ9fk5dH5xA8MgMyuOsp9W69JR6VOwPNk4",
+    "binding": "2kR11aCVx3xwz3ivz4dtCJLMbatHwtcFRbqOoh_XK90",
+    "verifier": "KgMcJbXI5Xw-NXI2fdfHTu992GVdVw_UBjvUsHIaphc"
+  },
+  "pending_confirmation": "Vt5yM9dNe-byslXFTIry_Ck1TQXVvwXC847prUt0Hcc",
+  "notice": "WKgFNiTUmJNNA4SSI1Ued9-03l-310yTZhiLfRQaQM4"
+}

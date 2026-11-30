@@ -1,8 +1,12 @@
+import { useId, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import type { IndexedPR } from "./InferenceMap";
+import type { DirectionKey } from "../optimization";
+import { donutArc } from "../donut";
+import { PRList, type IndexedPR } from "./InferenceMap";
 import {
   communitySources,
   directionDistribution,
+  prDirection,
   type Distribution,
 } from "./direction-distribution";
 import "./direction-distribution.css";
@@ -10,7 +14,14 @@ import "./direction-distribution.css";
 const percent = (value: number | null) =>
   value === null ? "—" : value.toFixed(1) + "%";
 
-function Ring({ stats, label }: { stats: Distribution; label: string }) {
+function Ring({ stats, label, selected, onSelect, evidenceId }: {
+  stats: Distribution;
+  label: string;
+  selected: DirectionKey | null;
+  onSelect: (direction: DirectionKey) => void;
+  evidenceId: string;
+}) {
+  const focus = stats.directions.find((direction) => direction.key === selected);
   let offset = 0;
   const slices = stats.directions
     .filter((d) => d.count > 0)
@@ -26,7 +37,7 @@ function Ring({ stats, label }: { stats: Distribution; label: string }) {
       <div className="distribution-ring">
         <svg
           viewBox="0 0 160 160"
-          role="img"
+          role="group"
           aria-label={`${label}：${stats.total} 个 PR。${slices.map((d) => `${d.label} ${d.count} 个，占 ${percent(d.share)}`).join("；")}`}
         >
           <circle
@@ -34,32 +45,38 @@ function Ring({ stats, label }: { stats: Distribution; label: string }) {
             cy="80"
             r="58"
             fill="none"
-            stroke="var(--site-panel)"
+            stroke="var(--bg-muted)"
             strokeWidth="19"
           />
           {slices.map((d) => (
-            <circle
+            <path
               key={d.key}
-              cx="80"
-              cy="80"
-              r="58"
-              pathLength="100"
+              d={donutArc(80, 80, 58, d.offset, d.length)}
               fill="none"
               stroke={d.color}
-              strokeWidth="19"
-              strokeDasharray={`${d.length} ${100 - d.length}`}
-              strokeDashoffset={-d.offset}
-              transform="rotate(-90 80 80)"
+              strokeWidth={selected === d.key ? 23 : 19}
+              className="distribution-slice"
+              opacity={selected && selected !== d.key ? 0.25 : 1}
+              role="button" tabIndex={0} data-direction={d.key}
+              aria-label={`${label} · ${d.label}：${d.count} 个 PR（${percent(d.share)}）`}
+              aria-pressed={selected === d.key} aria-controls={evidenceId}
+              onClick={() => onSelect(d.key)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelect(d.key);
+                }
+              }}
             >
               <title>
                 {`${label} · ${d.label}：${d.count} 个（${percent(d.share)}）`}
               </title>
-            </circle>
+            </path>
           ))}
         </svg>
-        <div className="distribution-ring-label">
-          <strong>{stats.total}</strong>
-          <span>累计 PR</span>
+        <div className="distribution-ring-label" role="status">
+          <strong>{focus ? percent(focus.share) : stats.total}</strong>
+          <span>{focus ? `${focus.count} / ${stats.total} 个 PR` : "累计 PR"}</span>
         </div>
       </div>
       {!stats.total && (
@@ -75,6 +92,8 @@ export default function DirectionDistribution({
   entries: IndexedPR[];
 }) {
   const [query, setQuery] = useSearchParams();
+  const [selectedDirection, setSelectedDirection] = useState<DirectionKey | null>(null);
+  const evidenceId = useId();
   const source = query.get("source") ?? "";
   const compare = query.get("distribution") === "compare" && !source;
   const stats = directionDistribution(entries);
@@ -95,7 +114,13 @@ export default function DirectionDistribution({
           stats,
         },
       ];
-  const directions = stats.directions.filter((d) => d.count > 0);
+  const selected = stats.directions.find((direction) => direction.key === selectedDirection);
+  const directions = stats.directions.filter((d) => d.count > 0 || d.key === selectedDirection);
+
+  function toggleDirection(direction: DirectionKey) {
+    setSelectedDirection((current) => current === direction ? null : direction);
+  }
+
   function changeMode(comparing: boolean) {
     const next = new URLSearchParams(query);
     if (comparing) {
@@ -115,7 +140,7 @@ export default function DirectionDistribution({
           <p>
             {compare
               ? "两个社区分别计算占比，共用分类与颜色。"
-              : "按当前来源与日期范围，查看各优化方向的累计占比。"}
+              : "按当前来源与日期范围查看占比。点击扇区或图例，查看该方向的 PR。"}
           </p>
         </div>
         <div
@@ -142,7 +167,8 @@ export default function DirectionDistribution({
       <div className={"distribution-layout" + (compare ? " comparing" : "")}>
         <div className="distribution-rings">
           {groups.map((group) => (
-            <Ring key={group.key} stats={group.stats} label={group.label} />
+            <Ring key={group.key} stats={group.stats} label={group.label}
+              selected={selectedDirection} onSelect={toggleDirection} evidenceId={evidenceId} />
           ))}
         </div>
         {directions.length ? (
@@ -162,12 +188,15 @@ export default function DirectionDistribution({
             </thead>
             <tbody>
               {directions.map((direction) => (
-                <tr key={direction.key}>
+                <tr key={direction.key} className={selectedDirection === direction.key ? "is-selected" : undefined}>
                   <th scope="row">
-                    <span>
-                      <i style={{ background: direction.color }} />
+                    <button type="button" className="distribution-direction"
+                      aria-pressed={selectedDirection === direction.key}
+                      aria-controls={evidenceId}
+                      onClick={() => toggleDirection(direction.key)}>
+                      <i style={{ background: direction.color }} aria-hidden />
                       {direction.label}
-                    </span>
+                    </button>
                   </th>
                   {groups.map((group) => {
                     const row = group.stats.directions.find(
@@ -203,6 +232,19 @@ export default function DirectionDistribution({
           ? "两个图使用相同日期范围，各以本社区的 PR 总数为分母。"
           : "与每日趋势和推理流程共用筛选，同一 PR 按仓库与编号去重。"}
       </p>
+      <div id={evidenceId} hidden={!selected}>
+        {selected && (
+          <section className="distribution-evidence" aria-labelledby={evidenceId + "-title"}>
+            <h3 id={evidenceId + "-title"}>{selected.label} · {selected.count} 个 PR</h3>
+            <PRList
+              key={JSON.stringify([selectedDirection, source, query.get("from"), query.get("to")])}
+              items={entries.filter((entry) => prDirection(entry) === selectedDirection)}
+              searchLabel="搜索所选方向 PR"
+              emptyMessage="当前日期与来源范围内，这个方向没有收录 PR。"
+            />
+          </section>
+        )}
+      </div>
     </section>
   );
 }
