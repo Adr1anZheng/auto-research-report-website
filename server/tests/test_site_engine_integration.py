@@ -269,9 +269,7 @@ def test_engine_initial_bind_collision_retries_before_origin_is_used(
     engine = Engine(tmp_path, original_query=original_query)
     try:
         assert len(commands) == 2
-        assert [command[command.index("--port") + 1] for command in commands] == [
-            "12345", "23456"
-        ]
+        assert [command[command.index("--port") + 1] for command in commands] == ["12345", "23456"]
         for command, kwargs in zip(commands, options, strict=True):
             assert command[0] == str(interpreter)
             assert ("--original-query" in command) is original_query
