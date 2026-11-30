@@ -172,93 +172,13 @@
   line-height: 1.65;
 }
 
-/* KV Visual Blocks */
-.kv-req-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
+/* Shared stacked mechanism cards */
 
-.kv-req-tag {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #b7ebd0;
-}
-
-.kv-blocks {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-  flex: 1;
-}
-
-.kv-blk {
-  padding: 5px 6px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 650;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.kv-blk.shared {
-  background: #b7efd0;
-  color: #0c2c22;
-}
-
-.kv-blk.private-a {
-  background: rgba(164, 139, 250, 0.32);
-  border: 1px solid rgba(196, 181, 253, 0.55);
-  color: #f3efff;
-}
-
-.kv-blk.private-b {
-  background: rgba(240, 176, 75, 0.3);
-  border: 1px solid rgba(252, 211, 141, 0.55);
-  color: #fff8eb;
-}
-
-.kv-pool-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-}
-
-.kv-phys {
-  padding: 7px 9px;
-  border-radius: 6px;
-  border: 1px solid rgba(177, 224, 202, 0.35);
-  background: rgba(12, 39, 30, 0.5);
-}
-
-.kv-phys.shared {
-  border-color: #9de8c3;
-  background: rgba(41, 118, 88, 0.55);
-}
-
-.kv-phys strong {
-  display: block;
-  font-size: 12px;
-  color: #ffffff;
-}
-
-.kv-phys small {
-  font-size: 11px;
-  color: #cbe5d7;
-}
-
-.kv-transfer-flow,
 .kv-tier-stack {
   display: grid;
   gap: 8px;
 }
 
-.kv-node-box,
 .kv-tier {
   display: flex;
   align-items: flex-start;
@@ -282,34 +202,16 @@
   border-color: rgba(245, 192, 112, 0.55);
 }
 
-.kv-node-box strong,
 .kv-tier strong {
   display: block;
   font-size: 12.5px;
   color: #ffffff;
 }
 
-.kv-node-box small,
 .kv-tier span {
   font-size: 11.5px;
   color: #cbe5d7;
   line-height: 1.5;
-}
-
-.kv-wire-badge {
-  padding: 5px 10px;
-  border-radius: var(--radius-pill);
-  background: #b7efd0;
-  color: #0d2d22;
-  font-size: 11.5px;
-  font-weight: 750;
-  width: fit-content;
-}
-
-.kv-wire-badge.subtle {
-  background: rgba(255, 255, 255, 0.14);
-  color: #e6f7ee;
-  font-weight: 600;
 }
 
 /* Speculative Visual Tokens */
@@ -811,14 +713,5 @@
   }
   .eng-result-status {
     margin-left: 0;
-  }
-}
-
-@media (max-width: 560px) {
-  .kv-blocks {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .kv-pool-grid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }

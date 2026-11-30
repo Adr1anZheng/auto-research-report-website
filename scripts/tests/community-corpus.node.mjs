@@ -447,8 +447,11 @@ test("real current site corpus retains the known PR sources and prerequisite wit
   assert.equal(source.mainWorkId, "github:vllm-project/vllm#65103");
   assert.equal(source.referenceKind, "prerequisite");
   assert.ok(!dependency.observations.some(row => row.role === "daily_main"));
-  for (const [repo, numbers] of [["vllm", [59774, 60130, 61589, 66558]], ["vllm-ascend", [19708, 19976, 21191]]])
-    for (const number of numbers) assert.ok(works.has("github:vllm-project/" + repo + "#" + number), repo + "#" + number);
+  assert.ok(!built.manifest.inputs.some(input => /^src\/pages\/kv-/.test(input.path)));
+  for (const work of built.works.works) for (const observation of work.observations)
+    assert.ok(!observation.href.startsWith("/topics/kv-cache"), observation.href);
+  for (const range of ["1-2", "3-4", "5-6"])
+    assert.ok(built.manifest.inputs.some(input => input.path === "src/pages/aclgraph-data/problems-" + range + ".json"));
   assert.ok(built.manifest.inputs.every(input => !path.isAbsolute(input.path) && /^[a-f0-9]{64}$/.test(input.sha256)));
   assert.ok(built.works.works.every(work => work.repository.includes("/") && work.observations.every(row => row.href.startsWith("/"))));
 });

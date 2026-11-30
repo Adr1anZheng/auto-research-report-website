@@ -41,7 +41,6 @@ export default function DocxPreview() {
   const { pathname } = useLocation();
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
-  const kvTopicRoute = /^\/topics\/kv-cache\/?$/.test(pathname);
   const result = useJson<Catalog>(topicRoute || groupRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
@@ -52,7 +51,7 @@ export default function DocxPreview() {
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const overview = pathname === "/";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
-  const topics = useJson<TopicIndex>(topicRoute && !kvTopicRoute ? "topics.json" : undefined);
+  const topics = useJson<TopicIndex>(topicRoute ? "topics.json" : undefined);
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute}>

@@ -401,7 +401,7 @@ export default function OverviewPage({
               <div className="spotlight-badge">
                 <BookOpen size={14} aria-hidden /> 深度技术专题矩阵
               </div>
-              <h2 id="spotlight-topic-title">四大核心推理专题</h2>
+              <h2 id="spotlight-topic-title">核心推理技术专题</h2>
               <p>
                 结合交互式原理导引、技术路线图与多期 PR 证据，深入拆解推理引擎关键子系统。
               </p>
@@ -412,13 +412,6 @@ export default function OverviewPage({
                     <small>{aclStats.problems > 0
                       ? `导引 · 专题剖析（${aclStats.problems} 大问题 · ${aclStats.papers} 论文 · ${aclStats.prs} PR）`
                       : "导引 · 专题剖析（核心问题与 Research Gap）"}</small>
-                  </div>
-                  <ArrowRight size={15} aria-hidden />
-                </Link>
-                <Link to="/topics/kv-cache" className="spotlight-topic-item">
-                  <div>
-                    <strong>KV Cache：块管理、复用与传输</strong>
-                    <small>分页共享 · P/D 搬运 · 分层卸载（73 PR）</small>
                   </div>
                   <ArrowRight size={15} aria-hidden />
                 </Link>

@@ -7,8 +7,7 @@ import type { ResearchReport } from "./topic-report";
 import TopicAcademicPaper, { AcademicPaperCard } from "./TopicAcademicPaper";
 import type { AcademicPaper } from "./academic-paper";
 import type { TopicSurvey } from "./topic-survey";
-import KvCacheTopic, { KvCacheTopicCard } from "./KvCacheTopic";
-import { communityEntries } from "./kv-community";
+import { isWithdrawnTopic } from "./withdrawn-topics";
 import ControlPlaneTopic, { ControlPlaneCard } from "./ControlPlaneTopic";
 import AclGraphTopic, { AclGraphTopicCard } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
@@ -50,12 +49,11 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
   const [query] = useSearchParams();
   const view = query.get("view");
 
-  if (topicId === "kv-cache") return <div className="topic-page"><RelatedGroupMods topicId="kv-cache" /><KvCacheTopic /></div>;
   const validIndex = index && [1, 2].includes(index.schemaVersion) && Array.isArray(index.topics);
   if (topicId && error) return <div className="overview-status-card error" role="alert">暂无可用的专题索引。<Link to="/reports">查看日报档案</Link></div>;
   if (topicId && !index) return <div className="overview-status-card" role="status">正在加载专题…</div>;
   if (topicId && !validIndex) return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
-  const archiveTopics = validIndex ? index.topics.filter(row => row.id !== "kv-cache") : [];
+  const archiveTopics = validIndex ? index.topics.filter(row => !isWithdrawnTopic(row.id)) : [];
 
   const topic = archiveTopics.find((row) => row.id === topicId);
   if (topicId && !topic) {
@@ -66,7 +64,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     );
   }
 
-  const totalTopicPRs = archiveTopics.reduce((sum, t) => sum + (t.id === "aclgraph" ? getAclGraphAnalysisStats().prs : (t.counts?.total ?? 0)), communityEntries.length);
+  const totalTopicPRs = archiveTopics.reduce((sum, t) => sum + (t.id === "aclgraph" ? getAclGraphAnalysisStats().prs : (t.counts?.total ?? 0)), 0);
 
   return (
     <div className="topic-page">
@@ -97,7 +95,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
             </div>
             <div className="topic-dir-summary">
               <div>
-                <strong>{archiveTopics.length + 1}</strong>
+                <strong>{archiveTopics.length}</strong>
                 <span>核心专题</span>
               </div>
               <div>
@@ -108,7 +106,6 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           </header>
 
           <ul className="topic-directory">
-            <KvCacheTopicCard />
             {archiveTopics.map((row) =>
               row.id === "distributed-inference-control-plane" ? (
                 <ControlPlaneCard key={row.id} topic={row} />
@@ -125,9 +122,9 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
               ),
             )}
           </ul>
-          {error && <p className="overview-status-card error" role="alert">其他专题索引暂不可用。</p>}
-          {!error && !index && <p className="overview-status-card" role="status">正在加载其他专题…</p>}
-          {!error && index && !validIndex && <p className="overview-status-card error" role="alert">其他专题索引格式不受支持。</p>}
+          {error && <p className="overview-status-card error" role="alert">专题索引暂不可用。</p>}
+          {!error && !index && <p className="overview-status-card" role="status">正在加载专题…</p>}
+          {!error && index && !validIndex && <p className="overview-status-card error" role="alert">专题索引格式不受支持。</p>}
         </>
       )}
     </div>

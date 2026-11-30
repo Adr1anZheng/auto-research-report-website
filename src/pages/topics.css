@@ -391,11 +391,3 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
 }
-
-.kv-topic-evidence h2 { margin-top: 0; font-size: clamp(1.35rem, 3vw, 1.9rem); }
-.kv-topic-evidence #survey-appendix { margin-top: 1.8rem; scroll-margin-top: .75rem; }
-.kv-topic-evidence .topic-evidence-row a { overflow-wrap: anywhere; }
-.kv-topic .topic-filters select { max-width: 100%; }
-
-.kv-study-entry { padding: .75rem 1rem; background: #eaf3ed; border-radius: .5rem; font-size: .9rem; }
-.kv-study-entry a { display: inline-flex; gap: .3rem; align-items: center; }

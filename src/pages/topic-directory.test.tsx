@@ -20,11 +20,12 @@ describe("technical topic directory", () => {
   it("renders every published topic with the same evidence and section slots", () => {
     const cards = renderDirectory(index.topics);
     const paths = [
-      "/topics/kv-cache?view=overview", "/topics/aclgraph?view=analysis",
+      "/topics/aclgraph?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
     ];
-    expect(cards).toHaveLength(index.topics.filter(topic => topic.id !== "kv-cache").length + 1);
+    expect(cards).toHaveLength(index.topics.filter(topic => topic.id !== "kv-cache").length);
+    expect(cards.join("")).not.toContain("/topics/kv-cache");
     for (const path of paths) {
       const card = cards.find(html => html.includes('href="' + path + '"'));
       expect(card).toBeDefined();
@@ -34,11 +35,10 @@ describe("technical topic directory", () => {
   });
 
   it.each([1, 2] as const)("keeps engineering entry points for schema %i", schemaVersion => {
-    const [kvCard, card] = renderDirectory(
+    const [card] = renderDirectory(
       [{ ...acl, id: "engineering", academicPaper: undefined, report: schemaVersion === 1 ? acl.report : undefined }],
       schemaVersion,
     );
-    expect(kvCard).toContain("KV Cache");
     expect(card).toContain('href="/topics/engineering"');
     expect(card).toContain('href="/topics/engineering?focus=routes"');
     expect(card).toContain('href="/topics/engineering?focus=evidence"');
@@ -46,7 +46,7 @@ describe("technical topic directory", () => {
   });
 
   it("keeps the date, question and reading link for a generic dynamic report", () => {
-    const [, card] = renderDirectory([{ ...acl, id: "dynamic-review", academicPaper: undefined }]);
+    const [card] = renderDirectory([{ ...acl, id: "dynamic-review", academicPaper: undefined }]);
     expect(card).toContain(acl.report!.title);
     expect(card).toContain('dateTime="' + acl.report!.asOf + '"');
     expect(card).toContain(acl.report!.researchQuestions[0]);
@@ -65,7 +65,7 @@ describe("technical topic directory", () => {
         [key, { ...asset, path: remap(asset.path) }],
       )) as typeof paper.assets,
     };
-    const [, card, invalidCard] = renderDirectory([
+    const [card, invalidCard] = renderDirectory([
       { ...acl, id, academicPaper },
       { ...acl, id: "invalid-paper", academicPaper: { ...academicPaper, version: "invalid" } },
     ]);

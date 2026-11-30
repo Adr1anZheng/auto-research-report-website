@@ -5,6 +5,7 @@ import { useModSearchIndex } from "../features/group-mods/search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
+import { isWithdrawnTopic } from "../pages/withdrawn-topics";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
@@ -12,7 +13,6 @@ import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats, type AclGraphProblem } fro
 const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放，按核心问题拆解 Research Gap、论文方法与社区 PR。";
 const topicKeywords: Record<string, string> = {
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
-  "kv-cache": "kv cache 缓存 分页 复用 布局 容量 传输",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
 };
 
@@ -63,11 +63,6 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         description: aclGraphDescription,
       },
       {
-        id: "kv-cache",
-        title: "KV Cache",
-        description: "跟踪推理 KV 缓存的复用、布局、容量管理和跨实例搬运",
-      },
-      {
         id: "speculative-decoding",
         title: "推测解码",
         description: "跟踪草稿模型、候选词元生成与验证，以及推测解码运行时适配",
@@ -79,6 +74,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
       },
     ];
     for (const t of searchTopics) {
+      if (isWithdrawnTopic(t.id)) continue;
       if (t.id === "aclgraph") {
         const stats = getAclGraphAnalysisStats(aclProblems);
         const problemEntries = aclProblems.map(problem => ({
