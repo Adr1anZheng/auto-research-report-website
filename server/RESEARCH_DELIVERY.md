@@ -1,8 +1,8 @@
 # Website-owned studies and reliable execution delivery (T02)
 
 The website owns study/job/report ownership, the one personal usage ledger,
-all browser access checks, retention and deletion. The upstream repository owns
-the research-query engine. This package imports only website modules, standard
+all browser access checks, retention and deletion. This repository also owns the
+separate engine/ execution service, using the fixed unchanged daily research program. This package imports only website modules, standard
 libraries, FastAPI and httpx. There is no local model, upstream workbench,
 ResearchWorker or run_query fallback.
 
@@ -145,13 +145,11 @@ SQL SHA256 and per-table hashes are in tests/fixtures/research_v1.json.
 Tests verify unchanged old records/bytes/usage, old confirmation behavior and
 legacy-active refusal without importing an upstream package.
 
-Module tests use actual TCP/HTTP, two SQLite databases and a clearly controlled
-v1 peer; no model call. Separate isolated acceptance ran the actual T04
-internal-engine commit 4653ae11 with its unchanged original worker and explicit
-controlled query/PDF providers. It covers lost confirmation, both restarts,
-queued preservation, running interruption, disable/cancel boundaries, format
-integrity, exactly-once refund/cleanup and offline history. These do not certify
-real GitHub OAuth, a public fixed-domain trial or production migration.
-The full T01/T02/T03/T04 website and actual-browser acceptance remains a
-separate integration responsibility. Keep the module/complete PRs Draft until
-those conditions are reviewed.
+Module tests use a controlled v1 peer. Complete integration now runs the website
+and this repository installed execution package over actual loopback TCP in separate
+environments, using isolated synthetic identities and data. It retains lost-receipt,
+restart, interruption, cancellation, integrity, accounting and cleanup checks.
+The additional installed-runner test invokes unchanged run_query, HTML and PDF;
+only external source/model HTTP responses are controlled.
+See ../engine/README.md and ../engine/MIGRATION.md for provenance and limits.
+This does not certify real GitHub OAuth, model quality or a production transition.

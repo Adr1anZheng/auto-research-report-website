@@ -17,3 +17,12 @@ server/.ruff_cache/
 .test-engine/
 .backend-venv/
 server/build/
+
+# Website-owned isolated execution package and controlled producer checkout
+engine/.venv/
+engine/.pytest_cache/
+engine/.ruff_cache/
+engine/build/
+engine/src/*.egg-info/
+.engine-venv/
+.test-producer/

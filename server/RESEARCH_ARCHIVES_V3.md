@@ -27,7 +27,7 @@ feat/v4-integration for inclusion in full website PR88. It does not migrate live
 
 Research version3 adds wb_research_reports, wb_research_artifacts and
 wb_artifact_operations. No account or second usage ledger is introduced. The
-full composed website has 19 tables; the upstream execution service still has 2.
+full composed website has 19 tables; the separate website-owned execution service in ../engine still has 2.
 Jobs retain nullable legacy report_json/html/pdf only for explicit migration,
 all NULL after finalization and for every new report. All production job list,
 status, count and scan queries select small columns explicitly.

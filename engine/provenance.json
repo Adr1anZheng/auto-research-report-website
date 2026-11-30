@@ -1,0 +1,49 @@
+{
+  "sourceRepository": "https://github.com/intellistream/auto-research-report",
+  "sourcePullRequest": 87,
+  "sourceCommit": "16a8b5392eeb56e6de9755d2a72e7e3065be454c",
+  "sourceAuthor": "xmdhb <zcao1662@gmail.com>",
+  "producerCommit": "0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936",
+  "files": {
+    "src/sage_vllm_daily/internal_engine/storage.py": {
+      "sha256": "bc271ae9719ed01c50d3c609ba9efdb11f35e0cb5785bea1812bc7a0031b8dc5",
+      "destination": "engine/src/research_execution/storage.py"
+    },
+    "src/sage_vllm_daily/internal_engine/app.py": {
+      "sha256": "1708fd0d087ce89af729ba093289245789e9e108242bc62e30f9cef85e65593a",
+      "destination": "engine/src/research_execution/app.py"
+    },
+    "src/sage_vllm_daily/internal_engine/protocol.py": {
+      "sha256": "952ae660775ea0f010d68b4fa6da722af4655a9d907fd6a71f2b958d24dd9b73",
+      "destination": "engine/src/research_execution/protocol.py"
+    },
+    "src/sage_vllm_daily/internal_engine/__init__.py": {
+      "sha256": "3a747b0d444c42e24d86c9ebfe2316c74ae4bf023e72f6383a35d3d0928582bf",
+      "destination": "engine/src/research_execution/__init__.py"
+    },
+    "src/sage_vllm_daily/internal_engine/runner.py": {
+      "sha256": "b701f589c973ae17edf16fc5b569990ca274c3b6735aff85e489512118951b08",
+      "destination": "engine/src/research_execution/runner.py"
+    },
+    "src/sage_vllm_daily/internal_engine/logging.py": {
+      "sha256": "9a950d5b0b25fe64af089a8ea7220aeca538e2c741a970c21ca350b3f9a4a70c",
+      "destination": "engine/src/research_execution/logging.py"
+    },
+    "tests/test_internal_engine.py": {
+      "sha256": "c4e9ebdeaaa396dc045d2e54ca9d0e828d00b018b440d499c8bb69a3d628a87f",
+      "destination": "engine/tests/test_internal_engine.py"
+    },
+    "tests/serve_internal_engine_acceptance.py": {
+      "sha256": "653f90b71aebb69c9d31b9a266545ea88a404e4bde313a93214dcfd09a8b1885",
+      "destination": "engine/tests/serve_internal_engine_acceptance.py"
+    },
+    "docs/internal-research-engine.md": {
+      "sha256": "e6f6666127e0e64dfe8012cd4a224392e1d5eb3f900f1a17aa8507bacaedd2b9",
+      "destination": "engine/README.md"
+    },
+    "README.md": {
+      "sha256": "0a346c1f20727f3e4cd2a56ed135b4ee544e1e6ad3d2c23282f1f40294a21a24",
+      "destination": "README.md"
+    }
+  }
+}

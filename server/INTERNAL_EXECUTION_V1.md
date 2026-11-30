@@ -3,6 +3,9 @@
 Frozen T04 common contract for T01/T02, NOT a browser API.
 Website owns memberships, personal quota, research IDs and report access.
 Engine has a separate SQLite and authenticates only the website server.
+Its implementation now lives in this repository at engine/src/research_execution.
+See ../engine/README.md for its separate installation and fixed unchanged daily-program dependency.
+The wire contract and website HTTP client remain unchanged by this ownership migration.
 
 ## Fixed routes and authentication
 

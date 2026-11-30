@@ -1,6 +1,7 @@
-"""Full website HTTP routes + actual TCP engine; set T04_ENGINE_REPO explicitly."""
+"""Actual website and website-owned engine TCP processes in independent environments."""
 
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,14 +16,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+import uvicorn
 
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig, GitHubIdentity, GitHubUnavailable
 from research_workbench.config import WorkbenchConfig
 from research_workbench.engine_protocol import EngineConfig
 
-ORIGIN = "https://dual.example.test"
 STUDIES = "/api/research/studies"
 
 
@@ -70,7 +70,10 @@ def login(client, provider, account):
 def headers(client, key=None):
     session = client.get("/api/session")
     assert session.status_code == 200
-    result = {"Origin": ORIGIN, "X-CSRF-Token": session.json()["csrf_token"]}
+    result = {
+        "Origin": str(client.base_url).rstrip("/"),
+        "X-CSRF-Token": session.json()["csrf_token"],
+    }
     if key:
         result["Idempotency-Key"] = key
     return result
@@ -109,13 +112,15 @@ def wait_job(client, study, identity, status="complete"):
 
 
 class Engine:
-    def __init__(self, root):
-        source = os.getenv("T04_ENGINE_REPO")
-        if not source:
-            pytest.skip("Explicit reviewed T04_ENGINE_REPO required for actual TCP integration")
-        self.repo = Path(source).resolve()
-        self.script = self.repo / "tests/serve_internal_engine_acceptance.py"
+    def __init__(self, root, *, original_query=False):
+        interpreter = os.getenv("RESEARCH_ENGINE_PYTHON")
+        if not interpreter or not Path(interpreter).is_file():
+            pytest.fail("RESEARCH_ENGINE_PYTHON must name the separately installed engine Python")
+        self.python = interpreter
+        self.repo = Path(__file__).resolve().parents[2]
+        self.script = self.repo / "engine/tests/serve_internal_engine_acceptance.py"
         assert self.script.is_file()
+        self.original_query = original_query
         self.root = root
         self.state = root / "execution-state"
         self.token = secrets.token_urlsafe(48)
@@ -130,7 +135,7 @@ class Engine:
 
     def start(self, resume=False):
         command = [
-            os.sys.executable,
+            self.python,
             "-u",
             str(self.script),
             "--state-dir",
@@ -142,9 +147,16 @@ class Engine:
         ]
         if resume:
             command.append("--resume-isolated")
+        if self.original_query:
+            command.append("--original-query")
         self.proc = subprocess.Popen(
             command,
             cwd=self.repo,
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k in {"PATH", "HOME", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+            },
             stdout=self.log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -273,23 +285,35 @@ class WireFaults:
 
 
 @pytest.fixture
-def pair(tmp_path):
+def pair(tmp_path, request):
     assert importlib.util.find_spec("sage_vllm_daily") is None
-    engine = Engine(tmp_path)
+    engine = Engine(tmp_path, **getattr(request, "param", {}))
+    website_port = free_port()
+    origin = "http://127.0.0.1:" + str(website_port)
     wire = WireFaults(engine)
     provider = Provider()
     offset = [0]
     config = WorkbenchConfig(
-        ORIGIN,
+        origin,
         tmp_path / "website-state",
+        web_dir=Path(os.environ["RESEARCH_WORKBENCH_WEB_DIR"])
+        if os.getenv("RESEARCH_WORKBENCH_WEB_DIR")
+        else None,
+        allow_loopback_http=True,
         minimum_free_bytes=0,
-        engine=EngineConfig(wire.origin, engine.token, timeout_seconds=0.4),
+        # This WSL host can step wall time backwards. Leave margin below the
+        # protocol's seven-day maximum so infrastructure drift does not masquerade
+        # as an expired immutable request; expiry boundaries have fixed-clock tests.
+        engine=EngineConfig(
+            wire.origin, engine.token, timeout_seconds=0.4, request_ttl_seconds=6 * 86400
+        ),
     )
     auth = AuthConfig(
-        ORIGIN,
+        origin,
         "controlled-client",
         "controlled-secret",
         bootstrap_github_id=1101,
+        development_http=True,
         default_daily_generation_limit=100,
         default_active_job_limit=5,
     )
@@ -307,11 +331,21 @@ def pair(tmp_path):
         app = create_app(
             config=config, auth_config=auth, github=provider, clock=lambda: time.time() + offset[0]
         )
-        admin = TestClient(app, base_url=ORIGIN, follow_redirects=False)
-        admin.__enter__()
-        context[0] = admin
-        alice = TestClient(app, base_url=ORIGIN, follow_redirects=False)
-        bob = TestClient(app, base_url=ORIGIN, follow_redirects=False)
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", website_port))
+        listener.listen(128)
+        server = uvicorn.Server(uvicorn.Config(app, log_config=None, access_log=False))
+        thread = threading.Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
+        context[0] = (server, thread, listener)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not server.started and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert server.started
+        admin = httpx.Client(base_url=origin, follow_redirects=False, trust_env=False)
+        alice = httpx.Client(base_url=origin, follow_redirects=False, trust_env=False)
+        bob = httpx.Client(base_url=origin, follow_redirects=False, trust_env=False)
         env.update(app=app, admin=admin, alice=alice, bob=bob)
         if cookies:
             for name in ["admin", "alice", "bob"]:
@@ -335,11 +369,15 @@ def pair(tmp_path):
         assert login(bob, provider, "bob").status_code == 200
 
     def stop():
-        for name in ["alice", "bob"]:
+        for name in ["admin", "alice", "bob"]:
             if name in env:
                 env[name].close()
         if context[0] is not None:
-            context[0].__exit__(None, None, None)
+            server, thread, listener = context[0]
+            server.should_exit = True
+            thread.join(5)
+            listener.close()
+            assert not thread.is_alive()
             context[0] = None
 
     def restart():
@@ -548,3 +586,65 @@ def test_late_completed_report_does_not_extend_expired_retention(pair):
         )
     # The receipt remains charged on its original acceptance day; current day is separate.
     assert a.get(STUDIES + "/" + study + "/jobs/" + identity).status_code == 200
+
+
+@pytest.mark.parametrize("pair", [{"original_query": True}], indirect=True)
+def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pair):
+    a, b, m = pair["alice"], pair["bob"], pair["admin"]
+    with httpx.Client(base_url=pair["engine"].origin, trust_env=False) as direct:
+        assert direct.get("/readyz").status_code == 401
+        assert (
+            direct.get(
+                "/readyz",
+                headers={
+                    "Authorization": "Bearer " + pair["engine"].token,
+                    "Origin": str(a.base_url).rstrip("/"),
+                },
+            ).status_code
+            == 401
+        )
+    study = create_study(a)
+    identity = submit(a, study, "KV cache", key="controlled-original-query")
+    row = wait_job(a, study, identity)
+    assert set(row["report"]) == {"html", "json", "pdf"}
+    report = a.get(row["report"]["json"]).json()
+    assert report["generation"]["evidenceVersion"] == "topic-query-pr-batched-review-v6"
+    assert report["synthesisStatus"] == "generated"
+    assert report["prCoverage"]["direct"] == 1
+    assert report["papers"][0]["id"] == "arxiv-2611.12345"
+    assert report["pullRequests"][0]["workId"] == "github:vllm-project/vllm#701"
+    for fmt, path in row["report"].items():
+        response = a.get(path)
+        assert response.status_code == 200
+        assert b.get(path).status_code == 404 and m.get(path).status_code == 404
+        if fmt == "pdf":
+            assert response.content.startswith(b"%PDF-") and b"%%EOF" in response.content
+            assert len(response.content) > 1000
+        if fmt == "html":
+            assert b"701" in response.content and b"2611.12345" in response.content
+    assert a.get("/api/research/usage").json()["charged"] == 1
+    assert submit(a, study, "KV cache", key="controlled-original-query") == identity
+    # The actual producer recorded both source retrieval and model HTTP calls.
+    events = [
+        json.loads(line)
+        for line in (pair["engine"].state / "controlled-provider-events.jsonl")
+        .read_text()
+        .splitlines()
+    ]
+    assert {event["provider"] for event in events} == {"arxiv", "github", "model"}
+    assert all(event["testOnly"] for event in events)
+    assert len([event for event in events if event["provider"] == "arxiv"]) == 1
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and pair["engine"].get(identity)["status"] != "cleared":
+        time.sleep(0.05)
+    assert pair["engine"].get(identity)["status"] == "cleared"
+    pair["engine"].crash_restart()
+    assert pair["engine"].get(identity)["status"] == "cleared"
+    assert pair["engine"].get(identity)["started"] is True
+    assert a.get(row["report"]["pdf"]).content.startswith(b"%PDF-")
+    if pair["config"].web_dir:
+        receipt = json.loads((pair["config"].web_dir / "workbench-release.json").read_text())
+        for path, expected in receipt["files"].items():
+            response = a.get("/" + path)
+            assert response.status_code == 200
+            assert hashlib.sha256(response.content).hexdigest() == expected

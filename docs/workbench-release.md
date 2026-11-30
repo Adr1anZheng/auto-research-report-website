@@ -42,7 +42,11 @@ fixtures; it does not claim real GitHub OAuth or public-domain acceptance.
 See [the independent website backend guide](../server/README.md) for current
 startup, persistence, safe logging, migration and rollback instructions, and
 [the internal protocol](../server/INTERNAL_EXECUTION_V1.md) for the engine boundary.
-Old upstream workbench-server instructions are historical migration provenance.
+The execution service is also maintained here, separately packaged under
+[engine/](../engine/README.md), with a locked unchanged daily program. Build its
+release with engine/scripts/build-engine.py. Code ownership migration does not
+switch existing listeners or private configuration. Old upstream workbench-server
+instructions are historical migration provenance.
 
 ## Navigation acceptance for a release candidate
 
@@ -55,7 +59,8 @@ Before approving an artifact, run the standalone website backend and a separate
 authenticated controlled engine, with new isolated state directories and the
 exact receipt-bearing artifact. Never use a controlled provider for a real entry.
 Keep any existing preview and its state until review is complete. Record the
-website and engine commits, both build receipts, artifact paths, origin, process
+the shared website source commit, all three build receipts, fixed daily-program revision,
+artifact paths, origin, process
 IDs and controlled-identity limitation separately from production configuration.
 
 Check the following against the composed backend, in addition to the frontend

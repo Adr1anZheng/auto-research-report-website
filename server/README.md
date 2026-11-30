@@ -43,8 +43,9 @@ HTTPS_PROXY/NO_PROXY must be explicitly configured when needed; ambient proxies 
 discarded. Preserve the original proxy settings privately. Never include model credentials
 in site JSON: the website runner rejects them. Never set engine credentials as VITE values.
 
-Engine installation/startup and real model/network settings belong only to the research
-repository docs/internal-research-engine.md. The engine uses a separate private directory
+Engine installation/startup is in this website repository: see ../engine/README.md.
+It is a separate research_execution package/environment; only its fixed unmodified daily
+program dependency supplies the original generation algorithms and model backends. The engine uses a separate private directory
 and executions.sqlite3, cannot read the website account database, and serves no browser
 login or public report routes. Keep both listeners private; any reverse proxy must protect
 internal routes and omit request query/body/Cookie/Authorization from logs.
@@ -91,14 +92,16 @@ contains no execution/database/private files and no upstream/SAGE dependency, an
 workbench-backend-release.json with exact source SHA, declared dependencies, module hashes
 and wheel SHA256. Install the wheel in a new website-only environment and verify the
 receipt before a reviewed transition. Build the frontend at the same final website SHA
-with the existing workbench builder; preserve both receipts and each separate engine SHA.
+with the existing workbench builder; preserve all three receipts at the same website SHA, plus the fixed daily-program SHA.
 This creates artifacts only, never starts/promotes a service or edits private config.
 
 ## CI trust boundary
 
 The backend job runs the standalone website suite with no upstream checkout. A
-separate engine-integration job pins the reviewed engine SHA and runs the real
-HTTP controlled pair. It uses the existing DAILY_REPORT_ARTIFACT_TOKEN for
+separate engine-integration job installs this repository engine package and pins the
+unmodified daily-program baseline. It runs the website and engine through actual TCP in
+independent environments, including the real runner/query/HTML/PDF path with controlled
+external HTTP providers. No daily PR87 service package is installed. It uses the existing DAILY_REPORT_ARTIFACT_TOKEN for
 upstream Contents read; the website-scoped default token cannot read a private
 research repository. Missing or insufficient access fails that integration job
 explicitly; it is never reported as a passed test. The ordinary frontend checks

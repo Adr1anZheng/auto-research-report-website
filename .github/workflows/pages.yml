@@ -64,27 +64,41 @@ jobs:
           persist-credentials: false
       - name: Require explicit upstream read access
         env:
-          ENGINE_SOURCE_TOKEN: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
+          PRODUCER_SOURCE_TOKEN: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
         run: |
-          if [[ -z "$ENGINE_SOURCE_TOKEN" ]]; then
-            echo "::error::Cross-service CI needs the existing DAILY_REPORT_ARTIFACT_TOKEN with upstream Contents read permission. No integration test ran."
+          if [[ -z "$PRODUCER_SOURCE_TOKEN" ]]; then
+            echo "::error::Cross-service CI needs the existing DAILY_REPORT_ARTIFACT_TOKEN with Contents read access to the fixed unmodified daily program. No integration test ran."
             exit 1
           fi
-      - name: Check out the reviewed minimal engine for controlled integration only
+      - name: Check out the fixed unmodified daily research program
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: intellistream/auto-research-report
-          ref: 16a8b5392eeb56e6de9755d2a72e7e3065be454c
+          ref: 0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936
           token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
-          path: .test-engine
+          path: .test-producer
           persist-credentials: false
-      - name: Run real HTTP controlled cross-service tests
-        env:
-          T04_ENGINE_REPO: ${{ github.workspace }}/.test-engine
+      - name: Install the website and website-owned execution package independently
         run: |
           python3 -c "import sys; assert sys.version_info >= (3, 11)"
           python3 -m venv .backend-venv
           .backend-venv/bin/python -m pip install -e 'server[dev]'
+          .backend-venv/bin/python -m pip check
+          python3 -m venv .engine-venv
+          .engine-venv/bin/python -m pip install './.test-producer[api]' './engine[dev]'
+          .engine-venv/bin/python -m pip check
+          .engine-venv/bin/python -I -c "from research_execution.producer import verify_producer; print(verify_producer()); import importlib.util; assert importlib.util.find_spec('research_workbench') is None"
+      - name: Verify migrated execution service and original program compatibility
+        run: |
+          .engine-venv/bin/python -m pytest -c engine/pyproject.toml engine/tests
+          .engine-venv/bin/ruff check --config engine/pyproject.toml engine/src engine/tests engine/scripts
+          .engine-venv/bin/ruff format --check --config engine/pyproject.toml engine/src engine/tests engine/scripts
+          .engine-venv/bin/python -m pytest -c .test-producer/pyproject.toml .test-producer/tests/test_topic_storage.py .test-producer/tests/test_topic_api.py .test-producer/tests/test_topic_query.py
+      - name: Run actual TCP website and migrated engine with controlled external HTTP providers
+        env:
+          RESEARCH_ENGINE_PYTHON: ${{ github.workspace }}/.engine-venv/bin/python
+        run: |
+          .backend-venv/bin/python -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None; assert importlib.util.find_spec('research_execution') is None"
           .backend-venv/bin/python -m pytest -c server/pyproject.toml server/tests/test_site_engine_integration.py
 
   build:

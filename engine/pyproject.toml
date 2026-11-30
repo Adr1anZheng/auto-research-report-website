@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "research-workbench-engine"
+version = "4.0.0"
+description = "Website-owned private execution adapter for the fixed daily research program"
+requires-python = ">=3.11"
+dependencies = ["fastapi==0.163.1", "uvicorn==0.54.0", "httpx==0.28.1", "pydantic==2.14.1"]
+
+[project.scripts]
+research-execution = "research_execution.runner:main"
+
+[project.optional-dependencies]
+producer = ["auto-research-report[api] @ git+https://github.com/intellistream/auto-research-report.git@0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936"]
+dev = ["pytest==9.1.1", "ruff==0.14.14"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+research_execution = ["producer-lock.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]
