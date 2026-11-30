@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS wb_research_jobs (
 );
 CREATE INDEX IF NOT EXISTS wb_research_queue ON wb_research_jobs(status,created_at);
 CREATE INDEX IF NOT EXISTS wb_research_job_owner ON wb_research_jobs(owner_user_id,study_id);
+CREATE INDEX IF NOT EXISTS wb_research_job_study_status ON wb_research_jobs(study_id,status);
+CREATE INDEX IF NOT EXISTS wb_research_study_expiry ON wb_research_studies(updated_at,id);
 CREATE TABLE IF NOT EXISTS wb_research_keys (
  owner_user_id TEXT NOT NULL, operation TEXT NOT NULL, key_hash TEXT NOT NULL,
  body_hash TEXT NOT NULL, target_id TEXT NOT NULL, study_id TEXT NOT NULL,
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS wb_research_usage (
  refunded INTEGER NOT NULL DEFAULT 0, outcome TEXT NOT NULL DEFAULT 'queued'
 );
 CREATE INDEX IF NOT EXISTS wb_research_usage_day ON wb_research_usage(owner_user_id,day);
+CREATE INDEX IF NOT EXISTS wb_research_usage_day_owner ON wb_research_usage(day,owner_user_id);
 CREATE TABLE IF NOT EXISTS wb_research_tombstones (
  kind TEXT NOT NULL, object_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
  study_id TEXT NOT NULL, deleted_at REAL NOT NULL, reason TEXT NOT NULL,
@@ -45,6 +48,8 @@ CREATE TABLE IF NOT EXISTS wb_research_audit (
  study_id TEXT, job_id TEXT, at REAL NOT NULL, result TEXT NOT NULL,
  actor_kind TEXT, target_user_id TEXT, artifact_format TEXT
 );
+CREATE INDEX IF NOT EXISTS wb_research_audit_time ON wb_research_audit(at DESC,sequence DESC);
+CREATE INDEX IF NOT EXISTS wb_research_audit_action_time ON wb_research_audit(action,at DESC,sequence DESC);
 """
 
 # No foreign-key cascade: mapping/revocation must survive content deletion.
@@ -62,6 +67,7 @@ CREATE TABLE IF NOT EXISTS wb_research_deliveries (
 );
 CREATE INDEX IF NOT EXISTS wb_research_delivery_due
 ON wb_research_deliveries(cleaned,next_at,lease_until);
+CREATE INDEX IF NOT EXISTS wb_research_delivery_finalized ON wb_research_deliveries(finalized,job_id);
 """
 
 
@@ -104,10 +110,14 @@ CREATE INDEX IF NOT EXISTS wb_research_jobs_admin ON wb_research_jobs(created_at
 CREATE INDEX IF NOT EXISTS wb_research_jobs_status ON wb_research_jobs(status,created_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS wb_reports_owner_study ON wb_research_reports(owner_user_id,study_id,finished_at DESC,report_id DESC);
 CREATE INDEX IF NOT EXISTS wb_reports_time ON wb_research_reports(finished_at DESC,report_id DESC);
+CREATE INDEX IF NOT EXISTS wb_reports_study_delete ON wb_research_reports(study_id,delete_requested_at,user_readable_until);
+CREATE INDEX IF NOT EXISTS wb_reports_owner_time ON wb_research_reports(owner_user_id,finished_at DESC,report_id DESC);
 CREATE INDEX IF NOT EXISTS wb_reports_owner_expiry ON wb_research_reports(owner_user_id,user_readable_until,report_id);
 CREATE INDEX IF NOT EXISTS wb_reports_archive_due ON wb_research_reports(user_readable_until,report_id)
  WHERE archived_at IS NULL AND delete_requested_at IS NULL;
 CREATE INDEX IF NOT EXISTS wb_artifact_ops_due ON wb_artifact_operations(state,next_at,lease_until);
+CREATE INDEX IF NOT EXISTS wb_artifact_ops_unfinished ON wb_artifact_operations(next_at,created_at,operation_id,lease_until)
+ WHERE state!='complete';
 """
 
 # Explicit small columns even while an offline candidate retains legacy payload columns.

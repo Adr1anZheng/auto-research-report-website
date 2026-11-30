@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .archive_contract import ONLINE_REPORT_DAYS, require_archive_schema
 from .operations import (
     explicit_path,
     file_sha256,
@@ -59,21 +60,21 @@ def _private_json(path, value):
 
 
 def _validate_current_journal(current, journal):
+    from .research.journal import records
+
     facts = set()
-    for line in journal.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        fact = json.loads(line)
-        facts.add(
-            (
-                fact["kind"],
-                fact["objectId"],
-                fact["ownerUserId"],
-                fact["studyId"],
-                fact["at"],
-                fact["reason"],
+    with journal.open("rb") as stream:
+        for _, fact in records(stream):
+            facts.add(
+                (
+                    fact["kind"],
+                    fact["objectId"],
+                    fact["ownerUserId"],
+                    fact["studyId"],
+                    fact["at"],
+                    fact["reason"],
+                )
             )
-        )
     for row in current.execute(
         "SELECT kind,object_id,owner_user_id,study_id,deleted_at,reason FROM wb_research_tombstones"
     ):
@@ -103,6 +104,22 @@ def _remote_dispatch_changed(current, restored):
     if not latest and not backup:
         return False
     return latest_columns != backup_columns or latest != backup
+
+
+def recover_deletion_journal(current_db, deletion_journal, replacement_journal, *, execute=False):
+    """Explicit offline recovery; the active service's InstanceLock must be released."""
+    from .research.journal import recover_journal
+
+    database = explicit_path(current_db, exists=True)
+    journal = explicit_path(deletion_journal, exists=True)
+    replacement = explicit_path(replacement_journal, exists=True)
+    require_archive_schema(database, website=True)
+    if journal == replacement or any(stat_mode(p) & 0o077 for p in (journal, replacement)):
+        raise ValueError("recovery requires separate private original and replacement journals")
+    with InstanceLock(database.parent):
+        with read_only_database(database) as conn:
+            _validate_current_journal(conn, replacement)
+        return recover_journal(journal, replacement, execute=execute)
 
 
 def _newer_research_exists(current, restored):
@@ -147,7 +164,7 @@ def stage_restore(
     target_dir,
     *,
     execute=False,
-    report_days=90,
+    report_days=ONLINE_REPORT_DAYS,
     study_days=180,
     clock=None,
 ):
@@ -155,8 +172,12 @@ def stage_restore(
 
     report_days = integer(report_days, "report_days", 1, 3650)
     study_days = integer(study_days, "study_days", 1, 3650)
+    if report_days != ONLINE_REPORT_DAYS:
+        raise ValueError("archive schema3 requires exactly 30 report days")
     backup = _receipt(receipt_file)
     current = explicit_path(current_db, exists=True)
+    require_archive_schema(current, website=True)
+    require_archive_schema(backup, website=True)
     journal = explicit_path(deletion_journal, exists=True)
     target = explicit_path(target_dir)
     if (

@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .archive_contract import ONLINE_REPORT_DAYS
+
 LEGACY_PATHS = (
     ("POST", "/api/research/jobs"),
     ("GET", "/api/research/jobs"),
@@ -204,7 +206,7 @@ def main():
     restore.add_argument("--current-db", type=Path, required=True)
     restore.add_argument("--deletion-journal", type=Path, required=True)
     restore.add_argument("--target-dir", type=Path, required=True)
-    restore.add_argument("--report-days", type=int, default=90)
+    restore.add_argument("--report-days", type=int, default=ONLINE_REPORT_DAYS)
     restore.add_argument("--study-days", type=int, default=180)
     restore.add_argument("--execute", action="store_true")
     archive = commands.add_parser("backup-archive")
@@ -231,9 +233,29 @@ def main():
     recovery.add_argument("--data-dir", type=Path, required=True)
     recovery.add_argument("--config", type=Path, required=True)
     recovery.add_argument("--execute", action="store_true")
+    inspect = commands.add_parser("journal-inspect")
+    inspect.add_argument("--deletion-journal", type=Path, required=True)
+    repair = commands.add_parser("journal-recover")
+    repair.add_argument("--current-db", type=Path, required=True)
+    repair.add_argument("--deletion-journal", type=Path, required=True)
+    repair.add_argument("--replacement-journal", type=Path, required=True)
+    repair.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
-        if args.operation == "inventory":
+        if args.operation == "journal-inspect":
+            from .research.journal import inspect_journal
+
+            result = inspect_journal(explicit_path(args.deletion_journal, exists=True))
+        elif args.operation == "journal-recover":
+            from .restore import recover_deletion_journal
+
+            result = recover_deletion_journal(
+                args.current_db,
+                args.deletion_journal,
+                args.replacement_journal,
+                execute=args.execute,
+            )
+        elif args.operation == "inventory":
             result = inventory(args.manifest)
         elif args.operation == "reconcile-archive-recovery":
             from .archive_backup import reconcile_archive_recovery

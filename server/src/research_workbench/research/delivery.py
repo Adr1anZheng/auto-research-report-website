@@ -316,6 +316,10 @@ class DeliveryStoreMixin:
                     "UPDATE wb_research_deliveries SET finalized=1 WHERE job_id=?",
                     (delivery["job_id"],),
                 )
+        current = conn.execute(
+            "SELECT * FROM wb_research_deliveries WHERE job_id=?", (delivery["job_id"],)
+        ).fetchone()
+        self._queue_failed_publication_purge(conn, current)
 
     def claim_delivery(self):
         if self.clock() >= self._next_prune_at:
@@ -323,6 +327,7 @@ class DeliveryStoreMixin:
         with self._connection(write=True) as conn:
             row = conn.execute(
                 """SELECT * FROM wb_research_deliveries WHERE cleaned=0 AND next_at<=?
+                AND (sync_error IS NULL OR sync_error!='engine_execution_missing')
                 AND (lease_until IS NULL OR lease_until<=?) ORDER BY next_at,created_at,job_id LIMIT 1""",
                 (self.clock(), self.clock()),
             ).fetchone()
@@ -362,8 +367,6 @@ class DeliveryStoreMixin:
             )
             if digest != row["request_digest"]:
                 raise EngineError("engine_protocol_error")
-            # Durable before any network operation. Unknown outcome is never a refund.
-            conn.execute("UPDATE wb_research_deliveries SET attempted=1 WHERE job_id=?", (job_id,))
             payload = dict(
                 protocolVersion=1,
                 requestDigest=digest,
@@ -373,6 +376,36 @@ class DeliveryStoreMixin:
                 expiresAt=row["expires_at"],
             )
             return dict(row), payload, "reconcile"
+
+    def mark_submission_attempt(self, job_id, token):
+        """Durable immediately before PUT; a lost response must never authorize another PUT."""
+        with self._connection(write=True) as conn:
+            return bool(
+                conn.execute(
+                    "UPDATE wb_research_deliveries SET attempted=1 WHERE job_id=? AND lease_token=? "
+                    "AND lease_until>? AND attempted=0 AND remote_revision=0 AND finalized=0 AND cancel_requested=0",
+                    (job_id, token, self.clock()),
+                ).rowcount
+            )
+
+    def quarantine_delivery(self, job_id, token):
+        with self._connection(write=True) as conn:
+            row = self._lease(conn, job_id, token)
+            if row is None:
+                return
+            conn.execute(
+                "UPDATE wb_research_deliveries SET sync_error='engine_execution_missing' WHERE job_id=?",
+                (job_id,),
+            )
+            self._audit(
+                conn,
+                "system",
+                "job.reconciliation_quarantine",
+                row["study_id"],
+                job_id,
+                target=row["owner_user_id"],
+                system=True,
+            )
 
     def record_snapshot(self, job_id, token, snapshot):
         with self._connection(write=True) as conn:
@@ -449,6 +482,7 @@ class DeliveryStoreMixin:
                 conn.execute(
                     "UPDATE wb_research_deliveries SET finalized=1 WHERE job_id=?", (job_id,)
                 )
+                self._queue_failed_publication_purge(conn, {**dict(delivery), "finalized": 1})
                 return False
             if revision == old_revision and status != "complete":
                 return False
@@ -495,6 +529,7 @@ class DeliveryStoreMixin:
                 "UPDATE wb_research_deliveries SET finalized=1,cancel_requested=1 WHERE job_id=?",
                 (job_id,),
             )
+            self._queue_failed_publication_purge(conn, {**dict(row), "finalized": 1})
 
     def mark_cleaned(self, job_id, token, snapshot):
         with self._connection(write=True) as conn:
@@ -524,6 +559,8 @@ class DeliveryStoreMixin:
             "engine_protocol_error",
             "engine_artifact_invalid",
             "storage_unavailable",
+            "recovery_blocked",
+            "engine_execution_missing",
         }
         if error not in safe:
             error = "engine_unavailable"

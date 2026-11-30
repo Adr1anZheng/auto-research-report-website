@@ -65,6 +65,11 @@ def retire_archive_backup(
                 ) != str(old):
                     raise ValueError("retirement record belongs to another directory")
                 identities = record.get("reports", [])
+                formats = record.get("artifacts")
+                if record.get("state") != "complete" and formats is None:
+                    raise ValueError(
+                        "retirement record lacks per-format coverage; revalidate the old backup"
+                    )
             else:
                 _, previous, old_database, _ = _verified_backup(old_receipt)
                 if previous["origin"] != replacement["origin"]:
@@ -80,20 +85,29 @@ def retire_archive_backup(
                     format="workbench-backup-retirement-v1",
                     oldDirectory=str(old),
                     reports=identities,
+                    artifacts=previous["artifacts"],
                 )
-            current_ids = {entry["reportId"] for entry in current_entries}
+                formats = previous["artifacts"]
+            covered = {(e["reportId"], e["format"], e["sha256"]) for e in replacement["artifacts"]}
+            deleted = set()
             for identity in identities:
                 if (
-                    identity["reportId"] not in current_ids
-                    and conn.execute(
+                    conn.execute(
                         "SELECT 1 FROM wb_research_tombstones WHERE owner_user_id=? AND "
-                        "((kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?)) LIMIT 1",
+                        "reason='deleted' AND ((kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?)) LIMIT 1",
                         (identity["owner"], identity["study"], identity["reportId"]),
                     ).fetchone()
-                    is None
+                    is not None
+                ):
+                    deleted.add(identity["reportId"])
+            for entry in formats or []:
+                if (
+                    entry["reportId"] not in deleted
+                    and (entry["reportId"], entry["format"], entry["sha256"]) not in covered
                 ):
                     raise ValueError(
-                        "an old archive is neither preserved nor authoritatively deleted"
+                        "replacement lacks exact (reportId, format, sha256) coverage for "
+                        f"{entry['reportId']} {entry['format']}; old format is not authoritatively deleted"
                     )
         for entry in replacement["artifacts"]:
             path = catalog_file(replacement_root, entry["key"])
@@ -131,5 +145,6 @@ def retire_archive_backup(
         record["state"] = "complete"
         # Retain only minimal inventory facts after physical cleanup.
         record.pop("reports", None)
+        record.pop("artifacts", None)
         _save(record_path, record)
         return {**plan, "dryRun": False, "state": "complete", "retirementReceipt": str(record_path)}

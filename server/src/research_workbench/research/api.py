@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -136,23 +137,65 @@ def _report_response(store, user, report_id, fmt, request, *, study_id=None, adm
         "Content-Disposition": f'{disposition}; filename="research-{report_id}.{fmt}"',
         "Content-Length": str(item["byte_length"]),
         "ETag": '"' + item["sha256"] + '"',
+        "Cache-Control": "no-store",
     }
     if fmt == "html":
         headers["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox"
         )
+    if fmt == "pdf":
+        headers["Accept-Ranges"] = "bytes"
+    # Authorization, tombstones, cutoff and file integrity above take priority over caching.
+    if any(
+        tag.strip().removeprefix("W/") in {"*", headers["ETag"]}
+        for tag in request.headers.get("if-none-match", "").split(",")
+    ):
+        stream.close()
+        headers.pop("Content-Length")
+        return Response(status_code=304, headers=headers)
     if head:
         stream.close()
         return Response(media_type=item["content_type"], headers=headers)
 
+    status = 200
+    remaining = item["byte_length"]
+    requested = request.headers.get("range") if fmt == "pdf" else None
+    if_range = request.headers.get("if-range")
+    if requested and (if_range is None or if_range == headers["ETag"]):
+        # Multiple/malformed ranges are deliberately ignored (a full 200 is permitted).
+        match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", requested)
+        if match and any(match.groups()):
+            first, last = match.groups()
+            size = remaining
+            # Bound parsing before int() to avoid arbitrarily large request integers.
+            start = min(int(first[:20]), size) if first else max(0, size - int(last[:20]))
+            end = min(int(last[:20]), size - 1) if first and last else size - 1
+            if start >= size or end < start or not first and int(last[:20]) == 0:
+                stream.close()
+                headers["Content-Range"] = f"bytes */{size}"
+                headers["Content-Length"] = "0"
+                return Response(status_code=416, headers=headers)
+            stream.seek(start)
+            remaining = end - start + 1
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            headers["Content-Length"] = str(remaining)
+            status = 206
+
     def chunks():
+        left = remaining
         try:
-            yield from iter(lambda: stream.read(65536), b"")
+            while left:
+                part = stream.read(min(65536, left))
+                if not part:
+                    break
+                left -= len(part)
+                yield part
         finally:
             stream.close()
 
     return StreamingResponse(
         chunks(),
+        status_code=status,
         media_type=item["content_type"],
         headers=headers,
         background=BackgroundTask(stream.close),

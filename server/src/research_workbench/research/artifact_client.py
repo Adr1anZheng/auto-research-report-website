@@ -22,7 +22,7 @@ class EngineClient(MetadataClient):
             raise EngineError("engine_artifact_invalid")
         try:
             path = self._path(snapshot["executionId"]) + "/artifacts/" + fmt
-            with self._stream("GET", path) as (response, deadline):
+            with self._stream("GET", path, artifact=True) as (response, deadline):
                 length = response.headers.get("content-length", "")
                 if (
                     response.status_code != 200
@@ -43,7 +43,11 @@ class EngineClient(MetadataClient):
                     size += len(part)
                     digest.update(part)
                     yield part
-                if size != manifest["bytes"] or digest.hexdigest() != manifest["sha256"]:
+                if (
+                    monotonic() > deadline
+                    or size != manifest["bytes"]
+                    or digest.hexdigest() != manifest["sha256"]
+                ):
                     raise EngineError("engine_artifact_invalid")
         except httpx.HTTPError:
             raise EngineError("engine_unavailable") from None

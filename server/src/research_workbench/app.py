@@ -216,7 +216,8 @@ def create_app(
                 application.mount("/", static, name="workbench-static")
             _maintenance(config, store, clock)
             application.state.maintenance_failed = False
-            worker.start()
+            if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
+                worker.start()
             maintenance_task = asyncio.create_task(
                 _maintenance_loop(application, config, store, clock)
             )

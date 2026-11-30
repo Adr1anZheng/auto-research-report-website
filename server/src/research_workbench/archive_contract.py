@@ -13,6 +13,7 @@ ARCHIVE_POLICY_VERSION = "report-online-30d-v1"
 ARTIFACT_DIRECTORY = "report-artifacts"
 ARTIFACT_LOCK = ".artifact-operations.lock"
 ARCHIVE_MIGRATION_PENDING = "archive-migration-pending.json"
+RECOVERY_GENERATION_BLOCK = "recovery-block-generations.json"
 CATALOG_TABLES = frozenset(
     {"wb_research_reports", "wb_research_artifacts", "wb_artifact_operations"}
 )

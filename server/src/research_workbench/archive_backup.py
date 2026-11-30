@@ -12,6 +12,7 @@ from uuid import uuid4
 from .archive_contract import (
     ARCHIVE_MIGRATION_PENDING,
     ARTIFACT_DIRECTORY,
+    RECOVERY_GENERATION_BLOCK,
     artifact_operation_lock,
     private_artifact_root,
     require_archive_schema,
@@ -23,7 +24,6 @@ from .restore import TRANSIENT_TABLES, _validate_current_journal
 from .runtime import InstanceLock
 
 BACKUP_RECEIPT = "archive-backup.json"
-RECOVERY_GENERATION_BLOCK = "recovery-block-generations.json"
 
 
 def _origin(connection):
@@ -33,7 +33,7 @@ def _origin(connection):
     return row[0]
 
 
-def _manifest(connection):
+def _manifest(connection, *, include_unavailable=False):
     connection.row_factory = sqlite3.Row
     return [
         dict(row)
@@ -42,7 +42,8 @@ def _manifest(connection):
             "a.sha256,a.artifact_version AS version,a.content_type AS contentType "
             "FROM wb_research_artifacts a JOIN wb_research_reports r USING(report_id) "
             "WHERE r.delete_requested_at IS NULL AND r.content_state!='deleting' "
-            "AND a.state='ready' ORDER BY a.report_id,a.format"
+            "AND a.state IN ('ready',?) ORDER BY a.report_id,a.format",
+            ("unavailable" if include_unavailable else "ready",),
         )
     ]
 
@@ -312,7 +313,7 @@ def restore_archive(
             for table in TRANSIENT_TABLES:
                 conn.execute(f"DELETE FROM {table}")
         with read_only_database(restored_db) as conn:
-            entries = _manifest(conn)
+            entries = _manifest(conn, include_unavailable=True)
         available = {(e["reportId"], e["format"]): e for e in receipt["artifacts"]}
         recovered = kept_current = 0
         for entry in entries:
@@ -334,6 +335,16 @@ def restore_archive(
                 )
             _copy_format(backup_root, entry, restored_root)
             recovered += 1
+        with closing(sqlite3.connect(restored_db)) as conn, conn:
+            conn.executemany(
+                "UPDATE wb_research_artifacts SET state='ready' WHERE report_id=? AND format=? AND state!='deleting'",
+                [(e["reportId"], e["format"]) for e in entries],
+            )
+            conn.execute(
+                "UPDATE wb_research_reports SET content_state='ready' WHERE delete_requested_at IS NULL "
+                "AND content_state!='deleting' AND EXISTS (SELECT 1 FROM wb_research_artifacts a "
+                "WHERE a.report_id=wb_research_reports.report_id AND a.state='ready')"
+            )
         with read_only_database(restored_db) as conn:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("restored current metadata integrity failed")
