@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -78,12 +78,29 @@ function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void 
   </button>;
 }
 
+type ProblemLabels = {
+  background: string; progress: string; opportunity: string; count: string;
+  navigation: string; papers: string; empty: string;
+};
+
 export default function AclGraphAnalysis({
   problems = ACLGRAPH_PROBLEMS,
   heading = "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR",
   eyebrow = "PROBLEM-DRIVEN RESEARCH GAP ANALYSIS",
   testId = "aclgraph-analysis",
-}: { problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string }) {
+  problemLabels,
+  renderProblemFooter,
+}: {
+  problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
+  problemLabels?: Partial<ProblemLabels>;
+  renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;
+}) {
+  const labels: ProblemLabels = {
+    background: "背景（痛点与场景）", progress: "现有工作局限", opportunity: "研究机会（Research Gap）",
+    count: "大核心问题", navigation: "核心问题导航", papers: "学术论文精读",
+    empty: "专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。",
+    ...problemLabels,
+  };
   const [query, setQuery] = useSearchParams();
   const [kindFilter, setKindFilter] = useState<AclGraphCardFilter>("all");
   const [keyword, setKeyword] = useState("");
@@ -156,14 +173,14 @@ export default function AclGraphAnalysis({
       <p className="acl-analysis-eyebrow">{eyebrow}</p>
       <h2>{heading}</h2>
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
-        <span><strong>{stats.problems}</strong> 大核心问题</span>
+        <span><strong>{stats.problems}</strong> {labels.count}</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
         <span>{stats.prs} 条工程 PR <small>Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}</small></span>
         <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
       </div>
     </header>
 
-    <nav className="acl-problem-jump" aria-label="核心问题导航">
+    <nav className="acl-problem-jump" aria-label={labels.navigation}>
       {problems.map(problem => <button key={problem.id} type="button" aria-current={activeProblemId === problem.id ? "location" : undefined} onClick={() => jumpToProblem(problem)}>
         <span>{formatProblemNumber(problem.index)}</span>{problem.shortTitle}
       </button>)}
@@ -184,7 +201,7 @@ export default function AclGraphAnalysis({
       </div>
     </div>
 
-    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。</div>
+    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">{labels.empty}</div>
       : visibleCards === 0 ? <div className="acl-analysis-empty" role="status">
         <p>当前筛选条件下没有匹配的论文或 PR 卡片</p>
         <button type="button" onClick={resetFilters}>重置筛选</button>
@@ -206,21 +223,22 @@ export default function AclGraphAnalysis({
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
-              <span className="acl-gap-step-tag">01</span><h3>背景（痛点与场景）</h3><p>{problem.gap.background}</p>
+              <span className="acl-gap-step-tag">01</span><h3>{labels.background}</h3><p>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
-              <span className="acl-gap-step-tag">02</span><h3>现有工作局限</h3><p>{problem.gap.existingLimitations}</p>
+              <span className="acl-gap-step-tag">02</span><h3>{labels.progress}</h3><p>{problem.gap.existingLimitations}</p>
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
-              <span className="acl-gap-step-tag">03</span><h3>研究机会（Research Gap）</h3><p>{problem.gap.researchOpportunity}</p>
+              <span className="acl-gap-step-tag">03</span><h3>{labels.opportunity}</h3><p>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}
         </div>
 
+        {renderProblemFooter?.(problem)}
         <div className="acl-cards-block">
           {papers.length > 0 && <div className="acl-card-group">
-            <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />学术论文精读 · {papers.length} 篇</h3>
+            <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />{labels.papers} · {papers.length} 篇</h3>
             <div className="acl-card-grid">{papers.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} />)}</div>
           </div>}
           {prs.length > 0 && <div className="acl-card-group">

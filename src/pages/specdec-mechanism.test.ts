@@ -26,6 +26,10 @@ describe("SpecDec teaching model", () => {
     }
     expect(estimateRound(3,.8,.15).expectedOutput).toBeCloseTo(2.952);
     expect(estimateRound(3,.8,.15).roundTime).toBeCloseTo(1.83);
+    expect(estimateRound(0,.8,.15).expectedOutput).toBe(1);
+    expect(estimateRound(0,.8,.15).roundTime).toBeCloseTo(1.08);
+    expect(estimateRound(3,.8,.15,.3).speedup).toBeLessThan(estimateRound(3,.8,.15,.1).speedup);
     expect(() => estimateRound(3,NaN,.1)).toThrow(RangeError);
+    expect(() => estimateRound(3,.8,.1,-.1)).toThrow(RangeError);
   });
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, CircleCheck, Cpu, GitBranch, Layers, Network, Timer } from "lucide-react";
+import { ArrowRight, BookOpen, CircleCheck, Cpu, GitBranch, Layers, Network, Timer } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
   PIPELINE_PATH, PIPELINE_PROBLEMS, buildPipelineSchedule, pipelineScenarios,
@@ -66,6 +66,39 @@ export function PipelineOverlapExperiment() {
   </section>;
 }
 
+function PipelineDependencyFigure() {
+  return <section className="pipeline-experiment" aria-labelledby="pipeline-dependency-title">
+    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">先看依赖，再看重叠</p><h3 id="pipeline-dependency-title">同一微批按序执行，不同微批可以独立推进</h3></div></header>
+    <p>微批是从一批输入中拆出的小批。这里假设 A、B 的输入和所需缓存都已就绪，各自的计算结果只供自己的通信使用。</p>
+    <figure className="pipeline-dependency-figure" aria-label="两个独立微批的数据依赖示意">
+      {["A", "B"].map(batch => <div className="pipeline-dependency-row" key={batch}>
+        <strong>微批 {batch}</strong><span>输入 {batch}</span><ArrowRight size={18} aria-hidden="true" /><span>计算 {batch}</span><ArrowRight size={18} aria-hidden="true" /><span>通信 {batch}</span>
+      </div>)}
+      <figcaption>每行内部保留计算到通信的依赖；两行之间没有数据依赖时，B 的计算可安排在 A 的通信期间。下面的时间线用同一组工作对比前后安排。</figcaption>
+    </figure>
+  </section>;
+}
+
+function PipelineBufferFigure() {
+  return <section className="pipeline-experiment" aria-labelledby="pipeline-buffer-title">
+    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">一个已有修复的工程问题</p><h3 id="pipeline-buffer-title">提前准备下一步时，本步输入还要保存多久？</h3></div></header>
+    <p>主机发起非阻塞上传后，设备可能稍后才读取源缓冲。第 N+1 步可以提前构建，同时要让第 N 步的数据一直保留到拷贝完成。</p>
+    <figure className="pipeline-buffer-figure" aria-label="异步索引上传中共享源缓冲和逐步独立暂存的对比">
+      <div className="pipeline-buffer-case">
+        <h4>复用同一源缓冲</h4>
+        <div className="pipeline-buffer-cells"><span>主机写入第 N 步索引</span><span className="pipeline-buffer-warning">读取前被 N+1 步覆盖</span></div>
+        <p>设备稍后读取：拿到下一步的值，可能产生错误索引或挂起。</p>
+      </div>
+      <div className="pipeline-buffer-case">
+        <h4>每步独立暂存</h4>
+        <div className="pipeline-buffer-cells"><span>缓冲 N 保留本步索引</span><span>缓冲 N+1 准备下一步</span></div>
+        <p>设备读取缓冲 N：本步值不变，拷贝完成后再复用。</p>
+      </div>
+      <figcaption>vLLM #66052 对 ShardQ 索引采用了逐步暂存修复；验证条件和限制保留在详情中。<Link to={PIPELINE_PATH + "?view=analysis&problem=host-buffer&card=pr-vllm-66052"}>查看已合入的修复案例</Link></figcaption>
+    </figure>
+  </section>;
+}
+
 export default function PipelineReorderingGuide() {
   return <div className="pipeline-guide">
     <section className="pipeline-intro">
@@ -79,7 +112,9 @@ export default function PipelineReorderingGuide() {
       </div>
     </section>
 
+    <PipelineDependencyFigure />
     <PipelineOverlapExperiment />
+    <PipelineBufferFigure />
 
     <section aria-labelledby="pipeline-questions-title">
       <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">专题问题地图</p><h3 id="pipeline-questions-title">从哪里等，追到为什么等</h3></div></header>

@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-27",
+  "updatedAt": "2026-11-30",
   "status": "prototype",
   "provenance": {
     "reusedFrom": "ACL Graph 专题冻结剖析卡片",
@@ -10,21 +10,22 @@
       64145,
       66052
     ],
-    "note": "四个问题为首版组织框架；研究机会均为待验证设想。四篇论文与六条 PR 沿用既有专题材料及其时间口径，两条异步调度 PR 于本轮核对原文。"
+    "note": "论文和部分 PR 沿用既有专题的冻结材料与阅读记录；vLLM #64145、#66052 的原文和补丁于 2026-11-27 核对。本轮按开发指引调整问题定义、已有进展和材料关系，未新增硬件实验。来源结论、本页归纳与待验证设想分别标明。",
+    "contentGuide": "社区研报技术专题开发指南（用户提供，2026-11-30）"
   },
   "problems": [
     {
       "id": "host-device",
       "index": 1,
       "slug": "host-device",
-      "title": "主机与设备怎样跨轮衔接，避免设备等待输入？",
+      "title": "主机每轮准备慢于设备步进，造成设备等待输入",
       "shortTitle": "主机与设备衔接",
-      "priorityBadge": "首版问题框架",
+      "priorityBadge": "已有实现 · 收益依赖负载",
       "gap": {
-        "background": "主机负责输出处理、请求调度和输入准备，设备执行本轮模型。小批量解码很短时，主机往返会进入关键路径；可提前准备的工作必须与真正依赖本轮结果的工作分开。",
-        "existingLimitations": "#64145 扩大在途队列，#66052 修复跨步覆盖。前者的增益依赖主机与设备耗时比例，后者说明提前执行会延长输入的有效寿命；它们没有证明任意队列深度都更优。",
-        "researchOpportunity": "待验证设想：以主机往返、设备步长和暂存预算共同选择调度深度。固定推测配置及请求轨迹，对比深度 2、固定深度和自适应方案，检查取消、抢占和长短请求混合下的正确性与尾延迟。",
-        "keyTakeaway": "先确认哪些输入可提前准备，再把每一步的数据保留到对应消费者完成。"
+        "background": "分析对象是 Model Runner V2 异步调度下的跨轮输入准备。主机每轮需要处理输出、调度、广播并准备输入；当这段往返长于小批量解码的一次设备步进时，固定的在途批次数会让设备等下一步输入。目标是在保留结果依赖的前提下及时供给可提前准备的输入，减少设备空闲；这不要求主机提前使用尚未生成的采样结果。",
+        "existingLimitations": "vLLM #64145 已将异步调度深度做成可配置项，默认值保留原行为，Runner V2 可增加在途批次以覆盖主机往返。作者在跨两台 GB300 的 DeepSeek-V4.1-Flash、TP8、DSpark 场景中报告了深度增加的收益，并分别给出专用解码组合与主线对照。主线对照的改善较小，说明收益与设备步长有关。Runner V1 忽略该配置，更深队列还会占用额外页锁定主机内存。",
+        "researchOpportunity": "待验证设想：依据 #64145 给出的主机与设备耗时差异，比较固定深度和按负载选择深度的方案。应固定模型、推测配置和请求轨迹，同时记录主机等待、设备步长、主机暂存与尾延迟；本轮尚无证据证明需要新的调度算法。",
+        "keyTakeaway": "已有可配置实现；采用前先判断主机往返是否真的处于关键路径。"
       },
       "papers": [],
       "prs": [
@@ -60,39 +61,14 @@
               "sourceUrl": "https://github.com/vllm-project/vllm/pull/64145"
             }
           ]
-        },
+        }
+      ],
+      "relations": [
         {
-          "id": "pr-vllm-66052",
-          "kind": "pr",
-          "prId": "github:vllm-project/vllm#66052",
-          "repository": "vllm-project/vllm",
-          "number": 66052,
-          "title": "[Bugfix][DSA] Stage ShardQ indexer indices in fresh host memory each step",
-          "displayTitle": "逐步保留元数据，修复异步上传的缓冲区竞态",
-          "url": "https://github.com/vllm-project/vllm/pull/66052",
-          "state": "merged",
-          "mergedAt": "2026-11-24T09:27:57Z",
-          "vllmStatus": "merged_recent",
-          "ascendApplicability": "unverified",
-          "ascendEvidence": "本轮未核验昇腾实现或硬件结果。",
-          "hardwareDependency": "MI355X · TP4",
-          "summaryLine": "每步独立暂存 ShardQ 索引，避免下一步主机写入覆盖尚未上传的数据；流水更深时，状态寿命也必须同步延长。",
-          "problem": "异步调度下，主机可在第 N 步的非阻塞拷贝真正执行之前，开始构建第 N+1 步。复用同一页锁定源缓冲会改写前一步的收集索引与查询区间，造成设备挂起或索引错误。",
-          "optimization": "每步生成独立的 NumPy 索引及重编号区间，使用 async_tensor_h2d 上传，缓存主机分配器将暂存块保留到拷贝完成。由于元数据量小，移除两个常驻源缓冲，而非增加环形缓冲。",
-          "effectsAndLimits": {
-            "resultSummary": "作者复现中，原构建器 10 次运行有 9 次挂起；关闭异步调度的 1 次运行通过 8/8 条提示；逐步新暂存方案的 2 次运行在 2 节点通过 16/16 条提示。新增单测通过 builder.build 检查下一步构建后前一步索引仍保持不变。",
-            "experimentalConditions": "MI355X，DeepSeek-V4.1-Flash TP4，FP8 索引缓存，关闭滑窗有界重放，百万词元单提示、32K 分块，并叠加 #65555 索引评分切分。",
-            "limitations": "这是正确性修复，没有独立吞吐增益对照。PR 作者未在 CUDA 硬件重现；评论中存在 CUDA 生产案例与回移反馈，但不能替代对同一补丁的统一跨平台回归。本轮只核对原文与补丁，未独立运行。"
-          },
-          "evidenceRefs": [
-            {
-              "refId": "pipeline-vllm-66052-body",
-              "section": "PR 正文 Overview、Claims、Validation 与 Details；2026-11-27 核对",
-              "quoteExcerpt": "Fix a host-buffer race in the DSA indexer metadata builder's ShardQ path (#63956): each step's gather indices and renumbered query ranges were uploaded from single reused pinned buffers, which async scheduling can overwrite before the step's copy runs.",
-              "metrics": [],
-              "sourceUrl": "https://github.com/vllm-project/vllm/pull/66052"
-            }
-          ]
+          "cardIds": [
+            "pr-vllm-64145"
+          ],
+          "summary": "该 PR 直接处理跨轮输入供给不足的问题。专用路径与主线对照分别保留，不能把组合配置的全部收益归给调度深度。"
         }
       ]
     },
@@ -100,14 +76,14 @@
       "id": "microbatch",
       "index": 2,
       "slug": "microbatch",
-      "title": "微批怎样切分，才能让计算覆盖通信等待？",
+      "title": "微批计算与通信串行，导致通信期间的计算资源空闲",
       "shortTitle": "微批与计算通信重叠",
-      "priorityBadge": "首版问题框架",
+      "priorityBadge": "已有方法 · 配置相关",
       "gap": {
-        "background": "同一微批的计算与通信存在依赖，但另一个独立微批的计算可以穿插在通信期间。拆批创造重叠机会，也会减小矩阵并增加调度、权重读取和同步成本。",
-        "existingLimitations": "NanoFlow 联合搜索流水与资源份额；#63483 为纯张量并行引入双批次重叠，但切分步骤回退无图执行。材料已经给出低并发退化和仅拆批降速的案例，不能以重叠区变大判定端到端收益。",
-        "researchOpportunity": "待验证设想：在固定模型、KV 容量与图模式下，联合选择微批大小和切换门槛。对照不拆批、只拆批、拆批并重叠，分别测设备空闲、吞吐、首词和词间延迟，检查收益能否覆盖拆批成本。",
-        "keyTakeaway": "以真实完成时间衡量收益，并单独计入小矩阵效率下降与图回退成本。"
+        "background": "分析对象是张量并行推理中可独立推进的不同微批。同一微批先计算再做全归约；若程序等其通信完成后才处理下一微批，计算资源会在通信期间空闲。目标是在满足每个微批内部数据依赖的前提下，用另一微批的独立计算覆盖这段等待。拆批会改变矩阵大小、权重读取和调度次数，需要一并计入完成时间。",
+        "existingLimitations": "NanoFlow 已用细粒度拆批、流水搜索和资源份额选择联合安排计算、访存与通信，其同配置消融显示仅拆批会降速，而启用重叠可改善吞吐。vLLM #63483 已在 Runner V2 的纯张量并行路径实现双批次交替推进；作者服务对照在并发 64 时得到收益，在并发 32 时出现吞吐和单用户速率回退。切分步骤使用无图执行，未切分步骤保留原图路径，因此采用时要同时核对图模式和拆批成本。",
+        "researchOpportunity": "待验证设想：在上述已实现方案的基础上，比较不同负载下的切分门槛与微批大小。对照不拆批、只拆批、拆批并重叠，固定精度及 KV 容量，检查端到端收益能否覆盖小矩阵效率下降与图回退；这是参数与适用范围的验证方向，尚未确认独立研究缺口。",
+        "keyTakeaway": "拆批重叠已有论文与工程实现，收益应按负载和执行模式分别判断。"
       },
       "papers": [
         {
@@ -257,20 +233,29 @@
             }
           ]
         }
+      ],
+      "relations": [
+        {
+          "cardIds": [
+            "paper-zhu2025nanoflow",
+            "pr-vllm-63483"
+          ],
+          "summary": "两份材料都通过拆批创造跨资源重叠机会。NanoFlow 联合搜索流水与资源，#63483 提供具体引擎路径及图模式约束；这里按机制进行对照，未认定该 PR 复现了论文系统。"
+        }
       ]
     },
     {
       "id": "resource-order",
       "index": 3,
       "slug": "resource-order",
-      "title": "满足依赖后，为什么换一个发射顺序仍会变慢？",
+      "title": "合法并发争用设备资源，使重叠执行的完成时间增加",
       "shortTitle": "发射顺序与资源争用",
-      "priorityBadge": "首版问题框架",
+      "priorityBadge": "已有方法 · 存在回退案例",
       "gap": {
-        "background": "数据依赖允许并发，只说明可以执行；并不保证计算单元、寄存器、片上存储和带宽足够。GPU 多流与昇腾 Cube/Vector 资源分配还受到各自后端的约束。",
-        "existingLimitations": "Opara 按算子资源需求交错发射；#19716 展示 WKV 与专家分发重叠中的争用，#19909 按捕获容量限制重叠资源。现有材料的设备、图模式和计量对象不同，局部微基准不能直接合并为服务收益。",
-        "researchOpportunity": "待验证设想：先建立两至三条算子链的并发剖析，再对比串行、最佳静态顺序和资源预算方案。保持有效输入、HBM/KV 预算和精度相同，检验未参与调参的形状上是否仍能降低等待。",
-        "keyTakeaway": "重排必须同时检查数据就绪与资源可用；更早开始不等于更早完成。"
+        "background": "分析对象是依赖已满足、准备并行执行的算子链。任务虽然可同时开始，却可能争用执行单元、寄存器、片上存储或带宽，导致局部算子变慢，甚至使整步完成时间增加。目标是选择执行顺序和资源份额，使隐藏等待的收益覆盖并发干扰；GPU 与昇腾 Cube/Vector 的资源约束需要分别分析。",
+        "existingLimitations": "Opara 已依据算子并行度和资源互补选择发射顺序，在单设备 DNN 评估中获得收益，同时报告大批量下并行空间收窄。vLLM-Ascend #19716 尝试在辅助流中重叠 WKV 投影和专家分发，冻结材料记录了投影本身变慢及服务基线波动。#19909 则按捕获容量限制小形状打包的资源，在合成算子组合中降低时延。后两项仍按冻结材料中的开放 PR 状态展示，原始补丁和端到端证据完整性见各卡片。",
+        "researchOpportunity": "待验证设想：以已有串行顺序、Opara 式静态顺序和资源预算方案为基线，在固定 HBM/KV 预算下开展成对并发剖析。先判断争用是否可由简单的形状表或固定计划解释，再决定是否需要更复杂的方法；当前材料不足以确认统一干扰预测模型的必要性。",
+        "keyTakeaway": "已有排序和资源预算方法；先测量并发干扰，再判断是否需要调整计划。"
       },
       "papers": [
         {
@@ -384,7 +369,7 @@
             {
               "refId": "ev-pr-19716-1",
               "section": "冻结综述一手 PR 抽查 · 服务对照与基线波动",
-              "quoteExcerpt": "证据摘要：综述记录首轮服务表现有改善，后续同源码结果波动，尚不能据此确认稳定收益。",
+              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：综述记录首轮服务表现有改善，后续同源码结果波动，尚不能据此确认稳定收益。",
               "metrics": [
                 "服务对照：仅记录首组正向变化与后续基线波动，未保存可核验的成对吞吐数值。"
               ],
@@ -393,7 +378,7 @@
             {
               "refId": "ev-pr-19716-2",
               "section": "冻结综述一手 PR 抽查 · 设备剖析",
-              "quoteExcerpt": "证据摘要：局部投影并未加快，记录中的耗时由约 328 µs 升至 443 µs；重叠主要意在隐藏等待。",
+              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：局部投影并未加快，记录中的耗时由约 328 µs 升至 443 µs；重叠主要意在隐藏等待。",
               "metrics": [
                 "WKV 投影耗时：约 328→443 µs；非完整服务时延。"
               ],
@@ -427,7 +412,7 @@
             {
               "refId": "ev-pr-19909-1",
               "section": "冻结综述一手 PR 抽查 · 资源上限与能力边界",
-              "quoteExcerpt": "证据摘要：记录按已捕获规模制定资源计划，小任务可与注意力共享向量资源，大任务仍采用完整并行度。",
+              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：记录按已捕获规模制定资源计划，小任务可与注意力共享向量资源，大任务仍采用完整并行度。",
               "metrics": [
                 "计划选择依据：捕获容量。",
                 "边界：较大形状不削减原有并行规模。"
@@ -437,7 +422,7 @@
             {
               "refId": "ev-pr-19909-2",
               "section": "冻结综述一手 PR 抽查 · 950DT 微基准",
-              "quoteExcerpt": "证据摘要：指定设备的小形状组合计时约从 22.91 µs 降到 12.87 µs；完整多卡服务及其他设备仍无验证。",
+              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：指定设备的小形状组合计时约从 22.91 µs 降到 12.87 µs；完整多卡服务及其他设备仍无验证。",
               "metrics": [
                 "950DT、8 词元算子组合耗时：约 22.91→12.87 µs。",
                 "记录提及输出验证，未保存可核验的测试通过数。"
@@ -446,20 +431,35 @@
             }
           ]
         }
+      ],
+      "relations": [
+        {
+          "cardIds": [
+            "paper-chen2025opara"
+          ],
+          "summary": "Opara 支持按资源需求选择发射顺序的机制分析，实测范围是单设备 DNN，应用到大模型服务时仍需核对动态批次和 KV 预算。"
+        },
+        {
+          "cardIds": [
+            "pr-vllm-ascend-19716",
+            "pr-vllm-ascend-19909"
+          ],
+          "summary": "两项昇腾材料分别提供争用现象与资源限额的工程线索。冻结证据不完整，微基准与服务测量分别保留，未据此归纳稳定端到端收益。"
+        }
       ]
     },
     {
       "id": "distributed",
       "index": 4,
       "slug": "distributed",
-      "title": "多卡各自重排时，怎样保持通信顺序和有效数据一致？",
+      "title": "多卡推进约定不一致，引起通信挂起或有效数据失配",
       "shortTitle": "多卡顺序与状态一致",
-      "priorityBadge": "首版问题框架",
+      "priorityBadge": "已有分项修复 · 条件明确",
       "gap": {
-        "background": "多卡计算通过发送、接收和集合通信衔接。各卡的本地空闲时间与有效词元数可能不同，但集合通信参与、消息对应关系和缓冲区寿命仍须一致。",
-        "existingLimitations": "FlashOverlap 以信号与数据重排衔接计算通信，CloudMatrix384 展示昇腾双流流水。#22200、#20242 和 #66465 分别处理空闲参与、图填充和跨 PP 阶段真实行；这些解决具体约束，不能据此允许各卡任意改变集合通信顺序。",
-        "researchOpportunity": "待验证设想：用显式的步号、有效行和缓冲区所有权描述跨卡边界。先固定 TP/DP/PP 组合，再注入空闲 rank、不均匀批量与阶段图桶差异，比较本地重排前后的正确性、等待和尾延迟。",
-        "keyTakeaway": "本地计划可变化的范围，应由通信参与、顺序和消费完成条件共同限定。"
+        "background": "分析对象是通过集合通信或流水阶段传输衔接的多卡推理。空闲参与方漏做通信、图填充被当作真实词元，或阶段间传输尺寸与本地图桶不一致，都会使原本可推进的任务挂起、处理无效行或出现尺寸失配。目标是让通信参与、消息对应关系与有效数据范围保持一致，再安排各卡本地的计算通信交叠；不同并行边界的约束要分别说明。",
+        "existingLimitations": "FlashOverlap 已通过分组就绪信号和数据重排衔接计算通信，CloudMatrix384 展示了预分配缓冲、完成信号与双流流水。工程上，vLLM-Ascend #22200 补齐空闲参与方的必需通信，并在给定 A3 配置完成生成验证；vLLM #66465 将 PP 阶段传输的真实行与本地图容量分离，验证了给定配置的图模式兼容；vLLM-Ascend #20242 屏蔽图填充行，在含填充负载得到时延改善。三项 PR 分别解决具体约定问题，仍各有模型、后端和计量边界，不构成所有 TP/DP/PP 组合的统一验证。",
+        "researchOpportunity": "待验证设想：从三类已处理问题出发，补充空闲 rank、不均匀批量和不同阶段图桶的组合回归，确认本地重排仍服从既有通信顺序。是否需要统一的步号、有效行和所有权描述，应由复现出的组合问题决定；当前先保留为验证线索。",
+        "keyTakeaway": "分项修复已能解决明确场景，组合使用时继续核对通信边界和有效行约定。"
       },
       "papers": [
         {
@@ -816,7 +816,87 @@
             }
           ]
         }
+      ],
+      "relations": [
+        {
+          "cardIds": [
+            "paper-hong2026flashoverlap",
+            "paper-zuo2025cloudmatrix384"
+          ],
+          "summary": "两篇论文提供就绪信号、数据组织与双流流水的系统机制，硬件和实证范围不同，详情保留各自条件。"
+        },
+        {
+          "cardIds": [
+            "pr-vllm-ascend-22200",
+            "pr-vllm-66465",
+            "pr-vllm-ascend-20242"
+          ],
+          "summary": "三项 PR 分别对应参与方补齐、PP 真实行传输和专家通信填充屏蔽，属于同一通信边界下的不同工程问题；没有将阶段边界的自由外推到同组集合通信。"
+        }
+      ]
+    },
+    {
+      "id": "host-buffer",
+      "index": 5,
+      "slug": "host-buffer",
+      "title": "下一步复用主机源缓冲，覆盖本步尚未上传的索引",
+      "shortTitle": "异步缓冲区复用",
+      "priorityBadge": "工程问题 · 已有合入修复",
+      "gap": {
+        "background": "分析对象是异步调度下 ShardQ 的主机到设备索引上传。第 N 步发起非阻塞拷贝后，设备可能尚未读取源缓冲；若第 N+1 步在同一存储中构建新索引，本步就会读取错误的词元与查询区间，可能挂起。期望状态是每步消费者读完之前，其输入始终保持本步的值；问题在于源缓冲被过早复用。",
+        "existingLimitations": "vLLM #66052 已将索引和重编号区间改为每步独立暂存，由缓存主机分配器保留到拷贝完成。在作者的 MI355X 复现场景中，原构建器 10 次运行有 9 次挂起；新暂存方式的 2 次运行、16 条提示均通过，并新增 builder.build 跨步回归检查。该具体覆盖竞态已有合入修复，CUDA 评论反馈、跨平台验证及吞吐测量的边界仍按卡片原文分别记录。",
+        "researchOpportunity": "暂无明确新增研究机会：当前材料已给出针对该覆盖竞态的具体修复及回归。后续以核对部署版本、同一补丁的配置回归和升级后的复查为主；本页不据此提出新的缓冲管理研究方案。",
+        "keyTakeaway": "已解决的工程问题也可收录，用于理解触发条件、修复机制与采用边界。"
+      },
+      "papers": [],
+      "prs": [
+        {
+          "id": "pr-vllm-66052",
+          "kind": "pr",
+          "prId": "github:vllm-project/vllm#66052",
+          "repository": "vllm-project/vllm",
+          "number": 66052,
+          "title": "[Bugfix][DSA] Stage ShardQ indexer indices in fresh host memory each step",
+          "displayTitle": "逐步保留元数据，修复异步上传的缓冲区竞态",
+          "url": "https://github.com/vllm-project/vllm/pull/66052",
+          "state": "merged",
+          "mergedAt": "2026-11-24T09:27:57Z",
+          "vllmStatus": "merged_recent",
+          "ascendApplicability": "unverified",
+          "ascendEvidence": "本轮未核验昇腾实现或硬件结果。",
+          "hardwareDependency": "MI355X · TP4",
+          "summaryLine": "每步独立暂存 ShardQ 索引，避免下一步主机写入覆盖尚未上传的数据；流水更深时，状态寿命也必须同步延长。",
+          "problem": "异步调度下，主机可在第 N 步的非阻塞拷贝真正执行之前，开始构建第 N+1 步。复用同一页锁定源缓冲会改写前一步的收集索引与查询区间，造成设备挂起或索引错误。",
+          "optimization": "每步生成独立的 NumPy 索引及重编号区间，使用 async_tensor_h2d 上传，缓存主机分配器将暂存块保留到拷贝完成。由于元数据量小，移除两个常驻源缓冲，而非增加环形缓冲。",
+          "effectsAndLimits": {
+            "resultSummary": "作者复现中，原构建器 10 次运行有 9 次挂起；关闭异步调度的 1 次运行通过 8/8 条提示；逐步新暂存方案的 2 次运行在 2 节点通过 16/16 条提示。新增单测通过 builder.build 检查下一步构建后前一步索引仍保持不变。",
+            "experimentalConditions": "MI355X，DeepSeek-V4.1-Flash TP4，FP8 索引缓存，关闭滑窗有界重放，百万词元单提示、32K 分块，并叠加 #65555 索引评分切分。",
+            "limitations": "这是正确性修复，没有独立吞吐增益对照。PR 作者未在 CUDA 硬件重现；评论中存在 CUDA 生产案例与回移反馈，但不能替代对同一补丁的统一跨平台回归。本轮只核对原文与补丁，未独立运行。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "pipeline-vllm-66052-body",
+              "section": "PR 正文 Overview、Claims、Validation 与 Details；2026-11-27 核对",
+              "quoteExcerpt": "Fix a host-buffer race in the DSA indexer metadata builder's ShardQ path (#63956): each step's gather indices and renumbered query ranges were uploaded from single reused pinned buffers, which async scheduling can overwrite before the step's copy runs.",
+              "metrics": [],
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/66052"
+            }
+          ]
+        }
+      ],
+      "relations": [
+        {
+          "cardIds": [
+            "pr-vllm-66052"
+          ],
+          "summary": "该 PR 直接给出问题触发、逐步暂存机制和正确性回归。它解释为什么加深流水必须同时保证输入寿命，不提供吞吐提升的独立对照。"
+        }
       ]
     }
-  ]
+  ],
+  "scope": {
+    "summary": "聚焦大语言模型推理运行时：主机跨轮准备、独立微批的计算通信重叠、算子发射与资源分配，以及跨卡推进中的数据和同步约定。",
+    "boundary": "本轮围绕推理服务中的执行安排与正确性组织材料，未开展训练反向流水线或数值算法综述。",
+    "selection": "按具体问题与证据相关性选择材料，收录已有解决办法的工程问题；问题、论文和 PR 不设固定数量。"
+  }
 }

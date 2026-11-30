@@ -13,7 +13,7 @@ npm ci
 npm run dev
 ```
 
-访问终端打印的地址（默认 http://127.0.0.1:5173/）。首页按推理环节展示真实日报中的 PR，点击「日报档案」可阅读已发布的日报。历史 Word 原件在 [GitHub Release](https://github.com/intellistream/auto-research-report-website/releases/tag/word-report-preview-20261023-20261108) 提供下载。
+访问终端打印的地址（默认 http://127.0.0.1:5173/ ） 。首页按推理环节展示真实日报中的 PR，点击「日报档案」可阅读已发布的日报。历史 Word 原件在 [GitHub Release](https://github.com/intellistream/auto-research-report-website/releases/tag/word-report-preview-20261023-20261108) 提供下载。
 
 `npm test` 验证版本、日期、正文、身份、图覆盖、安全链接、产物哈希和运行身份；`npm run build` 执行 TypeScript 检查及静态构建。静态结果在 `dist/`，用 `npm run preview` 预览，不能双击 `index.html` 代替 HTTP 服务。使用 HashRouter，刷新与深链接无需额外的服务器回退配置。
 
@@ -185,7 +185,7 @@ npm run build
 
 新增 /#/topics/pipeline-reordering 导引及 ?view=analysis 专题剖析，沿用 ACL Graph 的问题卡片、搜索、来源详情与深链接。导引用两个独立微批的计算/通信时间线演示资源互补、通信占优及资源争用；时间为教学单位，不是实测。目录和全局搜索均提供入口。
 
-初版为四个问题、四篇论文、八条工程 PR。冻结内容位于 src/pages/pipeline-reordering-data.json：四篇论文及六条 PR 取自既有 ACL Graph 卡片，两条异步调度 PR 于 2026-11-27 核对正文与补丁。研究机会均标为待验证设想；来源与维护边界见 topics/pipeline-reordering/README.md。
+当前首版组织五个问题、四篇论文和八条工程 PR，后续按相关性补充，不设固定数量。问题按“背景与场景—现有工作与进展—研究机会”展开，已有合入修复的缓冲区覆盖案例单独呈现为工程问题，并如实记录暂无明确新增研究机会。导引补充微批依赖图和输入寿命对比图；问题下的材料关系可直达原有卡片，旧卡片链接继续有效。冻结内容与来源边界见 src/pages/pipeline-reordering-data.json 和 topics/pipeline-reordering/README.md。
 
 
 导航「技术专题」读取 `public/word-reports/topics.json`。ACL Graph 技术专题提供导引（默认入口）、综述（`?view=paper`，含同版 PDF、HTML、LaTeX、BibTeX、Markdown 与源码 ZIP）和动态报告（`?view=report`）。动态报告可展开 PR 趋势、可筛选的 PR 索引、具体分析和版本记录。旧 `?view=evidence` 链接转到动态报告的 PR 与趋势，旧取材附录链接继续定位到 PR 索引。KV Cache 和推测解码沿用原有 PR 索引、筛选与日报回溯入口。

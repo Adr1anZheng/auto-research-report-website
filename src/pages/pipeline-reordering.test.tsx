@@ -42,10 +42,23 @@ describe("pipeline schedule teaching model", () => {
 });
 
 describe("pipeline evidence and navigation", () => {
-  it("keeps complete evidence with unique identities and accurate directory counts", () => {
+  it("keeps evidence identities and valid problem-to-material relationships", () => {
     expect(validateAclGraphProblems(PIPELINE_PROBLEMS)).toEqual([]);
-    expect(pipelineStats).toEqual({ problems: 4, papers: 4, fulltextPapers: 4, prs: 8, ascendPrs: 4, upstreamPrs: 4, totalCards: 12 });
-    expect(PIPELINE_PROBLEMS.every(p => p.gap.researchOpportunity.startsWith("待验证设想："))).toBe(true);
+    const cards = PIPELINE_PROBLEMS.flatMap(p => [...p.papers, ...p.prs]);
+    expect(cards.map(card => card.id).sort()).toEqual([
+      "paper-zhu2025nanoflow", "paper-chen2025opara", "paper-hong2026flashoverlap", "paper-zuo2025cloudmatrix384",
+      "pr-vllm-64145", "pr-vllm-66052", "pr-vllm-63483", "pr-vllm-66465",
+      "pr-vllm-ascend-19716", "pr-vllm-ascend-19909", "pr-vllm-ascend-22200", "pr-vllm-ascend-20242",
+    ].sort());
+    for (const problem of PIPELINE_PROBLEMS) {
+      const ownIds = [...problem.papers, ...problem.prs].map(card => card.id);
+      expect(problem.relations.length).toBeGreaterThan(0);
+      for (const relation of problem.relations) {
+        expect(relation.summary.trim()).not.toBe("");
+        expect(relation.cardIds.every(id => ownIds.includes(id))).toBe(true);
+      }
+    }
+    expect(pipelineStats.totalCards).toBe(cards.length);
   });
 
   it("opens a card in its actual problem and drops unrelated or invalid query values", () => {
@@ -56,6 +69,35 @@ describe("pipeline evidence and navigation", () => {
     expect(resolved.params.get("debug")).toBeNull();
     expect(resolved.params.get("utm_source")).toBe("review");
     expect(resolvePipelineSearch(new URLSearchParams("view=unknown&problem=unknown&card=unknown")).params.toString()).toBe("");
+  });
+
+  it("retains old card links when a concrete fixed problem is separated from host scheduling", () => {
+    const resolved = resolvePipelineSearch(new URLSearchParams("view=analysis&problem=host-device&card=pr-vllm-66052"));
+    expect(resolved.params.get("problem")).toBe("host-buffer");
+    expect(resolved.params.get("card")).toBe("pr-vllm-66052");
+    const html = render(PIPELINE_PATH + "?" + resolved.params.toString());
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain("逐步保留元数据");
+    expect(html).toContain("暂无明确新增研究机会");
+  });
+
+  it("shows achieved progress and an honest opportunity state without a novelty gate", () => {
+    const html = render(PIPELINE_PATH + "?view=analysis");
+    expect(html).toContain("专题范围");
+    expect(html).toContain("不设固定数量");
+    expect(html).toContain("背景与场景");
+    expect(html).toContain("现有工作与进展");
+    expect(html).toContain("研究机会");
+    expect(html).toContain("工程问题 · 已有合入修复");
+    expect(html).toContain("暂无明确新增研究机会");
+    expect(html).toContain("材料对应关系");
+    const evidence = render(PIPELINE_PATH + "?view=analysis&card=pr-vllm-ascend-19716");
+    expect(evidence).toContain("冻结综述摘要（非原始 PR 的逐字引文）");
+    expect(html).not.toContain("现有工作局限</h3>");
+    expect(html).not.toContain("研究机会（Research Gap）");
+    for (const problem of PIPELINE_PROBLEMS) for (const relation of problem.relations) for (const id of relation.cardIds) {
+      expect(html).toContain("problem=" + problem.id + "&amp;card=" + id);
+    }
   });
 
   it("serves the static topic even when the generated topic index is unavailable", () => {

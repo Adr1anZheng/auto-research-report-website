@@ -4,7 +4,11 @@ import { findAclGraphCardById, getAclGraphAnalysisStats, type AclGraphProblem } 
 export const PIPELINE_PATH = "/topics/pipeline-reordering";
 export const PIPELINE_TITLE = "流水线重排";
 export const PIPELINE_DESCRIPTION = "在依赖正确的前提下，重新安排主机、计算与通信的执行时机，减少推理中的等待和空泡。";
-export const PIPELINE_PROBLEMS = data.problems as AclGraphProblem[];
+export type PipelineProblem = AclGraphProblem & {
+  relations: { cardIds: string[]; summary: string }[];
+};
+export const PIPELINE_PROBLEMS = data.problems as PipelineProblem[];
+export const PIPELINE_SCOPE = data.scope;
 export const PIPELINE_PROVENANCE = data.provenance;
 export const PIPELINE_UPDATED_AT = data.updatedAt;
 export const pipelineStats = getAclGraphAnalysisStats(PIPELINE_PROBLEMS);

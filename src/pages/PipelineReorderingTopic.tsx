@@ -1,11 +1,12 @@
 import { useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import TopicDetailLayout from "./TopicDetailLayout";
 import TopicDirectoryCard from "./TopicDirectoryCard";
 import AclGraphAnalysis from "./AclGraphAnalysis";
+import { formatRepositoryLabel, type AclGraphProblem } from "./aclgraph-analysis";
 import PipelineReorderingGuide from "./PipelineReorderingGuide";
 import {
-  PIPELINE_DESCRIPTION, PIPELINE_PATH, PIPELINE_PROBLEMS, PIPELINE_PROVENANCE,
+  PIPELINE_DESCRIPTION, PIPELINE_PATH, PIPELINE_PROBLEMS, PIPELINE_PROVENANCE, PIPELINE_SCOPE,
   PIPELINE_TITLE, PIPELINE_UPDATED_AT, pipelineSections, pipelineStats, resolvePipelineSearch,
 } from "./pipeline-reordering";
 import "./pipeline-reordering.css";
@@ -16,11 +17,29 @@ export function PipelineReorderingTopicCard() {
     description={PIPELINE_DESCRIPTION}
     path={PIPELINE_PATH}
     status="技术专题 · 首版雏形"
-    summary={pipelineStats.problems + " 个核心问题 · " + pipelineStats.prs + " 条工程 PR"}
+    summary={pipelineStats.problems + " 个问题 · " + pipelineStats.prs + " 条工程 PR"}
     detail={pipelineStats.papers + " 篇论文 · 主机衔接、微批重叠、资源争用、多卡一致性"}
     repositories={{ vllm: pipelineStats.upstreamPrs, "vllm-ascend": pipelineStats.ascendPrs }}
     sections={pipelineSections}
   />;
+}
+
+function PipelineProblemRelations({ problem }: { problem: AclGraphProblem }) {
+  const entry = PIPELINE_PROBLEMS.find(row => row.id === problem.id);
+  if (!entry?.relations.length) return null;
+  const cards = [...problem.papers, ...problem.prs];
+  return <aside className="pipeline-material-relations" aria-label={problem.shortTitle + "材料对应关系"}>
+    <h3>材料对应关系 <span>本页归纳</span></h3>
+    <ul>{entry.relations.map((relation, index) => <li key={index}>
+      <div className="pipeline-relation-links">{relation.cardIds.map(id => {
+        const card = cards.find(item => item.id === id);
+        return card ? <Link key={id} to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id + "&card=" + id}>
+          {card.kind === "paper" ? card.title : formatRepositoryLabel(card.repository) + " #" + card.number}
+        </Link> : null;
+      })}</div>
+      <p>{relation.summary}</p>
+    </li>)}</ul>
+  </aside>;
 }
 
 export default function PipelineReorderingTopic() {
@@ -43,12 +62,22 @@ export default function PipelineReorderingTopic() {
     }))}
   >
     {section === "guide" ? <PipelineReorderingGuide /> : <>
-      <div className="pipeline-scope-note"><strong>首版取材范围</strong><p>{PIPELINE_PROVENANCE.note} 资料整理日期：{PIPELINE_UPDATED_AT}。</p></div>
+      <section className="pipeline-scope-note" aria-label="专题范围与材料口径">
+        <strong>专题范围</strong><p>{PIPELINE_SCOPE.summary}</p>
+        <p>{PIPELINE_SCOPE.selection}</p>
+        <details><summary>材料范围与核对口径</summary><p>{PIPELINE_PROVENANCE.note}</p><p>{PIPELINE_SCOPE.boundary}</p><p>内容调整：{PIPELINE_UPDATED_AT}。材料状态与指标条件以详情中的来源记录为准。</p></details>
+      </section>
       <AclGraphAnalysis
         problems={PIPELINE_PROBLEMS}
-        heading="从等待定位问题，对照论文方法与社区工程证据"
-        eyebrow="PIPELINE REORDERING · 问题驱动剖析"
+        heading="说明具体问题、已有进展和可继续开展的工作"
+        eyebrow="PIPELINE REORDERING · 问题与进展"
         testId="pipeline-reordering-analysis"
+        problemLabels={{
+          background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会",
+          count: "个问题", navigation: "问题导航", papers: "学术论文",
+          empty: "当前尚未收录材料。问题、论文和 PR 按相关性补充，不设固定数量。",
+        }}
+        renderProblemFooter={problem => <PipelineProblemRelations problem={problem} />}
       />
     </>}
   </TopicDetailLayout>;

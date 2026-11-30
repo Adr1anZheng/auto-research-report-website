@@ -17,11 +17,11 @@ export function roundExample(accepted: number) {
 
 // Fixed K, constant conditional acceptance, no EOS, serial stage costs.
 // One ordinary target decode step is the time unit.
-export function estimateRound(k: number, alpha: number, extraVerify: number) {
-  if (!Number.isInteger(k) || k < 1 || k > 8 || !Number.isFinite(alpha) || alpha < 0 || alpha > 1 || !Number.isFinite(extraVerify) || extraVerify < 0) throw new RangeError("Invalid teaching parameters");
+export function estimateRound(k: number, alpha: number, extraVerify: number, draftCost = 0.1) {
+  if (!Number.isInteger(k) || k < 0 || k > 8 || !Number.isFinite(alpha) || alpha < 0 || alpha > 1 || !Number.isFinite(extraVerify) || extraVerify < 0 || !Number.isFinite(draftCost) || draftCost < 0) throw new RangeError("Invalid teaching parameters");
   let expectedOutput = 1;
   for (let i = 1; i <= k; i++) expectedOutput += alpha ** i;
-  const draft = 0.1 * k;
+  const draft = draftCost * k;
   const verify = 1 + extraVerify * k;
   const other = 0.08;
   const roundTime = draft + verify + other;
