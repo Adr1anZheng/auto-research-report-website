@@ -45,47 +45,51 @@ jobs:
       - name: Install the independent website backend
         run: |
           python3 -c "import sys; assert sys.version_info >= (3, 11)"
-          python3 -m venv .backend-venv
-          .backend-venv/bin/python -m pip install -e 'server[dev]'
-          .backend-venv/bin/python -m pip check
+          python3 -m venv "$RUNNER_TEMP/backend-venv"
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
       - name: Verify website backend without SAGE or upstream package
         run: |
-          .backend-venv/bin/python -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
-          .backend-venv/bin/python -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py
-          .backend-venv/bin/ruff check server/src server/tests
-          .backend-venv/bin/ruff format --check server/src server/tests
+          "$RUNNER_TEMP/backend-venv/bin/python" -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/tests --ignore=server/tests/test_site_engine_integration.py
+          "$RUNNER_TEMP/backend-venv/bin/ruff" check server/src server/tests
+          "$RUNNER_TEMP/backend-venv/bin/ruff" format --check server/src server/tests
 
-  engine-integration:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Require explicit upstream read access
-        env:
-          ENGINE_SOURCE_TOKEN: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
+      - name: Package the standalone website backend
         run: |
-          if [[ -z "$ENGINE_SOURCE_TOKEN" ]]; then
-            echo "::error::Cross-service CI needs the existing DAILY_REPORT_ARTIFACT_TOKEN with upstream Contents read permission. No integration test ran."
-            exit 1
+          export BACKEND_OUT="$(realpath "$RUNNER_TEMP")/backend-release"
+          echo "BACKEND_OUT=$BACKEND_OUT" >> "$GITHUB_ENV"
+          export PATH="$RUNNER_TEMP/backend-venv/bin:$PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            "$RUNNER_TEMP/backend-venv/bin/python" -m pip install uv
           fi
-      - name: Check out the reviewed minimal engine for controlled integration only
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: intellistream/auto-research-report
-          ref: 16a8b5392eeb56e6de9755d2a72e7e3065be454c
-          token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
-          path: .test-engine
-          persist-credentials: false
-      - name: Run real HTTP controlled cross-service tests
-        env:
-          T04_ENGINE_REPO: ${{ github.workspace }}/.test-engine
+          "$RUNNER_TEMP/backend-venv/bin/python" server/scripts/build-backend.py --output "$BACKEND_OUT"
+      - name: Smoke test an isolated wheel installation
         run: |
-          python3 -c "import sys; assert sys.version_info >= (3, 11)"
-          python3 -m venv .backend-venv
-          .backend-venv/bin/python -m pip install -e 'server[dev]'
-          .backend-venv/bin/python -m pytest -c server/pyproject.toml server/tests/test_site_engine_integration.py
+          python3 - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path(os.environ["BACKEND_OUT"])
+          receipt = json.loads((output / "workbench-backend-release.json").read_text())
+          wheels = list(output.glob("*.whl"))
+          assert len(wheels) == 1, "Expected exactly one backend wheel"
+          assert receipt["format"] == "research-workbench-backend-v1"
+          assert receipt["engineCodeBundled"] is False
+          assert receipt["wheel"] == wheels[0].name
+          assert receipt["wheelSha256"] == hashlib.sha256(wheels[0].read_bytes()).hexdigest()
+          PYTHON
+          python3 -m venv "$RUNNER_TEMP/wheel-smoke-venv"
+          wheels=("$BACKEND_OUT"/*.whl)
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/python" -m pip install "${wheels[0]}"
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/python" -m pip check
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/python" -I -c "import importlib.util; assert importlib.util.find_spec('sage_vllm_daily') is None; assert importlib.util.find_spec('sage') is None"
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/python" -I -c "import research_workbench, research_workbench.app, research_workbench.runner, research_workbench.archive_contract"
+          # argparse handles --help before requiring --config; no service is started.
+          "$RUNNER_TEMP/wheel-smoke-venv/bin/research-workbench" --help
 
   build:
     needs: backend
@@ -201,6 +205,33 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+
+      - name: Verify the private workbench build and receipt
+        if: steps.request.outputs.publish_report != 'true' && github.repository == 'intellistream/auto-research-report-website'
+        run: |
+          export WORKBENCH_OUT="$(realpath "$RUNNER_TEMP")/workbench-release"
+          node scripts/build-workbench.mjs --output "$WORKBENCH_OUT"
+          python3 - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          output = Path(os.environ["WORKBENCH_OUT"])
+          receipt = json.loads((output / "workbench-release.json").read_text())
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          expected = {
+              "format": "research-workbench-web-v1",
+              "mode": "workbench",
+              "api": "same-origin",
+              "base": "/",
+              "sourceCommit": head,
+          }
+          for key, value in expected.items():
+              assert receipt[key] == value, f"Unexpected workbench receipt {key}"
+          assert receipt["files"]["index.html"] == hashlib.sha256((output / "index.html").read_bytes()).hexdigest()
+          PYTHON
       - name: Capture the verified report update
         id: snapshot
         if: steps.request.outputs.publish_report == 'true'
@@ -260,11 +291,10 @@ jobs:
           fi
 
   deploy:
-    needs: [build, sync, engine-integration]
+    needs: [build, sync]
     if: >-
       !cancelled() && github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' && needs.build.result == 'success' &&
-      needs.engine-integration.result == 'success' &&
       ((needs.build.outputs.publish_report == 'true' && needs.sync.result == 'success') ||
        (needs.build.outputs.publish_report != 'true' && needs.sync.result == 'skipped'))
     runs-on: ubuntu-latest

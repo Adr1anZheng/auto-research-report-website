@@ -1,0 +1,101 @@
+name: Engine Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: "Branch, tag, or commit SHA of intellistream/auto-research-report (empty: vars.ENGINE_INTEGRATION_REF or main)"
+        required: false
+        type: string
+        default: ""
+  pull_request:
+    paths: ["server/**", ".github/workflows/engine-integration.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  engine-integration:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_ENGINE_INTEGRATION == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ENGINE_REF: ${{ inputs.engine_ref || vars.ENGINE_INTEGRATION_REF || 'main' }}
+    steps:
+      - name: Validate the engine ref and upstream Contents read access
+        env:
+          ENGINE_SOURCE_TOKEN: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import unicodedata
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          def fail(message):
+              print(f"::error::{message}")
+              raise SystemExit(1)
+
+          ref = os.environ["ENGINE_REF"]
+          if (
+              not ref
+              or ref.startswith("-")
+              or any(c.isspace() or unicodedata.category(c).startswith("C") for c in ref)
+          ):
+              fail("Invalid engine_ref: use a branch, tag, or commit SHA without whitespace, control characters, or a leading '-'.")
+          token = os.environ["ENGINE_SOURCE_TOKEN"]
+          if not token:
+              fail("DAILY_REPORT_ARTIFACT_TOKEN is missing. Configure upstream repository Contents: read for Engine Integration; Actions: read alone is insufficient for cross-repository checkout. No integration test ran.")
+          url = (
+              os.environ["GITHUB_API_URL"]
+              + "/repos/intellistream/auto-research-report/contents/src/sage_vllm_daily/internal_engine?"
+              + urlencode({"ref": ref})
+          )
+          request = Request(url, headers={
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "X-GitHub-Api-Version": "2022-11-28",
+          })
+          try:
+              with urlopen(request, timeout=30) as response:
+                  contents = json.load(response)
+          except HTTPError as exc:
+              if exc.code in {401, 403}:
+                  fail("GitHub API returned 401/403: DAILY_REPORT_ARTIFACT_TOKEN is invalid or lacks upstream Contents: read permission. Grant access to intellistream/auto-research-report; Actions: read alone is insufficient for cross-repository checkout.")
+              if exc.code == 404:
+                  fail("GitHub API returned 404: engine_ref does not exist or does not yet contain src/sage_vllm_daily/internal_engine (for example, upstream PR #87 is not merged into that ref). Select a compatible ref and also verify token repository access.")
+              fail(f"Upstream preflight failed with HTTP {exc.code}; verify GitHub availability and token access.")
+          except (URLError, TimeoutError, OSError, ValueError):
+              fail("Upstream preflight could not read the GitHub API response; verify network availability and retry.")
+          if not isinstance(contents, list):
+              fail("The selected engine_ref must contain the internal_engine directory.")
+          PYTHON
+      - name: Check out the website
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check out the selected internal engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: intellistream/auto-research-report
+          ref: ${{ env.ENGINE_REF }}
+          token: ${{ secrets.DAILY_REPORT_ARTIFACT_TOKEN }}
+          path: .test-engine
+          persist-credentials: false
+      - name: Install the independent website backend
+        run: |
+          python3 -c "import sys; assert sys.version_info >= (3, 11)"
+          python3 -m venv "$RUNNER_TEMP/backend-venv"
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
+      - name: Run controlled cross-service HTTP integration tests
+        env:
+          T04_ENGINE_REPO: ${{ github.workspace }}/.test-engine
+        run: |
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pytest -c server/pyproject.toml server/tests/test_site_engine_integration.py

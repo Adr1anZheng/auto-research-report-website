@@ -34,8 +34,10 @@ npm run dev
 
 公开站的“研究查询”进入固定 HTTPS 工作台；工作台在同一个网站后端提供页面、
 GitHub 回调和浏览器 API。管理员开通后，成员登录即可新建多项本人研究，在同一研究中
-多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验，管理员没有
-读取其他成员正文的旁路。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
+多次生成报告并保留旧报告。退出、停用和所有格式读取均由网站后端校验；普通成员路由
+始终校验本人归属。Archive v3 仅通过显式、审计的管理员只读路由提供未删除研究记录及
+在线/冷归档报告的监督读取，不提供管理员修改/删除他人内容的旁路，所有者删除立即对所有角色生效。
+Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任务链接只显示封存说明，不认领为当前成员的历史。
 
 工作台的独立安装、配置检查、运行和迁移步骤见 [server/README.md](server/README.md)，
 前端构建与发布边界见 [docs/workbench-release.md](docs/workbench-release.md)。使用
@@ -134,7 +136,17 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-`.github/workflows/pages.yml` 在 `main` 上执行 `npm ci → npm test → npm run build`，并部署到 GitHub Pages；PR 只做检查不部署。
+[Website](.github/workflows/pages.yml) 的发布链为 `backend → build → sync → deploy`：
+独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
+在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
+不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
+`deploy` 仍可执行。跨仓库引擎测试属于独立的 [Engine Integration](.github/workflows/engine-integration.yml)，
+不会成为公开网站或日报发布的依赖。
+
+Phase 0 的唯一演进基线、域名/权限/隐私边界和后续存储/Agent 接口见
+[基线与收敛契约](docs/contracts/baseline-and-convergence.md)、
+[域名、认证与隐私契约](docs/contracts/domain-auth-rbac-privacy.md)、
+[存储与 Agent 契约](docs/contracts/storage-and-agent-contracts.md)。
 
 首次部署前需在仓库 Settings → Pages → Source 选择 “GitHub Actions”。项目站点地址为 `https://intellistream.github.io/auto-research-report-website/`，因此构建时把 `VITE_BASE_PATH` 设为 `/<repo>/`；改用自定义域名时改为 `/`。
 
@@ -179,7 +191,19 @@ npm run build
 
 ### 工作流发布
 
-上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`，授权范围为上游仓库的 Actions 读取。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+上游私有仓库 `main` 分支的生成任务成功后，提供名为 `daily-report-web-bundle` 的 Actions 产物。
+网站维护者在网站仓库配置 `DAILY_REPORT_ARTIFACT_TOKEN`；
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml)（**Website**）中的日报运行验证与产物下载
+需要该 token 对上游仓库的 **`Actions: read`** 权限。网站工作流的写入和 Pages 部署分别使用网站仓库自身的运行身份。
+
+独立且不阻塞发布的 [`.github/workflows/engine-integration.yml`](.github/workflows/engine-integration.yml)
+（**Engine Integration**）会 checkout `intellistream/auto-research-report`，
+因此同一 token 还须具有上游仓库的 **`Contents: read`** 权限；只有 `Actions: read` 不足以跨仓库 checkout。
+可手动运行并传入 `engine_ref`（分支、tag 或 commit SHA）；留空按 `vars.ENGINE_INTEGRATION_REF`、`main`
+顺序选择。PR 自动运行仅在 `vars.ENABLE_ENGINE_INTEGRATION == 'true'` 时启用，且只关注后端/该工作流路径。
+缺少 token、权限不足、ref 不存在或尚不包含 `internal_engine` 均会明确报错，不会静默跳过测试。
+此可选检查不得设为公开发布的必需门禁；`pages.yml` 的 `backend → build → sync → deploy` 与它解耦，
+缺少 `Contents: read` 或上游引擎变更尚未合并均不阻塞公开网站/日报发布。
 
 复核完成后，在网站仓库的 **Website** 工作流中选择 `main` 并手动运行，填入上游 `source_run_id`、`report_day` 和已核对的 `reviewed_sha256`。三项均留空时执行网站常规重建。工作流只在导入、测试和构建通过后同步档案。同步和 Pages 部署在同一次运行中完成。部署后工作流核对线上版本、当前版 PR 索引和流程图哈希。
 
