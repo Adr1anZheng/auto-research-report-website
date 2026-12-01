@@ -18,6 +18,7 @@ CONFIG_KEYS = {
     "WORKBENCH_ORIGIN",
     "WORKBENCH_DATA_DIR",
     "WORKBENCH_WEB_DIR",
+    "WORKBENCH_REPORTS_DIR",
     "WORKBENCH_REVOCATION_DIR",
     "WORKBENCH_ARTIFACT_ROOT",
     "WORKBENCH_ALLOW_LOOPBACK_HTTP",
@@ -82,11 +83,14 @@ def main():
         os.environ.clear()
         os.environ.update(environment)
         from research_workbench.config import WorkbenchConfig, authentication_config
+        from research_workbench.report_release import validate_reports_dir_preflight
         from research_workbench.web import WorkbenchStaticFiles
 
         config = WorkbenchConfig.from_env()
         auth = authentication_config(config)
         WorkbenchStaticFiles(config.web_dir)
+        if config.reports_dir is not None:
+            validate_reports_dir_preflight(config.reports_dir)
         from research_workbench.archive_contract import (
             ARCHIVE_MIGRATION_PENDING,
             require_archive_schema,
