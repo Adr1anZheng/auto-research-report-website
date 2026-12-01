@@ -263,6 +263,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
         "excerpt": "- **Why not keep the compile.** The op is about six tiny kernels and is bound by host launch overhead. Compiled it saves only ~0–20 µs over eager, and it still costs ~80 µs of host time on every binding step. It runs eag…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Claims / Validation · H200",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
+        "excerpt": "host76–90→约15 μs，GPU85–100→22–30 μs；Qwen3-4B+DSpark c16的GSM8K吞吐中位数4783→6803 tok/s，预编译对照6756 tok/s；稳态TTFT/TPOT不变。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -551,6 +557,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
         "excerpt": "`Step5PrimsTSSWA` picked the decode plan only for uniform batches with `qlen <= 4`, while PrimTS routing and Step5 prefill planning treat uniform batches up to `num_speculative_tokens + 1` as decode. On uniform batches, …",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation / Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
+        "excerpt": "4×GB300、TP4+EP、FP8 KV、MTP6、随机1024/512：c64 1155→1250、c16 474→491、c1 62→61 tok/s；BF16 KV不受影响，decode阈值max(4,K+1)。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -886,10 +898,10 @@ export const specDecEvidence = {
     "title": "vLLM-Ascend #23335 · 异步 RecoverSSM 与 CPU 长度同步",
     "href": "https://github.com/vllm-project/vllm-ascend/pull/23335",
     "status": "开放",
-    "summary": "侧流提交、ready/done 事件及合并图回放。",
+    "summary": "侧流提交与图回放；同版本异步消融未证明稳定净收益。",
     "problem": "RecoverSSM 的 CPU 长度快照等待及采样后恢复工作阻塞下一阶段；多个恢复组分别发射还产生开销。",
     "method": "登记可直接消费设备长度的 backend/builder，producer/consumer 同步跳过；侧流 Plan/Compact/Commit，ready/done 与所有权 fence，兼容组共享 graph replay，启动前预算 graph 内存。",
-    "outcome": "作者冻结 A5 集成、Qwen3.8 W4A8、P4+D4、TP2×DP2/EP4、C192：9440.956→10158.420 tok/s、TPOT17.032→15.712 ms（组合配置）。async/capture 默认关闭，colocated APC 异步不含在内，当前独立主线硬件 CI 待完成。PP=PCP=DCP=1；侧流与MTP区间重叠约99.83%不等于消除同等恢复成本。",
+    "outcome": "2026-11-30 A5同版本消融：capture+async / capture+sync 输出10072.487 / 10106.231 tok/s，平均TPOT15.841 / 15.817 ms；稳定子集10905.083 / 10780.194 tok/s，方向相反。单次配对实验未证明异步稳定净收益，作者建议此负载优先opt-in capture+sync。历史不同冻结源码Off/TileLang联合结果9440.956→10158.420 tok/s（+7.60%），TPOT17.032→15.712 ms，不可归因于async或CPU同步消除。测量使用clean composition直接子提交，实验cap显式64，非clean HEAD实测。PP=PCP=DCP=1；D prefix关闭，async/capture默认关闭；主线HEAD硬件CI待完成。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
@@ -898,16 +910,22 @@ export const specDecEvidence = {
     "sourceRevision": "bc07b65265087a7be11ed3f8659788d955f7aca8",
     "evidenceRefs": [
       {
-        "section": "What this PR does / why we need it?",
-        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
-        "excerpt": "Avoid the eligible Qwen4Exp RecoverSSM CPU length-snapshot wait and make",
-        "kind": "原文摘录"
-      },
-      {
         "section": "Final A5 integration validation (2026-11-30)",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
-        "excerpt": "The clean combined source is `9b8d8855256183f88646949b48f44dbe49c043f2`",
-        "kind": "原文摘录"
+        "excerpt": "组合9b8d885；CPU回归1209通过/15跳过；实际NPU测量为子提交9ecfbd7（显式默认64），不是clean组合新实测。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Same-version serial/parallel ablation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
+        "excerpt": "Capture+async / capture+sync：10072.487 / 10106.231 tok/s，15.841 / 15.817 ms mean TPOT；稳定808请求子集10905.083 / 10780.194 tok/s。作者明确指出未证明稳定净收益。",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Historical joint RecoverSSM benefit (different frozen source)",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
+        "excerpt": "历史Off/TileLang集成98240e9a9：9440.956 / 10158.420 tok/s，17.032 / 15.712 ms TPOT。不能与新消融交叉计算，亦非单独async或CPU同步优化收益。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -915,9 +933,9 @@ export const specDecEvidence = {
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
     },
     "review": {
-      "result": "9440.956→10158.420 tok/s；TPOT17.032→15.712 ms（组合配置）；侧流与MTP重叠约99.83%。",
-      "conditions": "冻结A5集成、Qwen3.8 W4A8、P4+D4、TP2×DP2/EP4、C192；PP=PCP=DCP=1。",
-      "limits": "async/capture默认关闭；colocated APC异步不含在内，独立主线硬件CI待完成；重叠率非消除成本比例。"
+      "result": "同版本 async/sync 10072.487/10106.231 tok/s，TPOT15.841/15.817 ms；稳定子集10905.083/10780.194 tok/s，未证明稳定净收益。历史联合Off/TileLang +7.60%为不同冻结源码，不是async单项。",
+      "conditions": "A5 P4+D4、TP2×DP2/EP4、W4A8全48层、C192/N1000、输入16396/输出1024、MTP3、BF16 SSM；P prefix on/D prefix off；两组capture/merge均开启，唯一启动参数差异async_commit。测量子提交9ecfbd7，clean组合9b8d885。",
+      "limits": "单次配对，子集与全量方向相反；长任务区间重叠非成本消除。默认开关关闭，colocated APC和更宽拓扑未覆盖，clean HEAD硬件CI仍待。"
     }
   },
   "vllm-ascend#22548": {
@@ -1973,6 +1991,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
         "excerpt": "- The draft attention stays on the stock FLASH_ATTN sliding-window path (~70 µs of the step); the preview drafter's folded MLA attention does not apply to GQA.",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · TP8+DCP8 rows",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
+        "excerpt": "8×B300、batch1/K4：stock/PR draft751/463 μs，target7244/7271 μs，整步8391/8123 μs，单流325.7/330.7 tok/s。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2069,6 +2093,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
         "excerpt": "Hardware evidence covers A2, TP2, replicated draft caches and 16 request slots. A3/A5, PCP, xlite and larger sparse request capacities have not been benchmarked. Full remote CI and CODEOWNERS review remain required.",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Model performance · median of five runs",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
+        "excerpt": "2×910B3、TP2/DP1/EP、BF16 K7、T0.7：c4基线188.62→204.45 tok/s，c16 474.26→500.82 tok/s（分别+8.39%、+5.60%）。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3316,6 +3346,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
         "excerpt": "**gsm8k** , num speculative tokens=15, tree node budget=32, TP=4",
         "kind": "原文摘录"
+      },
+      {
+        "section": "1. Multi-Dataset Performance / tree node budget ablation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+        "excerpt": "GSM8K线性K15/树预算32：148.37/189.77 tok/s；树预算16/64为186.18/154.65。MRCR线性K7/K15/树32为51.16/50.07/51.15 tok/s。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
