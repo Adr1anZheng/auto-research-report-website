@@ -20,6 +20,7 @@ export type SpecDecEvidence = {
   mergedAt?: string;
   sourceRevision?: string;
   review?: { result: string; conditions: string; limits: string };
+  paperDetail?: { scenario: string; impact: string; designs: { title: string; mechanism: string }[]; engineering: string };
   platform?: { label: string; basis: string };
   evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "原文数据摘要" | "已有解读摘要" }[];
 };
@@ -54,7 +55,22 @@ export const specDecEvidence = {
         "excerpt": "Llama-2-chat 7B/70B 上，Alpaca、GSM8K、HumanEval 分别为2.04×、2.26×、2.23× AR；相对固定候选投机基线分别额外提升7.2%、9.4%、11.1%。使用训练出的接受预测头，理论阈值依赖前向成本等假设；不直接涵盖批内共享预算。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "单请求使用独立小模型进行逐步草稿生成。",
+      "impact": "固定 K 无法同时减少被丢弃的草稿和目标调用。",
+      "designs": [
+        {
+          "title": "接受预测头",
+          "mechanism": "训练候选的条件接受概率估计"
+        },
+        {
+          "title": "停止阈值",
+          "mechanism": "累计拒绝概率越过阈值便转入验证。"
+        }
+      ],
+      "engineering": "适用于可逐步停止的 AR 草稿；阈值需匹配草稿/目标成本，非批级预算方案。"
+    }
   },
   "paper:Expert Bytes / Best Draft Length": {
     "kind": "paper",
@@ -83,7 +99,22 @@ export const specDecEvidence = {
         "excerpt": "作者在 llama.cpp Metal/CUDA 和 MLX-LM 中测量去重与逐槽专家 kernel：去重路径有效带宽比为0.32–0.75，通常需5–8行才有优势，也可能始终无收益。12种配置的交叉点有10种预测误差不超过1行；多数预测在测量后计算，不能据此保证在线预测精度。逻辑字节不等同 HBM 实测流量。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "稀疏 MoE 的小批验证及 grouped expert kernel。",
+      "impact": "额外验证行扩大专家权重访问集合，字节与带宽共同决定验证时间。",
+      "designs": [
+        {
+          "title": "去重权重字节",
+          "mechanism": "按被访问专家集合估计权重读取"
+        },
+        {
+          "title": "内核带宽",
+          "mechanism": "以每专家行数与 kernel 有效带宽描述成本交叉。"
+        }
+      ],
+      "engineering": "可作为 MoE 成本模型设计参照；Metal/CUDA/MLX 测量不可直接替代 Ascend 实测。"
+    }
   },
   "paper:DSpark": {
     "kind": "paper",
@@ -144,7 +175,26 @@ export const specDecEvidence = {
         "excerpt": "DeepSeek-V4 真实线上流量中，相对生产 MTP-1 基线，在匹配吞吐下每用户生成速度提升60–85%。该结果来自草稿架构与置信验证调度的组合；Markov 精化仍有顺序成本。Appendix A 展示事后候选筛选可能引入随机采样偏差。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "在线高并发服务使用并行块草稿。",
+      "impact": "独立位置预测导致后缀接受下降；全块验证挤占批容量。",
+      "designs": [
+        {
+          "title": "半自回归头",
+          "mechanism": "并行主干先产生块表示，Markov 头以实际前一候选为条件进行精化"
+        },
+        {
+          "title": "置信校准",
+          "mechanism": "估计并校准条件接受概率，累乘为前缀生存率"
+        },
+        {
+          "title": "全局预算",
+          "mechanism": "根据当前负载和实测 step 曲线选择各请求验证长度。"
+        }
+      ],
+      "engineering": "论文 §5 记录 DeepSeek-V4 生产部署；公开引擎的具体支持及精确采样规则需按版本核对。"
+    }
   },
   "vllm#63421": {
     "kind": "pr",
@@ -224,7 +274,26 @@ export const specDecEvidence = {
         "excerpt": "Qwen3-14B、8×H100、DFlash2、ShareGPT 纯解码，同主干联合分配消融最高 1.37× 吞吐（图8a）。需计入估计器和控制开销；低负载不必然获益，greedy 结果不自动证明随机模式的精确性。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "并行块草稿且高负载下共享设备预算。",
+      "impact": "事后裁剪验证无法追回草稿已经执行的工作。",
+      "designs": [
+        {
+          "title": "草稿前估计",
+          "mechanism": "用当前目标特征估计各长度的有效进度"
+        },
+        {
+          "title": "联合调度",
+          "mechanism": "同时决定批内草稿和验证长度"
+        },
+        {
+          "title": "草稿后分配",
+          "mechanism": "利用更完整的信息重新分配验证位置。"
+        }
+      ],
+      "engineering": "要求草稿实际执行形状随长度变化；仅缩短验证长度无法获得同等收益。"
+    }
   },
   "paper:EVICT": {
     "kind": "paper",
@@ -258,7 +327,26 @@ export const specDecEvidence = {
         "excerpt": "Qwen3-30B-A3B、A100 80GB、单请求 greedy，EAGLE-3 176.34→EVICT 202.82 tok/s；AR 144.46。长度曲线是平均代价代理，无法独立反映不同专家集合及多 rank 等待；批量结果另有设置。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "小批、低时延的 MoE 树验证。",
+      "impact": "更多节点触发更多专家，接受收益未必覆盖额外成本。",
+      "designs": [
+        {
+          "title": "收益排序",
+          "mechanism": "以节点分数累计估计候选前缀的期望有效进度"
+        },
+        {
+          "title": "代价查表",
+          "mechanism": "启动时对可用验证长度画像，选择收益/成本最大者"
+        },
+        {
+          "title": "图执行",
+          "mechanism": "预捕获不同验证长度的目标图，将在线选择融合进草稿图。"
+        }
+      ],
+      "engineering": "论文 §3.3 为 SGLang CUDA Graph 集成；迁移需支持变长验证与相应执行图。"
+    }
   },
   "paper:HybridSpec": {
     "kind": "paper",
@@ -290,7 +378,22 @@ export const specDecEvidence = {
         "excerpt": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同 DFlash，1.37→1.83× AR；近似轮次 23.0→16.3 ms、每轮输出 4.79→4.57。收益包含预算和恢复，不能直接相加；四客户端实验采用统一验证长度。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "GDN 与 MoE 混合模型的投机执行。",
+      "impact": "验证变宽同时增加专家访问和递推状态维护代价。",
+      "designs": [
+        {
+          "title": "路由感知",
+          "mechanism": "使用前段 GDN/路由信息修正后续验证成本"
+        },
+        {
+          "title": "状态因子",
+          "mechanism": "保存紧凑逐位置因子并在接受后重建状态。"
+        }
+      ],
+      "engineering": "对应混合模型的成本和状态契约；与现有引擎的 RecoverSSM 接口需单独匹配。"
+    }
   },
   "vllm#66612": {
     "kind": "pr",
@@ -454,7 +557,22 @@ export const specDecEvidence = {
         "excerpt": "SpecBench 三个模型族，EXSPEC 在 batch8 达到3×吞吐、95%相对普通解码 exact match；作者将剩余差异归因于浮点非确定性。EQSPEC 付出对齐成本，EXSPEC 约束组批；不能将 greedy 一致性直接解释为随机分布等价。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "矩形右对齐的多请求投机批。",
+      "impact": "各请求接受长度不同可能使 mask、位置编号及缓存失配。",
+      "designs": [
+        {
+          "title": "EQSPEC",
+          "mechanism": "重新对齐序列与缓存以容纳变长接受"
+        },
+        {
+          "title": "EXSPEC",
+          "mechanism": "按长度分组，减少对齐操作。"
+        }
+      ],
+      "engineering": "适用于存在 ragged tensor 布局问题的批实现；应以具体 cache layout 和数值一致性契约为准。"
+    }
   },
   "paper:Twig": {
     "kind": "paper",
@@ -494,7 +612,26 @@ export const specDecEvidence = {
         "excerpt": "作者报告 tree-verify kernel 3.4–7.7×、离线解码最高 4.72× AR（不同层级）。Qwen3.5-9B 相对 FP64 参考，Twig 状态最大 NRMSE 4.42×10⁻⁷；有限精度、树深和资源占用决定适用性。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "带 gated delta 递推层的 Hybrid Attention 树验证。",
+      "impact": "祖先状态串行依赖与逐节点完整状态快照限制吞吐。",
+      "designs": [
+        {
+          "title": "并行验证",
+          "mechanism": "将祖先递推改写为三角系统"
+        },
+        {
+          "title": "Value tiling",
+          "mechanism": "按值通道分块，组织并行核"
+        },
+        {
+          "title": "因子化状态",
+          "mechanism": "只在接受路径上重建提交状态。"
+        }
+      ],
+      "engineering": "论文有生产引擎集成章节；移植需复核递推数值、树 mask 与物理缓存提交接口。"
+    }
   },
   "sglang#40001": {
     "kind": "pr",
@@ -569,7 +706,22 @@ export const specDecEvidence = {
         "excerpt": "论文摘要报告batch256四种混合模型标准解码相对tuned vLLM 1.20–1.47×，两种120B级模型投机吞吐约1.8× vLLM SpecDec；主导状态流量约减半。回放输入、刷新周期与精度契约仍需计入，不是纯回滚加速。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "Mamba-2/GDN 混合模型的标准与投机解码。",
+      "impact": "频繁完整状态读写使低算术强度递推受访存限制，状态回滚也昂贵。",
+      "designs": [
+        {
+          "title": "Checkpoint 与输入记录",
+          "mechanism": "延迟刷新完整状态，拒绝时移动有效输入边界"
+        },
+        {
+          "title": "Output-only verification",
+          "mechanism": "不物化未被消费的候选中间状态，直接计算 readout。"
+        }
+      ],
+      "engineering": "论文在 vLLM 上实现 Mamba-2/GDN；其他后端须匹配回放窗口、刷新和精度契约。"
+    }
   },
   "vllm#66595": {
     "kind": "pr",
@@ -727,7 +879,22 @@ export const specDecEvidence = {
         "excerpt": "作者在 SGLang 单 GPU、三种混合模型、1M context 上报告每 decode step 相对原生 MTP 成本下降28–44%，移除约99%草稿 KV 条目；紧凑 ring buffer 回收的部分约占总 KV 7.7–11%。仅在接受长度匹配时可将轮次成本改善等同每 token 时延改善。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "百万 token 历史的混合模型原生 MTP。",
+      "impact": "草稿完整注意力在每步重复扫描历史，成本可接近目标。",
+      "designs": [
+        {
+          "title": "Draft-only window",
+          "mechanism": "只读近期窗口与 sink，目标仍完整验证"
+        },
+        {
+          "title": "Compact ring",
+          "mechanism": "重用草稿槽位将逻辑工作集缩减转化为物理容量。"
+        }
+      ],
+      "engineering": "论文附录 A：滑窗已通过 SGLang #32673 合入，紧凑 ring buffer 尚未上游；该实现依赖 Triton draft backend。"
+    }
   },
   "paper:DLite": {
     "kind": "paper",
@@ -765,7 +932,22 @@ export const specDecEvidence = {
         "excerpt": "Qwen3-4B、H800、AgentLongBench、块7，DFlash/DLite 接受长度1.14/2.51，相对 AR 0.95/2.07×（表3）。结构和训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "Agent 多轮交互累积长历史。",
+      "impact": "独立草稿历史缓存及注意力访问增加，预测收益下降。",
+      "designs": [
+        {
+          "title": "目标特征接口",
+          "mechanism": "利用目标已编码的历史替代独立草稿 KV"
+        },
+        {
+          "title": "局部草稿",
+          "mechanism": "并行预测配合轻量顺序头。"
+        }
+      ],
+      "engineering": "需要匹配目标特征与训练草稿；不能将独立缓存消除推广到任意 drafter。"
+    }
   },
   "paper:AgentSpec": {
     "kind": "paper",
@@ -800,7 +982,22 @@ export const specDecEvidence = {
         "excerpt": "Qwen3-8B 代码 Agent 消融：仅结构隔离、仅冗余分配、联合机制分别为1.25、1.10、1.30× AR 整体输出率。MiMo-7B USACO 任务 AR/MTP/AgentSpec 约2572/1875/3319 tok/s；指标为整段任务速率，不是 SLO goodput。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "多 Agent 的批推理，工作流片段具有异质重复性。",
+      "impact": "跨片段检索与统一长度使候选预算浪费。",
+      "designs": [
+        {
+          "title": "语义片段隔离",
+          "mechanism": "按应用工作流组织检索缓存"
+        },
+        {
+          "title": "冗余感知分配",
+          "mechanism": "按 Agent 层级重复性调整草稿长度。"
+        }
+      ],
+      "engineering": "适合可识别工作流片段且存在重复的应用；普通对话与低重复任务需独立评价。"
+    }
   },
   "paper:AsymSpec": {
     "kind": "paper",
@@ -835,7 +1032,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告平均保留约90%完整上下文准确率，独立文本能力评测吞吐1.3–1.7×、计算成本为0.2–0.3×。目标参照分布已改变，是质量—效率折中，不是相对原完整目标的严格无损加速。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "Agent 长历史中目标模型的全上下文验证。",
+      "impact": "目标历史访问成本高，直接裁剪可能损失任务能力。",
+      "designs": [
+        {
+          "title": "非对称上下文",
+          "mechanism": "轻量草稿读完整历史，目标读取压缩历史"
+        },
+        {
+          "title": "分布融合",
+          "mechanism": "使用 contrastive δ-fusion 与 divergence-aware gate。"
+        }
+      ],
+      "engineering": "工程上是质量—效率折中；不能作为原完整目标的无损推测替代。"
+    }
   },
   "paper:REST": {
     "kind": "paper",
@@ -868,7 +1080,22 @@ export const specDecEvidence = {
         "excerpt": "单 A6000、HumanEval one-shot greedy，CodeLlama-7B 为11.82 ms/token，对照辅助模型推测15.90；13B 为19.53 对19.39，未获益。扩大检索库可提高进度但增加存储与查询耗时。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "代码及具有可检索重复片段的生成任务。",
+      "impact": "额外草稿模型权重与串行前向可能抵消加速。",
+      "designs": [
+        {
+          "title": "后缀检索",
+          "mechanism": "从已有文本库匹配候选延续"
+        },
+        {
+          "title": "Trie 验证",
+          "mechanism": "共享重复前缀，由目标验证路径。"
+        }
+      ],
+      "engineering": "适合重复性高且检索开销可控的场景；需计入索引空间与查询成本。"
+    }
   },
   "paper:MagicDec": {
     "kind": "paper",
@@ -906,7 +1133,22 @@ export const specDecEvidence = {
         "excerpt": "Llama-3.1-8B、8×A100、PG-19、greedy，Fig.6 展示较长上下文可使稀疏 KV 自推测重新获得收益。固定生成长度及调优 lookahead 的结果不能直接给出其他设备的并发阈值。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "长上下文、大批服务中的草稿与目标 KV 访问。",
+      "impact": "完整草稿 KV 随历史增长，可能抵消额外有效输出。",
+      "designs": [
+        {
+          "title": "稀疏草稿 KV",
+          "mechanism": "减少草稿侧历史访问，目标保持完整验证"
+        },
+        {
+          "title": "操作区间",
+          "mechanism": "扫描 batch 与 context，比较投机的收益边界。"
+        }
+      ],
+      "engineering": "可用于选择长上下文草稿策略；设备和目标后端不同需重新确定成本曲线。"
+    }
   },
   "paper:LongSpec": {
     "kind": "paper",
@@ -941,7 +1183,26 @@ export const specDecEvidence = {
         "excerpt": "五个长上下文理解数据集相对强 Flash Attention 基线最高3.26×；QwQ 四个数学推理任务墙钟时长缩短至约1/2.34。三个机制同时改变，不能全部归因于草稿 KV 窗口。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "长历史和长输出任务。",
+      "impact": "草稿缓存、位置分布失配及树验证共享历史访问均增加成本。",
+      "designs": [
+        {
+          "title": "有界草稿缓存",
+          "mechanism": "限制草稿侧历史状态"
+        },
+        {
+          "title": "位置索引",
+          "mechanism": "缓解训练与推理位置差异"
+        },
+        {
+          "title": "Attention aggregation",
+          "mechanism": "聚合共享前缀与树注意力计算。"
+        }
+      ],
+      "engineering": "需要对应草稿训练、位置编码和验证 kernel；三个机制的贡献需分离。"
+    }
   },
   "vllm#63245": {
     "kind": "pr",
@@ -1304,7 +1565,26 @@ export const specDecEvidence = {
         "excerpt": "Llama-3.1-8B-Instruct、MT-Bench，EAGLE-2 每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。需要匹配训练数据与目标特征；不等同于消除逐步草稿成本。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "目标特征辅助的自回归草稿训练与推理。",
+      "impact": "特征拟合限制 token 预测，训练与自回归推理输入不一致。",
+      "designs": [
+        {
+          "title": "直接 token 预测",
+          "mechanism": "解除上一代特征预测约束"
+        },
+        {
+          "title": "多层融合",
+          "mechanism": "为草稿提供不同深度的目标表示"
+        },
+        {
+          "title": "Training-time test",
+          "mechanism": "训练时使用自身预测表示。"
+        }
+      ],
+      "engineering": "需匹配目标 checkpoint、草稿权重和特征接口；逐步草稿仍有依赖。"
+    }
   },
   "paper:DFlash": {
     "kind": "paper",
@@ -1335,7 +1615,26 @@ export const specDecEvidence = {
         "excerpt": "作者报告特定模型与任务超过6× AR、最高2.5× EAGLE-3加速比；§5比较不同EAGLE-3树预算、并发及长上下文。目标特征注入、训练、宽度同时影响结果；默认4K训练草稿在8K–32K接受退化。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "目标模型辅助的块并行草稿。",
+      "impact": "AR 草稿每增加一枚候选增加串行前向；长草稿的条件质量也受限制。",
+      "designs": [
+        {
+          "title": "并行块",
+          "mechanism": "在一次前向中预测多个 mask 位置"
+        },
+        {
+          "title": "逐层 KV 注入",
+          "mechanism": "将融合目标特征投影到各草稿层 KV 并复用"
+        },
+        {
+          "title": "训练",
+          "mechanism": "按块扩散预测任务训练草稿以匹配推理。"
+        }
+      ],
+      "engineering": "论文 §5.3 和附录 A.4 有 serving 评测；需匹配目标特征、草稿 checkpoint 与块宽，DFlash2 不等于原 DFlash。"
+    }
   },
   "vllm-ascend#22473": {
     "kind": "pr",
@@ -1408,7 +1707,22 @@ export const specDecEvidence = {
         "excerpt": "作者§5.2/5.3报告SGLang client throughput Qwen3-4B最高+12.3%、8B +8.6%，H100 B1 Markov walk最高11.6×（不同分母）。融合与驻留分开消融；大词表部分驻留、INT8提议概率和寄存器溢出影响收益；公开集成补丁依赖非公开fork。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "半自回归草稿的顺序输出头。",
+      "impact": "相邻位置重复读取投影权重，串行 head 可能暴露在关键路径。",
+      "designs": [
+        {
+          "title": "片上驻留",
+          "mechanism": "分片保留反复使用的权重"
+        },
+        {
+          "title": "融合执行",
+          "mechanism": "跨预测步骤复用数据，减少发射与中间读写。"
+        }
+      ],
+      "engineering": "依赖片上容量、词表布局和硬件；已有 CUDA/SGLang 实验不等同 Ascend 实现。"
+    }
   },
   "vllm#68701": {
     "kind": "pr",
@@ -1587,7 +1901,22 @@ export const specDecEvidence = {
         "excerpt": "LLaMA3 与 Qwen2 多任务评测中，作者报告接近模拟 serving 场景的最佳超参数 oracle 吞吐；停止时间 regret 的单位是投机子程序调用次数，不是 wall-clock。仍需计入探索及资源/graph 切换成本。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "生成任务变化时动态选择推测配置。",
+      "impact": "固定配置不适应随时间变化的候选收益。",
+      "designs": [
+        {
+          "title": "Bandit 动作",
+          "mechanism": "将候选配置视作可选动作"
+        },
+        {
+          "title": "反馈更新",
+          "mechanism": "UCBSpec/EXP3Spec 依据观测更新选择。"
+        }
+      ],
+      "engineering": "适合能低成本切换的配置集合；要核算探索和状态、图切换成本。"
+    }
   },
   "paper:SmartSpec": {
     "kind": "paper",
@@ -1625,7 +1954,22 @@ export const specDecEvidence = {
         "excerpt": "v1作者报告相对无投机基线平均请求时延最高改善3.2×，不同模型、到达率与数据集结果不同。后续版本改名TurboSpec；K=0与真实AR的执行及容量差异仍需独立处理。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "低负载交互与高负载共享批之间切换。",
+      "impact": "局部 token 时延改善可能牺牲其他请求的服务收益。",
+      "designs": [
+        {
+          "title": "Goodput 目标",
+          "mechanism": "以服务有效输出评估配置"
+        },
+        {
+          "title": "负载感知",
+          "mechanism": "根据当前负载选择投机或回退。"
+        }
+      ],
+      "engineering": "此卡为 v1 摘要；真实资源回收及当前引擎支持需单独验证。"
+    }
   },
   "paper:AdaServe": {
     "kind": "paper",
@@ -1667,7 +2011,22 @@ export const specDecEvidence = {
         "excerpt": "Llama-3.1-70B、4×A100、Llama-3.2-1B 草稿、混合 TPOT SLO，作者相对最佳所测基线最高1.9× TPOT 达标 goodput。该口径不含 TTFT 约束，不能与普通吞吐直接比较。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "多个请求具有不同 TPOT SLO。",
+      "impact": "统一预算可能使紧时延请求不达标。",
+      "designs": [
+        {
+          "title": "SLO 定制预算",
+          "mechanism": "纳入请求时延目标分配候选"
+        },
+        {
+          "title": "批级目标",
+          "mechanism": "按达到对应 TPOT SLO 的输出评价服务。"
+        }
+      ],
+      "engineering": "适合多 SLO 场景；需区分是否纳入 TTFT、排队和到达过程。"
+    }
   },
   "paper:TableTune": {
     "kind": "paper",
@@ -1699,7 +2058,22 @@ export const specDecEvidence = {
         "excerpt": "摘要报告H100五种草稿四种达到最佳固定K至少94%，第五种最低88%；MoE文档表最多落后18%，校准表约3%。llm-d Qwen3-32B两副本四H100高载最高比固定K3 +32%、比文档表+25%。0%接受成本画像与真实负载可能不同，非相对无投机AR。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "vLLM 动态 batch→K 表的部署标定。",
+      "impact": "人工配置无法及时适配设备成本和实际接受分布。",
+      "designs": [
+        {
+          "title": "测量成本表",
+          "mechanism": "在真实 step 中对 batch 与 K 标定"
+        },
+        {
+          "title": "在线纠偏",
+          "mechanism": "估计生存率、更新映射并限制到已捕获宽度。"
+        }
+      ],
+      "engineering": "作者代码针对 vLLM；其他平台需重测 profile 及图覆盖。"
+    }
   },
   "paper:SPEED-Bench": {
     "kind": "paper",
@@ -1735,7 +2109,22 @@ export const specDecEvidence = {
         "excerpt": "构建语义多样性定性 split 和跨并发吞吐 split，对接 vLLM/TensorRT-LLM。作者展示合成输入高估实际吞吐、最优 K 随 batch 改变以及词表剪枝的任务偏差；该基准用于评测，不是加速算法。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "对不同推测方法进行可比较的任务和吞吐评测。",
+      "impact": "随机输入或少量任务可能掩盖接受长度与负载差异。",
+      "designs": [
+        {
+          "title": "语义 split",
+          "mechanism": "组织多样化真实生成任务"
+        },
+        {
+          "title": "吞吐 split",
+          "mechanism": "扫描负载和配置，并连接推理框架。"
+        }
+      ],
+      "engineering": "作为可复用评测入口，不是加速机制；跨后端应统一指标和 baseline。"
+    }
   },
   "paper:Speculative Decoding: Performance or Illusion?": {
     "kind": "paper",
@@ -1768,7 +2157,22 @@ export const specDecEvidence = {
         "excerpt": "Llama3.1-8B、InstructCoder、batch1，n-gram 最佳固定 K=5 约 2.1× AR，已知接受长度的 oracle 约 2.75×；Oracle_Combine 理想组合最多再获 2.2×，但依赖完美方法与接受长度预测，且忽略恢复 EAGLE 草稿 KV 的代价，不是实测可部署增益。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "比较不同草稿及推测配置的可部署收益。",
+      "impact": "不匹配基线和理想 oracle 会混淆局部接受收益与实际系统收益。",
+      "designs": [
+        {
+          "title": "强基线",
+          "mechanism": "比较任务、方法与执行配置"
+        },
+        {
+          "title": "Oracle 对照",
+          "mechanism": "以已知接受长度及理想组合估计潜在上限。"
+        }
+      ],
+      "engineering": "Oracle 不包含所有配置切换和状态恢复成本，不能作为实际部署结果。"
+    }
   },
   "vllm#65175": {
     "kind": "pr",
@@ -2028,7 +2432,22 @@ export const specDecEvidence = {
         "excerpt": "作者在 T5-XXL 上相对标准 T5X 实现报告2–3×加速；理论保证在实际条件提议分布和对应目标分布下保持采样分布，不适用于未经修正的任意动态筛选。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "串行自回归目标采样，使用较廉价的近似模型。",
+      "impact": "直接采用草稿候选会改变目标分布。",
+      "designs": [
+        {
+          "title": "候选与验证",
+          "mechanism": "从 q 生成候选，目标并行计算各位置条件概率"
+        },
+        {
+          "title": "接受与纠正",
+          "mechanism": "以 min(1,p/q) 接受，首次拒绝从正残差采样。"
+        }
+      ],
+      "engineering": "不要求修改目标架构或训练；具体候选选择必须满足算法的实际分布前提。"
+    }
   },
   "paper:Block Verification": {
     "kind": "paper",
@@ -2063,7 +2482,22 @@ export const specDecEvidence = {
         "excerpt": "作者在多任务中相对标准逐 token 验证报告5–8%墙钟加速；固定长度迭代与给定提议条件下，期望输出长度不低于逐 token 验证并保持目标分布。不是任意树或动态筛选下的最优证明。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "目标已计算固定长度候选块的条件分布。",
+      "impact": "局部逐 token 接受决策未最大化期望输出。",
+      "designs": [
+        {
+          "title": "联合接受",
+          "mechanism": "协调不同位置的接受随机性，依据全块条件概率确定接受长度"
+        },
+        {
+          "title": "残差纠正",
+          "mechanism": "匹配联合规则构造修正分布。"
+        }
+      ],
+      "engineering": "适合固定块、给定提议的随机采样；温度为0时退化为逐 token 验证。"
+    }
   },
   "paper:SpecInfer": {
     "kind": "paper",
@@ -2106,7 +2540,22 @@ export const specDecEvidence = {
         "excerpt": "论文相对既有分布式 serving 系统报告1.5–2.8×、offloading 系统2.6–3.5×；候选共享前缀减少重复计算，仍需承担树 mask、KV 路径提交和分支验证成本。不同系统及硬件不能直接比较。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "多候选树在分布式生成系统中验证。",
+      "impact": "单链不能覆盖其他延续，独立链重复计算前缀。",
+      "designs": [
+        {
+          "title": "Token tree",
+          "mechanism": "将共享前缀合为树"
+        },
+        {
+          "title": "树验证",
+          "mechanism": "按祖先关系构造注意力，分别处理贪心和多步随机验证。"
+        }
+      ],
+      "engineering": "后端须支持树 mask、位置索引和接受路径 KV 提交；不能仅替换候选生成器。"
+    }
   },
   "paper:Sequoia": {
     "kind": "paper",
@@ -2141,7 +2590,26 @@ export const specDecEvidence = {
         "excerpt": "L40 offloading Llama2-70B 达0.56 s/token，对作者优化 offload AR 基线5.6 s/token；该量级依赖 offloading，不是常驻设备在线吞吐收益。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "设备、验证预算、温度不同的树投机。",
+      "impact": "固定树宽深未针对执行成本及采样适配。",
+      "designs": [
+        {
+          "title": "动态规划",
+          "mechanism": "在节点预算内分配树结构"
+        },
+        {
+          "title": "硬件感知",
+          "mechanism": "根据验证成本选择预算"
+        },
+        {
+          "title": "树采样",
+          "mechanism": "采用相应稳健验证规则。"
+        }
+      ],
+      "engineering": "论文 offloading 加速依赖权重驻留条件；常驻设备 serving 需重新比较。"
+    }
   },
   "paper:DForkTree": {
     "kind": "paper",
@@ -2172,7 +2640,26 @@ export const specDecEvidence = {
         "excerpt": "Qwen3.5-4B/9B batch1，作者报告比DFlash最高+41.5%、DDTree +15.1%，主表块长度不同。匹配64节点/23位置消融：仅边缘分数515、完整方法554 tok/s、单权重PMI 550，分叉权重增量尚不显著。树构建免额外训练，不代表DFlash无训练。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "基于块扩散的树候选。",
+      "impact": "边缘预测分数无法准确表达离开主链后的条件概率。",
+      "designs": [
+        {
+          "title": "PMI 修正",
+          "mechanism": "使用目标历史 n-gram 信息调整分叉分数"
+        },
+        {
+          "title": "GPU 树构建",
+          "mechanism": "在固定节点预算下构造树"
+        },
+        {
+          "title": "混合状态验证",
+          "mechanism": "维护 GDN/卷积祖先状态。"
+        }
+      ],
+      "engineering": "依赖目标历史、专用树验证与状态接口；边际 fork 权重收益需匹配预算比较。"
+    }
   },
   "paper:JetSpec": {
     "kind": "paper",
@@ -2212,7 +2699,18 @@ export const specDecEvidence = {
         "excerpt": "作者项目页 Qwen3-8B H100 greedy、节点预算256，MATH-500 9.64×、开放聊天4.58× AR；单流高预算结果，额外训练、专用引擎与在线容量均需考虑。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "并行草稿需要构造分支条件候选。",
+      "impact": "AR 路径条件与块并行效率难以兼得。",
+      "designs": [
+        {
+          "title": "Causal parallel head",
+          "mechanism": "基于冻结目标的融合特征训练分支条件预测。"
+        }
+      ],
+      "engineering": "需要专门训练草稿与相应树执行器；作者项目的单流高预算不代表在线容量。"
+    }
   },
   "paper:DistillSpec": {
     "kind": "paper",
@@ -2248,7 +2746,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告在标准任务中相对普通 speculative decoding 提升10–45%，覆盖 greedy 与非贪心采样。另有6–10×加速组合包含目标模型蒸馏及质量折中，不是保持同一目标的独立草稿收益。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "草稿模型蒸馏及不同采样任务。",
+      "impact": "普通训练分布与实际草稿前缀、目标采样不一致。",
+      "designs": [
+        {
+          "title": "On-policy 蒸馏",
+          "mechanism": "使用草稿自身访问的数据"
+        },
+        {
+          "title": "散度选择",
+          "mechanism": "根据任务及解码策略匹配蒸馏目标。"
+        }
+      ],
+      "engineering": "适用于可重新训练的草稿；目标也被蒸馏的组合不等于固定目标无损收益。"
+    }
   },
   "paper:REAL Loss": {
     "kind": "paper",
@@ -2277,7 +2790,22 @@ export const specDecEvidence = {
         "excerpt": "固定 Qwen3.6-35B-A3B 目标与 Domino 草稿结构、推理过程，9个任务子集、5个种子的随机 serving 接受长度优于 WTV/VSD/DBLast/static LK。仅改变训练 loss；结果不等于端到端吞吐提升。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "随机推测采样中的草稿训练。",
+      "impact": "逐位置损失与真正的接受前缀期望不一致。",
+      "designs": [
+        {
+          "title": "路径权重",
+          "mechanism": "从条件接受路径构造期望长度目标"
+        },
+        {
+          "title": "方差降低",
+          "mechanism": "用 Rao–Blackwellization 改善估计。"
+        }
+      ],
+      "engineering": "需训练目标与实际 verifier 匹配；当前对照控制草稿结构，未直接给出端到端吞吐增益。"
+    }
   },
   "paper:NanoSpec": {
     "kind": "paper",
@@ -2311,7 +2839,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告动态词表平均缩小超过40×至不足3K，无需额外训练；draft time 平均下降51.6%，七任务相对 EAGLE-2/3 端到端1.17–1.29×。收益来自词表选择与访存实现组合；随机验证必须匹配实际草稿分布。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "多步草稿重复执行大词表输出投影。",
+      "impact": "局部候选只需少量词元，完整投影造成冗余。",
+      "designs": [
+        {
+          "title": "紧凑词表",
+          "mechanism": "从上下文构建候选词元集合"
+        },
+        {
+          "title": "设备执行",
+          "mechanism": "异步 gather 与驻留状态减少额外访存。"
+        }
+      ],
+      "engineering": "词表映射与实际 proposal distribution 必须一致；不同硬件实现需验证。"
+    }
   },
   "paper:Saguaro": {
     "kind": "paper",
@@ -2342,7 +2885,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告相对优化推测解码基线最高2×、相对开源推理引擎普通解码最高5×；提前计算增加候选、缓存与资源竞争，不等同于同设备草稿和验证无条件重叠。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "当前验证与下一轮草稿存在同请求跨轮依赖。",
+      "impact": "轮内并行仍无法消除下一轮草稿等待。",
+      "designs": [
+        {
+          "title": "提前草拟",
+          "mechanism": "预测可能提交路径，在当前验证期间生成下一轮候选"
+        },
+        {
+          "title": "命中与回退",
+          "mechanism": "命中复用，否则回退并限制预算。"
+        }
+      ],
+      "engineering": "依赖可管理的额外计算及缓存；不等同跨请求流水。"
+    }
   },
   "paper:WISP": {
     "kind": "paper",
@@ -2380,7 +2938,26 @@ export const specDecEvidence = {
         "excerpt": "作者报告相对中心化服务和 SLED，系统容量分别最高2.1×、4.1×，goodput 分别最高1.94×、3.7×。这是端云网络与验证调度条件下的结果，不能当作 TP/EP collective 优化证据。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "边缘草稿和云端目标解耦的网络服务。",
+      "impact": "跨网络传输、验证干扰及 SLO 共同影响容量。",
+      "designs": [
+        {
+          "title": "动态草稿",
+          "mechanism": "控制边缘候选"
+        },
+        {
+          "title": "验证估计",
+          "mechanism": "预测云端服务时间"
+        },
+        {
+          "title": "SLO-aware batching",
+          "mechanism": "降低批干扰。"
+        }
+      ],
+      "engineering": "适用于端云网络架构，非 TP/EP collective 方案。"
+    }
   },
   "paper:EfficientRollout": {
     "kind": "paper",
@@ -2418,7 +2995,22 @@ export const specDecEvidence = {
         "excerpt": "相对加速 AR rollout 基线，作者报告 rollout 时延最高下降19.6%、RL 端到端时延最高下降12.7%，最终训练质量保持。目标 policy 不断变化与 active batch 缩小是该场景的特点，不等于普通在线服务 goodput。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "RL rollout 中 policy 更新与 active batch 缩小。",
+      "impact": "固定草稿可能与更新后的 policy 失配，长尾阶段最优策略改变。",
+      "designs": [
+        {
+          "title": "量化自草稿",
+          "mechanism": "从当前 policy 构造候选模型"
+        },
+        {
+          "title": "负载与长度开关",
+          "mechanism": "按 batch、输出长度及接受反馈调整投机。"
+        }
+      ],
+      "engineering": "适用于 RL rollout；与静态在线服务的 SLO goodput 不同。"
+    }
   },
   "vllm-ascend#23324": {
     "kind": "pr",
@@ -2676,7 +3268,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "高并发下共享候选树验证容量。",
+      "impact": "静态树浪费预算，复杂动态树可能增加调度成本。",
+      "designs": [
+        {
+          "title": "统一 super-tree",
+          "mechanism": "组织批内请求的候选节点"
+        },
+        {
+          "title": "Sparse confidence gating",
+          "mechanism": "根据置信度在深度与宽度间分配资源。"
+        }
+      ],
+      "engineering": "作者使用 SGLang；其他后端需支持相应树形执行布局。"
+    }
   },
   "paper:D-cut": {
     "kind": "paper",
@@ -2714,7 +3321,22 @@ export const specDecEvidence = {
         "excerpt": "作者报告高并发平均加速由 1.26× 至 1.65×，MoE 最高 3.0× AR；不能据此推断在 Ascend 或其他图形状下成立。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "高并发下多个请求使用并行草稿。",
+      "impact": "不同前缀接受概率导致固定验证深度浪费批容量。",
+      "designs": [
+        {
+          "title": "深度裁剪",
+          "mechanism": "按置信度缩短低收益请求的验证前缀"
+        },
+        {
+          "title": "批级代价",
+          "mechanism": "用设备及并行相关成本模型共同选择预算。"
+        }
+      ],
+      "engineering": "需确保逻辑裁剪实际减少后端工作；平台适配尚不能从摘要推定。"
+    }
   },
   "paper:D3Tree": {
     "kind": "paper",
@@ -2748,7 +3370,26 @@ export const specDecEvidence = {
         "excerpt": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "块扩散候选树在批内共享验证预算。",
+      "impact": "边缘概率不能可靠表示分支生存率，无效节点增加设备工作。",
+      "designs": [
+        {
+          "title": "条件生存率头",
+          "mechanism": "训练轻量预测器，沿祖先链组合分数"
+        },
+        {
+          "title": "节点剪枝",
+          "mechanism": "保持祖先闭合"
+        },
+        {
+          "title": "Tile 对齐",
+          "mechanism": "按 target GEMM tile 分配全局预算。"
+        }
+      ],
+      "engineering": "论文评测为特定 VLM 与训练头；通用文本 serving 和不同设备需独立核查。"
+    }
   },
   "paper:CAST": {
     "kind": "paper",
@@ -2779,7 +3420,18 @@ export const specDecEvidence = {
         "excerpt": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "动态候选树在不同 GPU 和 batch 上运行。",
+      "impact": "相同候选拓扑可能对应不同物理验证成本。",
+      "designs": [
+        {
+          "title": "成本感知树",
+          "mechanism": "将 GPU 配置与 batch 大小纳入树构造决策。"
+        }
+      ],
+      "engineering": "需在目标运行时重新标定成本及有效执行形状。"
+    }
   },
   "paper:MineDraft": {
     "kind": "paper",
@@ -2814,7 +3466,18 @@ export const specDecEvidence = {
         "excerpt": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "请求批可以被拆成两个独立草稿/验证批。",
+      "impact": "同请求串行依赖使草稿成本直接暴露。",
+      "designs": [
+        {
+          "title": "跨批流水",
+          "mechanism": "一批执行目标验证时为另一批生成草稿。"
+        }
+      ],
+      "engineering": "作者以 vLLM plugin 接入；需核算两批资源竞争、等待和 SLO。"
+    }
   },
   "paper:SpecSearch": {
     "kind": "paper",
@@ -2845,7 +3508,26 @@ export const specDecEvidence = {
         "excerpt": "四种 GPU 上完整标定平均 2.01× AR、1.36× vLLM SD；无目标 GPU 标定的预测器相对 SD 1.30×，保留标定吞吐的 97.36%。RTX5090 DFlash 从低并发 3.50× AR 到高并发短输出 0.76×，不能外推 Ascend。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "不同 GPU、工作负载与显存约束下选择 vLLM 投机策略。",
+      "impact": "固定方法、精度和 K 在某些并发下可能比 AR 慢。",
+      "designs": [
+        {
+          "title": "分析模型",
+          "mechanism": "排除超显存配置并定位临界 batch"
+        },
+        {
+          "title": "完整标定",
+          "mechanism": "测量可行配置，生成静态及动态 K 策略"
+        },
+        {
+          "title": "学习预测",
+          "mechanism": "使用校准数据与 Qwen3-4B LoRA 预测未见 GPU 的静态配置。"
+        }
+      ],
+      "engineering": "论文 §VII：仅单一 target/DFlash，学习预测器目前仅静态配置；不代表动态在线启停或 Ascend 结果。"
+    }
   },
   "paper:EAGLE-Pangu": {
     "kind": "paper",
@@ -2876,7 +3558,26 @@ export const specDecEvidence = {
         "excerpt": "240 turns 的 MT-Bench/HumanEval-style prompts，fused 路径相对 teacher-only greedy 平均 1.27×，作者报告 p99 2.46×；整套实现结果不能拆成单算子收益，也未证明随机采样语义。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "Ascend NPU 上移植 EAGLE 树验证。",
+      "impact": "GPU 树 mask、缓存分支与索引语义不能直接照搬。",
+      "designs": [
+        {
+          "title": "分支提交管理",
+          "mechanism": "维护树路径有效缓存"
+        },
+        {
+          "title": "安全 tensorization",
+          "mechanism": "构造后端兼容树索引"
+        },
+        {
+          "title": "Fused verification",
+          "mechanism": "融合目标验证并保留 eager 参考。"
+        }
+      ],
+      "engineering": "论文提供 Ascend 原型证据，不直接证明当前 vLLM-Ascend main 或随机采样支持。"
+    }
   },
   "paper:DDTree": {
     "kind": "paper",
@@ -2906,7 +3607,26 @@ export const specDecEvidence = {
         "excerpt": "扩展 DFlash 的候选覆盖空间；最优性针对代理分数与节点预算，未证明真实分支概率或任意负载的墙钟最优。是 DForkTree 的直接比较对象。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "DFlash 单次块草稿已经输出各位置分布。",
+      "impact": "只取一条轨迹浪费其他候选；盲目增加分支增加验证成本。",
+      "designs": [
+        {
+          "title": "代理分数",
+          "mechanism": "以边缘概率乘积为路径代理"
+        },
+        {
+          "title": "Best-first heap",
+          "mechanism": "在固定节点预算内选前缀闭合树"
+        },
+        {
+          "title": "树验证",
+          "mechanism": "祖先 mask 评分，按目标采样结果走树，压缩 KV。"
+        }
+      ],
+      "engineering": "论文 §4.4 使用目标自身解码规则走树；工程需要 tree attention 与 KV compact，最佳预算随设备和负载变化。"
+    }
   },
   "paper:Wavefront": {
     "kind": "paper",
@@ -2936,7 +3656,26 @@ export const specDecEvidence = {
         "excerpt": "Qwen3-8B 上相对 xPress、DSpark、DFlash 平均吞吐分别+2.6%、+10.7%、+23.6%；Qwen3.8-27B 相对 DFlash2、DSpark、xPress +7.6%、+10.6%、+5.0%。收益包含训练结构与执行优化，不能归因于 kernel 单项；作者评测延伸至 c32。",
         "kind": "已有解读摘要"
       }
-    ]
+    ],
+    "paperDetail": {
+      "scenario": "半自回归草稿的完整 LM Head 与顺序因果修正。",
+      "impact": "重复高成本基础预测及位置传播限制草稿关键路径。",
+      "designs": [
+        {
+          "title": "低秩 base",
+          "mechanism": "学习较便宜的基础投影"
+        },
+        {
+          "title": "并行因果精化",
+          "mechanism": "读块内前缀，用固定轮次 Jacobi 精化"
+        },
+        {
+          "title": "融合执行",
+          "mechanism": "CUDA Graph 和融合 kernel 配合。"
+        }
+      ],
+      "engineering": "需训练适配草稿结构，收益由训练及 GPU 执行共同产生。"
+    }
   }
 } satisfies Record<string, SpecDecEvidence>;
 
