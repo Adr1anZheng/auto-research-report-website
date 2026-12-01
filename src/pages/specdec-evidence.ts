@@ -1978,9 +1978,35 @@ export const specDecEvidence = {
     "method": "指定SM90/GQA额外捕获split-KV图，活跃请求KV长度上界达到2048时选择；短请求保留原图。",
     "outcome": "H100 TP1 BF16，Qwen3-4B+DFlash2 batch5、3×256+2×4096，输出768.9→1033.5 tok/s；全短+1.1%且其他复测可负收益。变量宽度不在范围。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 68677
+    "number": 68677,
+    "fullTitle": "[Perf] Select split-KV for long-context width-9 Triton verification",
+    "sourceRevision": "e814a3f8f13a94a956584f5ea66d129a76e7ed11",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
+        "excerpt": "For fixed-width speculative decoding, a target can verify eight proposed tokens plus the current token in one forward pass. At this query width of nine, the Triton target currently uses 2D attention even when a long KV h…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
+        "excerpt": "H100 SXM. Python sources at `e814a3f8f13a94a956584f5ea66d129a76e7ed11` vs parent `2a55c28737f5ef7f6839509649d023d8a6151b75`; both arms used the same prebuilt native operators from the `7a59edd85` wheel. Verified the chan…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
+        "excerpt": "Each extra graph shares vLLM’s normal capture, profiling and release lifecycle. The capture metadata opts the ordinary Triton launcher into width nine; masking, scratch capacity and Q-block guards still apply. Replay use…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 H100、B300；不构成 Ascend 支持证明。"
+    }
   },
   "paper:ECHO": {
     "kind": "paper",
