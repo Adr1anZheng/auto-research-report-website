@@ -307,7 +307,11 @@ def _database_identity(directory):
         except FileExistsError:
             pass  # Another initializer won. Never open its potentially locked inode.
         else:
-            os.close(fd)  # Only the newly created file, before SQLite connects.
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)  # Only the newly created file, before SQLite connects.
+            os.fsync(directory)
     info = _stat_database_file(directory, name)
     return info.st_dev, info.st_ino
 
@@ -544,10 +548,12 @@ class UserKBConnectionPool:
 
     def _open(self, owner):
         with private_user_directory(self.data_dir, owner, create=True) as directory:
-            identity = _database_identity(directory)
-            existing_sidecars = _sidecars(directory)
             # Only the directory is pinned. SQLite alone owns DB/SHM descriptors.
             with _SQLITE_DESCRIPTOR_LOCK:
+                # Close the first-create fd before any pool can open SQLite:
+                # closing any fd for its inode drops this process's POSIX locks.
+                identity = _database_identity(directory)
+                existing_sidecars = _sidecars(directory)
                 previous_fds = _descriptor_identities()
                 for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
                     if previous_fds.get(fd) != previous:

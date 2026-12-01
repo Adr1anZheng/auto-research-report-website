@@ -2066,14 +2066,20 @@ def test_delete_note_cross_resolves_both_identifiers(kb):
 def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, monkeypatch):
     pools = [UserKBConnectionPool(tmp_path), UserKBConnectionPool(tmp_path)]
     barrier = threading.Barrier(2)
-    identity = kb_module._database_identity
+    connect = sqlite3.connect
 
-    def simultaneous(directory):
-        result = identity(directory)
-        barrier.wait(timeout=10)
-        return result
+    class SimultaneousInitialization(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "BEGIN IMMEDIATE":
+                # Both pools must reach schema initialization after releasing
+                # the descriptor mutex; neither may initialize ahead of the other.
+                barrier.wait(timeout=10)
+            return super().execute(sql, *args, **kwargs)
 
-    monkeypatch.setattr(kb_module, "_database_identity", simultaneous)
+    def simultaneous(*args, **kwargs):
+        return connect(*args, factory=SimultaneousInitialization, **kwargs)
+
+    monkeypatch.setattr(kb_module.sqlite3, "connect", simultaneous)
 
     def opened(pool):
         with pool.acquire(OWNER) as db:
@@ -2456,6 +2462,100 @@ os.close(fd)
         timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_first_create_closes_descriptor_before_second_pool_opens_and_locks(tmp_path, monkeypatch):
+    pools = [UserKBConnectionPool(tmp_path), UserKBConnectionPool(tmp_path)]
+    path = tmp_path / "private-agents" / OWNER / "agent_kb.sqlite3"
+    descriptor_lock = kb_module._SQLITE_DESCRIPTOR_LOCK
+    original_open, original_close = os.open, os.close
+    connect, check_inode = sqlite3.connect, kb_module._check_kb_inode
+    creation_paused, finish_creation = threading.Event(), threading.Event()
+    second_attempted, second_opened = threading.Event(), threading.Event()
+    creation_closed = threading.Event()
+    worker = threading.local()
+    creation_fd = None
+    second_acquired, ordering = [], []
+
+    class ObservedDescriptorLock:
+        def __enter__(self):
+            if getattr(worker, "second", False):
+                # A failed nonblocking acquisition proves the second pool is
+                # blocked on the real shared mutex while the creation fd is live.
+                acquired = descriptor_lock.acquire(blocking=False)
+                second_acquired.append(acquired)
+                second_attempted.set()
+                if acquired:
+                    return self
+            descriptor_lock.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            descriptor_lock.release()
+
+    def track_creation(name, flags, *args, **kwargs):
+        nonlocal creation_fd
+        fd = original_open(name, flags, *args, **kwargs)
+        if name == "agent_kb.sqlite3" and flags & os.O_CREAT and flags & os.O_EXCL:
+            assert flags & os.O_NOFOLLOW
+            creation_fd = fd
+            ordering.append("created")
+        return fd
+
+    def pause_before_close(fd):
+        if fd == creation_fd and not creation_closed.is_set():
+            creation_paused.set()
+            try:
+                assert finish_creation.wait(10)
+            finally:
+                original_close(fd)
+                ordering.append("creation_closed")
+                creation_closed.set()
+        else:
+            original_close(fd)
+
+    def track_connect(*args, **kwargs):
+        if getattr(worker, "second", False):
+            ordering.append("second_opened")
+            second_opened.set()
+        return connect(*args, **kwargs)
+
+    def lock_second_descriptor(directory, identity, previous_fds=None):
+        fd = check_inode(directory, identity, previous_fds)
+        if getattr(worker, "second", False) and previous_fds is not None:
+            _posix_record_lock(fd)
+            ordering.append("second_locked")
+        return fd
+
+    def opened(pool, *, second=False):
+        worker.second = second
+        with pool.acquire(OWNER) as db:
+            return db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0]
+
+    monkeypatch.setattr(kb_module, "_SQLITE_DESCRIPTOR_LOCK", ObservedDescriptorLock())
+    monkeypatch.setattr(os, "open", track_creation)
+    monkeypatch.setattr(os, "close", pause_before_close)
+    monkeypatch.setattr(kb_module.sqlite3, "connect", track_connect)
+    monkeypatch.setattr(kb_module, "_check_kb_inode", lock_second_descriptor)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            first = threads.submit(opened, pools[0])
+            try:
+                assert creation_paused.wait(10)
+                second = threads.submit(opened, pools[1], second=True)
+                assert second_attempted.wait(10)
+                assert second_acquired == [False]
+                assert not second_opened.is_set()
+                assert not creation_closed.is_set()
+            finally:
+                finish_creation.set()
+            assert first.result(timeout=20) == second.result(timeout=20) == OWNER
+        assert ordering == ["created", "creation_closed", "second_opened", "second_locked"]
+        _probe_parent_record_lock(path, held=True)
+    finally:
+        for pool in pools:
+            pool.close_all()
+    _probe_parent_record_lock(path, held=False)
 
 
 @pytest.mark.parametrize("operation", ["verify", "migrate", "upgrade", "store"])
