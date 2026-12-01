@@ -512,9 +512,29 @@ export const specDecEvidence = {
     "method": "TileLang 四 token verify 批量组织跨步读写及 gate preprocessing，多层 checkpoint commit、PLE compact 保留参考 FP32 递推及 BF16 舍入点。",
     "outcome": "A3 集成版 B16、15 active rows P50 153.00→123.12 μs；32 layouts/1440 paired replays 匹配参考。仅测试指定 head/stride/page 几何及集成精度，独立主线不能直接替换。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 22548
+    "number": 22548,
+    "fullTitle": "[Performance][A3] Add TileLang RecoverSSM verify, commit and PLE compact operators",
+    "sourceRevision": "0c465ae0407a10b200e5d2dbb13f9650316b711e",
+    "evidenceRefs": [
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
+        "excerpt": "The four kernel sources match the A3-tested integration revision byte for byte. On the submitted main-based branch, Ruff checks, format checks, Python compilation, and `git diff --check` passed. Hardware results below we…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Per-operator performance on Ascend A3",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
+        "excerpt": "| Operator | Baseline | Baseline P50 (µs) | PR kernel P50 (µs) | Duration reduction | Calls per arm |",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "paper:Windowed-MTP": {
     "kind": "paper",
@@ -678,9 +698,35 @@ export const specDecEvidence = {
     "method": "增加 draft_context_window，只限制草稿 attention 范围；按 window 拆分 attention group，保留完整 target 上下文和现有 KV 规格。",
     "outcome": "单 A40、Llama-3.1-8B、K3 greedy batch1、每长度6 prompts：32K AL1.06→2.14、16→34 tok/s（window2048）。未默认开启，草稿 KV 仍是 full spec，不能声称等比例节省显存。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 63245
+    "number": 63245,
+    "fullTitle": "[Spec Decode] Add draft_context_window for EAGLE-3 drafters",
+    "sourceRevision": "b954f968ae909c82b8a4d237fd2b112a0ec63dec",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
+        "excerpt": "Adds `draft_context_window` for EAGLE-3: the drafter attends to its last N tokens, with no checkpoint edit. Same field name as #61261 (DFlash, DSpark). Supersedes #53827.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
+        "excerpt": "Llama-3.1-8B-Instruct with nebius/EAGLE3-Llama-3.1-8B-Instruct, K=3, greedy, batch 1, one A40, 6 prompts per length.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
+        "excerpt": "Draft layers keep a full KV spec and stay in the target's KV group. SlidingWindowSpec would save 3 percent of KV but make 33 groups. Other drafters raise at load. Both runners' attention groups now split on sliding windo…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 A40；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#64109": {
     "kind": "pr",
@@ -692,9 +738,42 @@ export const specDecEvidence = {
     "method": "DFlashSlidingWindowManager 按窗口加 in-flight margin 计算尾部块需求及 admission reservation；prefix hit 只要求随后真正消费的草稿块。",
     "outcome": "GB300、Qwen3.8-27B BF16 DSpark K7、window2048，旧实现版本测 KV capacity 1256723→1390712（+10.7%）。24GiB cap 下实测吞吐、抢占、命中率无显著变化；分组/页填充不变，后续 rebase 未重跑 GPU。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 64109
+    "number": 64109,
+    "fullTitle": "[Core][Spec Decode] Back only the tail of DFlash/DSpark sliding-window drafter KV",
+    "mergedAt": "2026-11-17T18:08:51Z",
+    "sourceRevision": "af5bac91c21b9f5daf0afc3ada99e2c590ac597c",
+    "evidenceRefs": [
+      {
+        "section": "Purpose",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
+        "excerpt": "A DFlash or DSpark drafter's sliding-window layers are managed by the plain `SlidingWindowManager`, like a target SWA layer:",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Changes",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
+        "excerpt": "Since #61452, allocation policy lives on the KV cache manager as a frozen `Params` dataclass, and a layer returns `Manager.layer_config(spec, **params)`. This PR follows that design.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Test Plan",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
+        "excerpt": "pytest tests/v1/core/test_single_type_kv_cache_manager.py -k dflash",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Test Result",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
+        "excerpt": "- After the shared-hook and load change: `tests/v1/core` plus `tests/v1/kv_connector/unit/offloading_connector` on CPU: 1961 passed, 4 failed. Those 4 also fail without the change: the engine-starting `test_reset_prefix_…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB300；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#61589": {
     "kind": "pr",
@@ -706,9 +785,36 @@ export const specDecEvidence = {
     "method": "将 lookahead token 纳入 block hash 和 KV event，仅在匹配时复用草稿 KV；多模块 MTP 根据模块数处理 lookahead。",
     "outcome": "GB200 Qwen3.5-2B MTP1、unit544、1367-token prompt 二次请求，命中544→1088，与无 spec 相同；1256 单测通过。仅本地 APC，有 connector 时沿用旧格式；需计入哈希 CPU 成本。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 61589
+    "number": 61589,
+    "fullTitle": "[Core][Spec Decode] Lookahead block hashes for EAGLE prefix caching",
+    "mergedAt": "2026-10-26T06:26:45Z",
+    "sourceRevision": "9cc08bfe366e8ad3ac9fe7d53a64dd3847041a38",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
+        "excerpt": "Part 1 of 2 split from vllm-project/vllm#50897 (implements vllm-project/vllm#50438): **lookahead block hashes** for the local prefix cache. EAGLE, EAGLE3 and MTP drafters write the draft KV at a block's last position fro…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
+        "excerpt": "Hash format CPU cost: one `request_block_hasher` call over a whole prompt, SHA-256, one pinned GB200 Grace core, median of 15 alternating-order rounds of 5 calls. Token IDs are random, and the prompt length is aligned + …",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
+        "excerpt": "**Enablement.** `get_num_hash_lookahead_tokens` (`v1/core/kv_cache_utils.py`) returns `L = num_prefill_lookahead_tokens` (1, or k for multi-module MTP with k modules) when `use_eagle_block_drop()`, `not disable_lookahead…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB200；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#62769": {
     "kind": "pr",
@@ -720,9 +826,36 @@ export const specDecEvidence = {
     "method": "rank0 先广播总 draft budget，裁剪步再广播逐请求 capacities，然后统一构造 cu_num_logits/query_start_loc。",
     "outcome": "修复预算与 request boundary 一致性，包含多 rank 回归；新增协调不是专家负载均衡，广播成本及不同拓扑的性能需要独立评价。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 62769
+    "number": 62769,
+    "fullTitle": "[Bugfix][Spec Decode] Synchronize adaptive DSpark decisions across TP ranks",
+    "mergedAt": "2026-11-11T01:58:43Z",
+    "sourceRevision": "bfb1abb204e9b19526ee499da198913bb399dadf",
+    "evidenceRefs": [
+      {
+        "section": "Changes vs #56831",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
+        "excerpt": "- **Test updates for current main.** #56888 renamed `async_copy_to_gpu` to `async_tensor_h2d`; the old monkeypatch no longer resolved, giving 12 failures, and `cpu.yaml` runs `-x`. #58466 made `reallocate_drafts` also re…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Test Plan",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
+        "excerpt": "- `pytest tests/v1/spec_decode/test_adaptive_verification.py`, plus `mypy` / `ruff` via the pre-commit pins.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Test Result",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
+        "excerpt": "| `broadcast_object(budget)`: every step that has drafts, host only | 6.7 us (7.5) | 7.9 us (8.2) |",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "vllm-ascend#20242": {
     "kind": "pr",
@@ -734,9 +867,36 @@ export const specDecEvidence = {
     "method": "图 replay 前在 runner 刷新 is_padding，MC2 将其与原 SP/DP mask 合并；draft 路径同步维护有效行。",
     "outcome": "48层 Kimi-K3 W4A8、TP16/EP16、DSpark K7，c1 TPOT92.5→83.9ms，c9 108.5→106.1，c16 无 padding 基本不变。慢 rank GMM491→353 μs；AllGather/AllToAll、A2/310P、多节点未验证。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 20242
+    "number": 20242,
+    "fullTitle": "[BugFix][MoE] Mask graph padding rows in Ascend MC2 dispatch",
+    "mergedAt": "2026-11-13T09:44:25Z",
+    "sourceRevision": "dad8f38c4a03a5e3688a3730aab59155316a4858",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
+        "excerpt": "In FULL decode graphs every step is padded up to a captured size. The padding rows all carry the same input, so they route to the same experts, and in MC2 those experts sit on one rank. That rank becomes the straggler of…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
+        "excerpt": "| 1 | 8 of 16 | 92.5 ms | 83.9 ms | **-9.3%** |",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Testing",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
+        "excerpt": "- vLLM main: https://github.com/vllm-project/vllm/commit/24420b7a341af37a9bc3186e6fc6062512e0aa58",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "vllm#70191": {
     "kind": "pr",
@@ -748,9 +908,41 @@ export const specDecEvidence = {
     "method": "在保留原 dispatch graph descriptor 与 DP padded shape 的条件下，对符合要求的 rank 重新填充已调度草稿，受图容量及 sampler 上限约束。",
     "outcome": "两节点各8×H20 的 P/D：DeepSeek-V4.1-Flash-1017 c128 shared-prefix 输出+1.71%、P99 TPOT−16.27%；GLM-5.3-Flash 输出+11.8%、mean TPOT−10.4%。后者 P99 变化在基线波动内；不新增候选，也非通用动态 EP。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 70191
+    "number": 70191,
+    "fullTitle": "[Perf][Spec Decode] Refill DSpark verification budget after DP sync",
+    "sourceRevision": "9a0c8b1c6e0c605523faaee777d30cffd0e4d574",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
+        "excerpt": "In disaggregated Prefill/Decode serving, Decode often combines data and expert parallelism (DEP), FULL_DECODE_ONLY CUDA Graphs, and DSpark speculative decoding. This PR lets DSpark verify more draft tokens per step by us…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Method and results",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
+        "excerpt": "SGLang `bench_serving` sent a generated shared-prefix workload through the same round-robin Rust P/D router. Each window used an 8,192-token shared prefix, a 64-token suffix, 128 concurrent requests, 640 requests, and 1,…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Method and results",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
+        "excerpt": "| Mean TPOT (ms) | 10.70 | 9.59 | −10.4% |",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
+        "excerpt": "Adaptive verification selects a local budget before DP synchronization. A rank can then run in a larger FULL graph while still verifying only the drafts admitted by its original budget. This change revisits the budget be…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#70653": {
     "kind": "pr",
