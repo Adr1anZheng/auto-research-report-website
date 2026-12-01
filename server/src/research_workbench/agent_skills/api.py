@@ -154,13 +154,13 @@ def build_agent_skills_router(
             raise ResearchSkillError("not_ready", status=503)
         if config is not None:
             secret = cookie(request, config.cookie_prefix + "session")
-            supplied_cookie = any(
-                part.strip().partition("=")[0] == config.cookie_prefix + "session"
-                for header in request.headers.getlist("cookie")
-                for part in header.split(";")
-            )
-            if (request.method == "POST" or supplied_cookie) and secret is None:
+            if secret is None:
                 raise ResearchSkillError("unauthenticated", status=401)
+            current = control_store.verify_session_authz(secret)
+            owner = user if isinstance(user, str) else _field(user, "user_id")
+            if current["user_id"] != owner:
+                raise ResearchSkillError("forbidden", status=403)
+            request.state.research_skill_session_token_hash = fingerprint(secret)
             if request.method == "POST":
                 fetch_site = request.headers.getlist("sec-fetch-site")
                 if request.headers.getlist("origin") != [config.workbench_origin] or (
@@ -171,12 +171,6 @@ def build_agent_skills_router(
                 if len(tokens) != 1 or re.fullmatch(r"[0-9A-Fa-f]{64}", tokens[0]) is None:
                     raise ResearchSkillError("csrf_failed", status=403)
                 check_csrf(request, config, secret)
-            if request.method == "POST" or supplied_cookie:
-                current = control_store.verify_session_authz(secret)
-                owner = user if isinstance(user, str) else _field(user, "user_id")
-                if current["user_id"] != owner:
-                    raise ResearchSkillError("forbidden", status=403)
-                request.state.research_skill_session_token_hash = fingerprint(secret)
         bridge._authz(user)
         return user
 

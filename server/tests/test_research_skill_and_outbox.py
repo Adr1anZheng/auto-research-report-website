@@ -2496,15 +2496,16 @@ def test_logout_after_acceptance_does_not_cancel_track1_job(env):
 @pytest.mark.parametrize("turn_state", ["prepared", "running", "completed"])
 def test_runtime_delegation_uses_explicit_call_and_turn_without_events(env, turn_state):
     turn = env.kb.create_turn(OWNER, env.session, state=turn_state)
-    draft = env.draft(turn_id=turn, call_id="runtime-call:research_1", query="  中文   research  ")
-    assert draft["callId"] == "runtime-call:research_1" and draft["turnId"] == turn
+    draft = env.draft(turn_id=turn, call_id="runtime:research_1.v1", query="  中文   research  ")
+    assert draft["callId"] == "runtime:research_1.v1" and draft["turnId"] == turn
     assert draft["toolName"] == "research_query"
     assert draft["query"] == "中文 research"
-    assert draft["researchIdempotencyKey"] == "agent-research:runtime-call:research_1:v1"
+    assert draft["researchIdempotencyKey"] == "agent-research:runtime:research_1.v1:v1"
     assert len(draft["argumentsDigest"]) == len(draft["confirmationHash"]) == 64
     assert draft["confirmationExpiresAt"] == NOW + 900
     with env.client() as http:
         assert http.get(call_url(draft)).json() == draft
+        assert http.get(cards_url(env)).json()["cards"] == [draft]
         response = confirm_http(http, draft)
         assert response.status_code == 200
         accepted = response.json()
@@ -2514,8 +2515,12 @@ def test_runtime_delegation_uses_explicit_call_and_turn_without_events(env, turn
         card = http.get(cards_url(env)).json()["cards"][0]
         assert card["callId"] == draft["callId"] and card["jobId"] == accepted["jobId"]
         assert card["progressPhase"] == "ready" and card["reportReady"] and card["kbIndexed"]
-        rejected = create_http_draft(env, http, turnId=turn, callId="runtime-reject:2")
-        assert http.post(call_url(rejected, "reject")).json()["status"] == "rejected"
+        rejected = create_http_draft(env, http, turnId=turn, callId="runtime-reject:2.v1")
+        assert http.get(call_url(rejected)).json() == rejected
+        response = http.post(call_url(rejected, "reject"))
+        assert response.status_code == 200
+        assert response.json()["callId"] == rejected["callId"]
+        assert response.json()["status"] == "rejected"
     assert env.private_rows("SELECT turn_id,state FROM agent_turns") == [
         {"turn_id": turn, "state": turn_state}
     ]
@@ -2529,6 +2534,15 @@ def test_runtime_delegation_uses_explicit_call_and_turn_without_events(env, turn
         "",
         " ",
         "has space",
+        "a b",
+        "runtime/research_1",
+        "runtime\\research_1",
+        "runtime%2Fresearch_1",
+        "runtime?research_1",
+        "runtime#research_1",
+        ".",
+        "..",
+        ".hidden",
         "bad\tcall",
         "bad\ncall",
         "bad\x00",
@@ -2543,6 +2557,15 @@ def test_explicit_call_id_rejects_invalid_identifiers_without_writes(env, call_i
     with pytest.raises(ResearchSkillError) as error:
         env.draft(call_id=call_id)
     assert (error.value.code, error.value.status) == ("invalid_input", 422)
+    with env.client() as http:
+        assert_error(
+            http.post(
+                draft_url(env),
+                json={"projectId": env.study["id"], "query": QUERY, "callId": call_id},
+            ),
+            422,
+            "invalid_input",
+        )
     assert env.private_rows("SELECT * FROM agent_tool_calls") == []
     assert env.private_rows("SELECT * FROM agent_turns") == []
     assert_no_submission(env)
@@ -2585,6 +2608,69 @@ def test_runtime_turn_must_belong_to_requested_session(env):
         env.draft(turn_id=turn, call_id="runtime-call")
     assert env.private_rows("SELECT * FROM agent_tool_calls") == []
     assert env.private_rows("SELECT * FROM agent_turn_events") == []
+
+
+@pytest.mark.parametrize("config_source", ["router", "app_state"])
+@pytest.mark.parametrize(
+    "cookie_state",
+    ["valid", "revoked", "missing", "wrong_name", "duplicate", "malformed", "other_owner"],
+)
+def test_private_gets_require_session_cookie_with_custom_member_dependency(
+    env, config_source, cookie_state
+):
+    draft = env.draft()
+    token = env.control.create_v4_session(OTHER if cookie_state == "other_owner" else OWNER)
+    app = FastAPI()
+    if config_source == "app_state":
+        app.state.workbench_auth = SimpleNamespace(config=env.auth_config)
+    app.include_router(
+        build_agent_skills_router(
+            member_dependency=lambda: OWNER,
+            control_store=env.control,
+            kb_store=env.kb,
+            research_store=env.research,
+            auth_config=env.auth_config if config_source == "router" else None,
+            clock=env.now,
+        )
+    )
+    if cookie_state in {"revoked", "missing"}:
+        with env.control.transaction() as db:
+            db.execute(
+                "UPDATE wb_auth_sessions SET revoked_at=? WHERE token_hash=?",
+                (env.now(), fingerprint(token)),
+            )
+    cookie_name = env.auth_config.cookie_prefix + "session"
+    headers = {}
+    if cookie_state != "missing":
+        if cookie_state == "wrong_name":
+            headers["Cookie"] = f"{cookie_name}-other={token}"
+        elif cookie_state == "duplicate":
+            headers["Cookie"] = f"{cookie_name}={token}; {cookie_name}={token}"
+        else:
+            headers["Cookie"] = (
+                f"{cookie_name}={'malformed' if cookie_state == 'malformed' else token}"
+            )
+    with TestClient(app, base_url=ORIGIN, headers=headers) as http:
+        for url in (call_url(draft), cards_url(env)):
+            request = http.build_request("GET", url)
+            assert "origin" not in request.headers and "x-csrf-token" not in request.headers
+            if cookie_state == "missing":
+                assert "cookie" not in request.headers
+            response = http.send(request)
+            if cookie_state == "valid":
+                assert response.status_code == 200, response.text
+                card = response.json() if url == call_url(draft) else response.json()["cards"][0]
+                assert card == draft
+            else:
+                status, code = (
+                    (403, "forbidden")
+                    if cookie_state == "other_owner"
+                    else (401, "unauthenticated")
+                )
+                assert_error(response, status, code)
+                for private_text in (QUERY, "zzprivatequerysentinel", "私有问题"):
+                    assert private_text not in response.text
+    assert_no_submission(env)
 
 
 def test_auth_config_requires_real_cookie_even_with_custom_member_dependency(env):

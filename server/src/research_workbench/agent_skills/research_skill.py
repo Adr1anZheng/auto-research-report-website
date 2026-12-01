@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from contextlib import contextmanager
 from copy import copy
@@ -270,8 +271,8 @@ class ResearchSkillBridge:
             call_id = str(uuid4())
         elif (
             not isinstance(call_id, str)
-            or not 1 <= len(call_id) <= 100
-            or any(not 33 <= ord(char) <= 126 for char in call_id)
+            or re.fullmatch(r"^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,99}\Z", call_id) is None
+            or call_id in {".", ".."}
         ):
             raise ResearchSkillError("invalid_input", status=422)
         now = self.clock()
