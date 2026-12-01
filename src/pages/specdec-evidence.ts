@@ -954,9 +954,35 @@ export const specDecEvidence = {
     "method": "在 gather candidate IDs 后对完整条件分数做一次 TP AllReduce；所有 rank 基于同一 logits 走候选链，概率 verifier 缓存对应行。",
     "outcome": "2×RTX PRO 5000 Blackwell、TP2，448题重放中13个分歧 proposal step、1个 KV split 降为0；greedy 小样本吞吐1116.3→1115.1 tok/s。概率模式需一致使用归约 logits，额外通信不可忽略。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 70653
+    "number": 70653,
+    "fullTitle": "[Bugfix][Spec Decode] All-reduce DFlash2 candidate scores before draft selection",
+    "sourceRevision": "09853991c136b4f99b7625891c855fc175bfea3b",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
+        "excerpt": "DFlash2 can propose different draft tokens on different tensor-parallel ranks when local rounding changes a near tie. Sum the full conditional candidate scores across TP ranks before draft selection so each rank verifies…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
+        "excerpt": "**Test hardware.** The DFlash2 end-to-end tests, the 448-question GSM8K replay, and the 96-question GSM8K benchmarks all ran on **two NVIDIA RTX PRO 5000 Blackwell GPUs (72 GB of VRAM per GPU)** with `tensor_parallel_siz…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
+        "excerpt": "Each rank already has the gathered candidate IDs in the same order. The selector can still produce different transition scores locally. Once two ranks choose different predecessors, each reads a different row for the nex…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 待核验",
+      "basis": "原始 PR 属于 vllm-project/vllm；尚无独立确认的 Ascend 支持证据。"
+    }
   },
   "paper:EAGLE-3": {
     "kind": "paper",
@@ -1005,9 +1031,30 @@ export const specDecEvidence = {
     "method": "检查实际 speculator.attn_groups，只有所有已初始化组均使用 FA3 才同时跳过 token-count snapshot 和事件等待；保留混合组及 PP override。",
     "outcome": "单节点 Step5 decode-only 16K输入/1K输出，draft 至下一 target 的 profile 间隔2.264525→0.057296 ms；120 CPU UT 通过。指标为阶段间空泡，不是整轮 TPOT。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 22473
+    "number": 22473,
+    "fullTitle": "[Performance] Skip CPU length synchronization for FA3",
+    "mergedAt": "2026-11-20T06:37:48Z",
+    "sourceRevision": "fb489a9b2a65c07a8c81cbd50991b23c88afeac7",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473",
+        "excerpt": "Skip the CPU token-count copy and synchronization when all initialized draft attention groups use FA3, which consumes rejection-corrected sequence lengths directly on the device.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473",
+        "excerpt": "| Baseline | 2.264525 ms |",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "paper:Weights That Stay": {
     "kind": "paper",
@@ -1039,9 +1086,36 @@ export const specDecEvidence = {
     "method": "将 Qwen3DSparkModel 接入专用草稿执行器，在 decode_backend=latency_specialized 下复用专用实现。",
     "outcome": "8×B300 TP8+DCP8、K4 batch1，draft751→463 μs（−38%），整步8.39→8.12 ms（−3.2%）；target verify 约7.2ms。局部加速受阶段占比约束，普通配置不变。GPU kernel归类（有重叠）：GEMM277→164μs、Markov146→45、LM Head47→47；6个prompt吞吐差异在噪声范围。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 68701
+    "number": 68701,
+    "fullTitle": "[Kimi K3.1][Specialized decode] Serve GQA DSpark drafts on the specialized drafter",
+    "mergedAt": "2026-11-19T20:21:44Z",
+    "sourceRevision": "b2cac033ac1c2de10e9736113bd0dac399dc3c78",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
+        "excerpt": "Builds Kimi-K3.1's GQA sliding-window DSpark draft ([`Inferact/Kimi-K3.1-Pro-DSpark`](https://huggingface.co/Inferact/Kimi-K3.1-Pro-DSpark), a `Qwen3DSparkModel`) on the specialized decode's drafter under `decode_backend…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
+        "excerpt": "| TP8 + DCP8 | stock | 751 µs | 7244 µs | 8391 µs | 3.49 | 325.7 |",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
+        "excerpt": "- The draft attention stays on the stock FLASH_ATTN sliding-window path (~70 µs of the step); the preview drafter's folded MLA attention does not apply to GQA.",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 B300；不构成 Ascend 支持证明。"
+    }
   },
   "vllm-ascend#20254": {
     "kind": "pr",
@@ -1053,9 +1127,35 @@ export const specDecEvidence = {
     "method": "将模型固定 launch shapes 编译期常量化，将 block stats、拒绝、resample 与 finalize 捕获至专用 ACL Graph，保留 device RNG。",
     "outcome": "910B TP8 DSpark K5 profile，host1.98→0.53ms；150请求、c6 serving 输出174.95→181.60 tok/s，mean TPOT29.58→28.94ms。未固定逐请求 seed，接受率波动；ITL未明显改善。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 20254
+    "number": 20254,
+    "fullTitle": "[Performance] replay rejection sampling kernels from one ACL graph",
+    "sourceRevision": "7ae7a4bceed10e900841865a162a75e931396003",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
+        "excerpt": "side takes only ~110-170 us while the Python/host side costs ~1.98 ms per",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "End-to-end serving benchmark (150 requests, 7.5 M input / 52.5 K output tokens, concurrency 6, identical workload)",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
+        "excerpt": "| P99 TTFT (ms) | 14055.71 | 8308.54 |",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "User-facing changes",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
+        "excerpt": "- None. No new configuration, no API change. Sampling results are",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "vllm-ascend#23657": {
     "kind": "pr",
@@ -1067,9 +1167,41 @@ export const specDecEvidence = {
     "method": "在 reduced vocab 完成概率采样与 logits 缓存，映射选中 token，全部精化结束后一次导出 target-space verifier cache。",
     "outcome": "2×910B3 TP2/DP1/EP BF16 K7、短输入36–37/输出256、T0.7，c4 188.62→204.45 tok/s（+8.39%），c16 474.26→500.82（+5.60%），后者 P95 TPOT略升。16 slots 额外6.84MiB/rank；仅支持严格递增、从0起的映射及部分 sampler。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 23657
+    "number": 23657,
+    "fullTitle": "[Performance] Reduce MRV2 DSpark probabilistic sampling overhead for reduced vocabularies",
+    "sourceRevision": "5e217325b41c55480c6e789eadc37c2b43adf912",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
+        "excerpt": "MRV2 DSpark's existing probabilistic drafting path expands reduced-vocabulary logits to the target vocabulary at every Markov step. This repeats full-vocabulary processing even though most target entries are masked.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Manual hardware validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
+        "excerpt": "Native graph replays checked exported target-space caches bit-exactly against the dense reference. Serving checks covered temperatures 0, 0.7, 1 and 1.5. Separate decode profiles and the model benchmarks below were colle…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Model performance",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
+        "excerpt": "Model: **Qwen3.6-35B-A3B with its DSpark draft**. Hardware: **2 × Ascend 910B3 (A2), 64 GiB/card**. Prefill and decode are colocated. Configuration: TP2/DP1/EP, BF16, seven draft tokens, `max_num_seqs=16`, asynchronous s…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation scope",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
+        "excerpt": "Hardware evidence covers A2, TP2, replicated draft caches and 16 request slots. A3/A5, PCP, xlite and larger sparse request capacities have not been benchmarked. Full remote CI and CODEOWNERS review remain required.",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "paper:BanditSpec": {
     "kind": "paper",
@@ -1221,9 +1353,42 @@ export const specDecEvidence = {
     "method": "将实际采样所用的分布 logits 接入 acceptance estimator，让预算基于有效估计。",
     "outcome": "单 H100 Qwen3-8B XPress K15、SPEED-Bench greedy，修复后 c1/c8 相比 AV off 仍慢约8%，c32 起更快；c32 off/on 4468/5389 tok/s。体现估计器修复与负载收益边界的区别。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 65175
+    "number": 65175,
+    "fullTitle": "[Spec Decode] Support XPress + Acceptance Estimator",
+    "mergedAt": "2026-11-03T12:27:11Z",
+    "sourceRevision": "9132bccd77919c7ee3ac9f3bd4d709767797464e",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
+        "excerpt": "Adaptive verification does nothing for XPress today. The acceptance estimator is created, but XPress never feeds it, so the AV budget reads an uninitialised confidence buffer and prunes every draft after the first. Turni…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Performance",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
+        "excerpt": "AV off is the same curve on both commits, within 1%, which is also the spread between trials. On main, AV on verifies one token per step and loses 26% to 71% of throughput. Here it costs 8% at c1 and c8, and from c32 up …",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
+        "excerpt": "The existing Qwen3-8B + XPress b16 case gets an `enable_adaptive_verification` variant in `tests/v1/e2e/spec_decode/acceptance_rates/xpress/test_xpress.py`. It runs in the nightly XPress job, so no buildkite change is ne…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
+        "excerpt": "`draft_token_confidence_probs` is allocated with `torch.empty` and only written by `_maybe_predict_acceptance`. DFlash and DSpark call it, XPress did not, so the AV budget read uninitialised survivals and the estimator n…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 H100；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#62784": {
     "kind": "pr",
@@ -1235,9 +1400,36 @@ export const specDecEvidence = {
     "method": "scheduler 判断所有 DP rank 都无需草稿时令 K=0，EAGLE/MTP 保留草稿 prefill KV 同步；DFlash 仅存 context KV，跳过 query pass。",
     "outcome": "单 GB300 Qwen3-8B、64×16K prompt、1 output、chunk512，prefill-only throughput EAGLE3 +1.9%、DFlash +7.3%；chunk2048 较小。KV 同步仍需执行，不能视作普通 AR 路径。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 62784
+    "number": 62784,
+    "fullTitle": "[Spec Decode][MRV2] Skip drafting in steps where no request can use the drafts",
+    "mergedAt": "2026-10-22T21:48:04Z",
+    "sourceRevision": "7937584f2cd0458b0838f4f114a8d6fd26bfde00",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
+        "excerpt": "Continues #48244 by @njhill (co-author). In steps where no scheduled request can use the",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
+        "excerpt": "An earlier version of this description reported +9.0% (EAGLE3) and +3.4% (DFlash) at 512.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
+        "excerpt": "llm.generate(prompts(8), params)",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB300、CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#67291": {
     "kind": "pr",
