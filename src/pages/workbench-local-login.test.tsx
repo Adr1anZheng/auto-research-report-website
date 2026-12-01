@@ -14,6 +14,7 @@ const anonymous = () => json({ detail: { code: "authentication_required", messag
 let fetcher: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   fetcher = vi.fn(async (path: string) => {
     if (path === "/api/session") return anonymous();

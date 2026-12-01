@@ -25,6 +25,7 @@ function summarize(study: Study) { return { ...study, reportCount: jobs.filter((
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   studies = [makeStudy("s1", "研究甲"), makeStudy("s2", "研究乙")]; jobs = [makeJob("j1", "s1", "第一份报告问题", 1), makeJob("j2", "s1", "第二份报告问题", 2)];
