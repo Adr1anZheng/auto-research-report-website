@@ -638,6 +638,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
         "excerpt": "Set tree_spec_config.budget_by_batch_size in additional_config to enable adaptive budgets. Omitting the field keeps the fixed-budget behavior.",
         "kind": "原文摘录"
+      },
+      {
+        "section": "What this PR does / How was this patch tested?",
+        "excerpt": "按running decode请求数选预算：配置32、[[4,16],[8,8]]时<4请求32节点，4–7请求16，≥8请求8；保留祖先闭合前缀，非兼容capture走eager。测试栏仍为todo。",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -812,6 +818,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001",
         "excerpt": "Tests: `test/registered/e2e/pp/test_pp_spec.py::TestPPSpecHybridConsistency` (Qwen3.5-4B with its own MTP head, `--language-only`, PP1 vs PP2 on GSM8K-256 with the shared 2% score and accept-length floors) replaces the e…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Accuracy / validation",
+        "excerpt": "GB300、GSM8K 200题、MTP steps3 topk1：GLM-5.3-Flash PP2×TP2准确率0.745→0.990、AL3.51→3.39；TP4 baseline 0.985/3.40；PP4×TP1 crash→0.990/3.39；非hybrid DeepSeek-V4 PP2保持0.985。",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -923,6 +935,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
         "excerpt": "- **Verify.** `_kda_recoverssm_verify_kernel` (deferred) loads the request slot's `pending` count, replays those tokens from the slot's records into the checkpoint in place (the recurrence of the commit, no extra state t…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · throughput and verify+commit",
+        "excerpt": "GB200 TP4 GLM-5.3-Flash MTP5 FP32 KDA；synthetic AL3.61、random1024/1024、每行单次运行：c16 3158→3183、c128 9275→9780 tok/s；后者TPOT12.99→12.28ms。microbench batch1 0.371→0.383ms、batch8 0.785→0.695、batch128 8.864→7.950。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -931,8 +949,8 @@ export const specDecEvidence = {
     },
     "review": {
       "result": "c128输出吞吐+5.4%；verify+commit batch1 0.97×、batch8–128 1.03–1.13×。",
-      "conditions": "GLM-5.3-Flash、TP4、MTP5、FP32 KDA state。",
-      "limits": "APC align、请求生命周期与checkpoint边界需遵守。"
+      "conditions": "GLM-5.3-Flash、TP4、MTP5、FP32 KDA state。；作者吞吐对照为synthetic AL3.61、random1024/1024，每行单次运行。",
+      "limits": "APC align、请求生命周期与checkpoint边界需遵守。；合成接受率测量不等于真实任务吞吐，HumanEval等结果需按原表分别解释。"
     }
   },
   "vllm-ascend#23335": {
@@ -1486,6 +1504,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
         "excerpt": "Draft layers keep a full KV spec and stay in the target's KV group. SlidingWindowSpec would save 3 percent of KV but make 33 groups. Other drafters raise at load. Both runners' attention groups now split on sliding windo…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · acceptance length by context",
+        "excerpt": "A40、Llama-3.1-8B-Instruct EAGLE3 K3 greedy B1：8K/16K/32K原AL1.68/1.05/1.06，window2048后2.12/2.18/2.14；32K 16→34 tok/s。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1538,6 +1562,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
         "excerpt": "- After the shared-hook and load change: `tests/v1/core` plus `tests/v1/kv_connector/unit/offloading_connector` on CPU: 1961 passed, 4 failed. Those 4 also fail without the change: the engine-starting `test_reset_prefix_…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Test Result · GPU A/B on rack4",
+        "excerpt": "GB300旧版，每组3次：0.9 util KV token 1256723→1390712；24GiB固定cap为164602→182151，均+10.7%；固定cap probe峰值11请求、prefix hit 0.4535不变、吞吐/抢占无显著变化；最新registry修改CPU 1351通过，未重跑GPU。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1558,7 +1588,7 @@ export const specDecEvidence = {
     "summary": "缓存身份包含下一个 token，避免 EAGLE/MTP 命中时丢弃最后一块。",
     "problem": "EAGLE/EAGLE3/MTP 的块末草稿 KV 依赖下一 token，旧 prefix hit 必须丢弃最后匹配块以免错复用。",
     "method": "将 lookahead token 纳入 block hash 和 KV event，仅在匹配时复用草稿 KV；多模块 MTP 根据模块数处理 lookahead。",
-    "outcome": "GB200 Qwen3.5-2B MTP1、unit544、1367-token prompt 二次请求，命中544→1088，与无 spec 相同；1256 单测通过。仅本地 APC，有 connector 时沿用旧格式；需计入哈希 CPU 成本。",
+    "outcome": "Qwen3.5-2B MTP1重复1367-token prompt：命中544→1088，与无spec一致。单GB200 Qwen3.6-27B MTP4 prefix_repetition命中率72.7→85.0%，请求吞吐9.09→12.43 req/s，mean TTFT404→318ms；GSM8K0.4359不变。1256 CPU测试通过。仅本地APC；hash格式扩展存在CPU代价。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
@@ -1584,6 +1614,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
         "excerpt": "**Enablement.** `get_num_hash_lookahead_tokens` (`v1/core/kv_cache_utils.py`) returns `L = num_prefill_lookahead_tokens` (1, or k for multi-module MTP with k modules) when `use_eagle_block_drop()`, `not disable_lookahead…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · local prefix cache",
+        "excerpt": "Qwen3.5-2B+MTP1, unit544, 1367-token prompt重复两次：无spec 1088，旧MTP 544，lookahead 1088。另一个GB200 Qwen3.6-27B MTP4 prefix_repetition：命中率72.7→85.0%，9.09→12.43 req/s，mean TTFT404→318ms，GSM8K0.4359不变。1256 CPU测试通过；哈希有成本。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1591,9 +1627,9 @@ export const specDecEvidence = {
       "basis": "原始 PR 正文提及 GB200；不构成 Ascend 支持证明。"
     },
     "review": {
-      "result": "二次请求命中544→1088，与无spec相同；1256单测通过。",
-      "conditions": "GB200、Qwen3.5-2B、MTP1、unit544、1367-token prompt。",
-      "limits": "仅本地APC；connector沿用旧格式；需计入哈希CPU成本。"
+      "result": "重复prompt命中544→1088；独立Qwen3.6-27B prefix_repetition命中率72.7→85.0%，请求吞吐9.09→12.43 req/s，mean TTFT404→318ms；1256 CPU测试通过。",
+      "conditions": "单GB200；命中边界Qwen3.5-2B MTP1/unit544/1367-token prompt；吞吐Qwen3.6-27B MTP4 prefix_repetition。",
+      "limits": "仅本地APC，connector仍用旧格式；哈希成本随block size/文本及多模态变化，不能把命中收益当作纯decode收益。"
     }
   },
   "vllm#62769": {
@@ -1604,7 +1640,7 @@ export const specDecEvidence = {
     "summary": "由 rank0 广播预算与逐请求容量。",
     "problem": "DSpark AV 的 host budget 与 device capacities 若来自不同 TP rank 的局部置信度，可能产生不一致 token 布局及 collective hang。",
     "method": "rank0 先广播总 draft budget，裁剪步再广播逐请求 capacities，然后统一构造 cu_num_logits/query_start_loc。",
-    "outcome": "修复预算与 request boundary 一致性，包含多 rank 回归；新增协调不是专家负载均衡，广播成本及不同拓扑的性能需要独立评价。",
+    "outcome": "真实TP2/4测试验证budget与各请求边界一致。31通过/7跳过，真实rank测试10/10。作者ROCm serving对照c1/c16/c64吞吐变化+0.9/+0.1/−0.1%；trimmed step无重叠时最坏额外约64–68μs。修复正确性，未证明稳定加速。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
@@ -1630,6 +1666,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
         "excerpt": "| `broadcast_object(budget)`: every step that has drafts, host only | 6.7 us (7.5) | 7.9 us (8.2) |",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Test Result · TP layout and serving",
+        "excerpt": "真实TP2/4 gloo测试涵盖预算tie、等总量不同请求边界和64随机step；真实rank测试10/10，31 passed/7 skipped。ROCm实验c1/c16/c64输出+0.9/+0.1/−0.1%，约64–68μs为trimmed step无重叠最坏额外成本。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1637,9 +1679,9 @@ export const specDecEvidence = {
       "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
     },
     "review": {
-      "result": "修复预算与request boundary一致性，包含多rank回归。",
-      "conditions": "多rank一致性验证；原卡片未列独立性能数字。",
-      "limits": "不是专家负载均衡；广播成本与不同拓扑性能需独立评价。"
+      "result": "多rank测试10/10；31 passed/7 skipped。c1/c16/c64输出变化+0.9/+0.1/−0.1%；trimmed step无重叠最坏额外约64–68μs。",
+      "conditions": "Qwen3-4B+DSpark K7、V2 runner、ROCM_ATTN；TP2/4 gloo布局回归及真实通信测试。",
+      "limits": "正确性修复，吞吐基本持平；同步代价与平台、拓扑和重叠有关，不等同专家负载均衡。"
     }
   },
   "vllm-ascend#20242": {
@@ -1676,6 +1718,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
         "excerpt": "- vLLM main: https://github.com/vllm-project/vllm/commit/24420b7a341af37a9bc3186e6fc6062512e0aa58",
         "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested? · padding ablation",
+        "excerpt": "48层Kimi-K3 W4A8、TP16/EP16 K7：c1 8/16 padding TPOT92.5→83.9ms；c9 8/80 padding 108.5→106.1ms；c16 0/128 padding 113.1→113.3ms；最慢rank GMM491→353μs。未验证A2/310P、AllGather/AllToAll及多节点。",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1727,6 +1775,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
         "excerpt": "Adaptive verification selects a local budget before DP synchronization. A rank can then run in a larger FULL graph while still verifying only the drafts admitted by its original budget. This change revisits the budget be…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · Method and results",
+        "excerpt": "DeepSeek-V4.1-Flash-1017 P/D两次窗口平均9528.11→9690.91 tok/s，P99 TPOT31.64→26.49ms；GLM-5.3-Flash 2668→2983 tok/s，mean TPOT10.70→9.59ms；GLM P99变化在基线波动内。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1772,6 +1826,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
         "excerpt": "Each rank already has the gathered candidate IDs in the same order. The selector can still produce different transition scores locally. Once two ranks choose different predecessors, each reads a different row for the nex…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · TP2 benchmark",
+        "excerpt": "2×RTX PRO 5000 Blackwell：greedy T0 1116.3→1115.1 tok/s、84/96准确率不变；T0.7 1054.6→1094.9 tok/s、229/288→241/288。12项相关回归通过；正确性修复不等于稳定随机吞吐提升。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1939,6 +1999,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473",
         "excerpt": "| Baseline | 2.264525 ms |",
         "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "excerpt": "单节点Step5 decode-only，16K/1K；120 CPU UT通过；作者profile中draft到下一target的gap由2.264525→0.057296ms（−2.207ms），非整轮TPOT。",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2104,6 +2170,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
         "excerpt": "- None. No new configuration, no API change. Sampling results are",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Measured impact · per-call and E2E",
+        "excerpt": "910B TP8 DSpark K5，host per-call约1.98→0.53ms；150请求/c6、7.5M输入/52.5K输出：174.95→181.60输出tok/s，mean TPOT29.58→28.94ms，median26.78→26.95ms；mean ITL58.66→58.78ms，AL1.96→2.01。每verify轮11.20→11.08ms。",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2113,7 +2185,7 @@ export const specDecEvidence = {
     "review": {
       "result": "host1.98→0.53ms；serving输出174.95→181.60 tok/s，mean TPOT29.58→28.94ms。",
       "conditions": "910B TP8 DSpark K5；150请求、c6。",
-      "limits": "未固定逐请求seed，接受率波动；ITL未明显改善。"
+      "limits": "未固定逐请求seed，接受率波动；ITL未明显改善。；AL1.96→2.01，归因宜以每verify轮11.20→11.08ms及独立profile共同判断。"
     }
   },
   "vllm-ascend#23657": {
@@ -2587,6 +2659,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
         "excerpt": "`draft_token_confidence_probs` is allocated with `torch.empty` and only written by `_maybe_predict_acceptance`. DFlash and DSpark call it, XPress did not, so the AV budget read uninitialised survivals and the estimator n…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Performance · concurrency grid",
+        "excerpt": "H100 Qwen3-8B XPress K15、greedy、SPEED-Bench throughput_1K、3次30s稳态中位数。AV off/旧AV on/修复后on：c1 408/118/375，c8 2494/812/2291，c32 4468/2227/5389，c64 4471/2856/6242，c128 4967/3665/6810 tok/s；修复仍有低载负收益。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2679,6 +2757,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
         "excerpt": "On `main`, on a prefill instance with `prefill_context_kv_only` and a FlashInfer draft:",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · P/D workspace & cache",
+        "excerpt": "GB300 Qwen3-8B DFlash K16 max batched tokens32768；FLASH_ATTN target两块2GiB workspace→0，KV blocks20720→21120；FLASHINFER target一块2GiB→0，KV blocks20680→20880；32/32 greedy一致。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2719,6 +2803,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485",
         "excerpt": "Two A3 nodes, 16 logical NPUs/node, DeepSeek V4.1 Flash W4A8, BF16 hidden states, DSpark K5, V2 runner. P: DP4/PCP4/TP1, eager, batch-token limit 8192. D: DP16/TP1, FULL_DECODE_ONLY, batch-token limit 168. SP disabled, a…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested? · allocation and serving",
+        "excerpt": "P HC/rank 320MiB→0，自动KV budget17.06→17.37GiB；D HC6.5625MiB→0，KV16.54→16.55GiB。D TPOT12.354→12.291ms，PD输出8039→8144 tok/s；P prefill2264.6→2267.4ms。14 CPU测试通过。",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2764,6 +2854,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
         "excerpt": "| 128 | 11.39 ms | 12.23 ms | 11.64 ms |",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Speed Tests and Profiling / Accuracy Tests",
+        "excerpt": "B300 GLM-5.3-Flash NVFP4 TP4，AR/旧steps0/新steps0：B128 11.39/12.23/11.64ms，B256 15.83/17.62/16.05，B448 22.49/25.99/22.67。GSM8K c300 AR556/600、adaptive+change548/600，c4 90/100→93/100；55 H200 kernel测试通过。",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3720,6 +3816,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
         "excerpt": "Each extra graph shares vLLM’s normal capture, profiling and release lifecycle. The capture metadata opts the ordinary Triton launcher into width nine; masking, scratch capacity and Q-block guards still apply. Replay use…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Claims and limitations · fixed width nine target graph",
+        "excerpt": "H100 SM90 BF16 TP1，每cell四批中位数，含prefill；Qwen3-4B+DFlash2全短5×256 1830.6→1851.6 tok/s，3×256+2×4096 768.9→1033.5，3×256+2×16384 175.7→238.5；DeepSeek-R1-Distill-Llama-8B+EAGLE3混合长短+45.1%/+57.0%。2048是暂定KV cutoff，非通用阈值。",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3727,8 +3829,8 @@ export const specDecEvidence = {
       "basis": "原始 PR 正文提及 H100、B300；不构成 Ascend 支持证明。"
     },
     "review": {
-      "result": "输出768.9→1033.5 tok/s；全短+1.1%且其他复测可负收益。",
-      "conditions": "H100 TP1 BF16、Qwen3-4B+DFlash2、batch5、3×256+2×4096。",
+      "result": "输出768.9→1033.5 tok/s；全短+1.1%且其他复测可负收益。；同模型3×256+2×16384为175.7→238.5 tok/s（+35.7%）。",
+      "conditions": "H100 TP1 BF16、Qwen3-4B+DFlash2、batch5、3×256+2×4096。；含prefill的输出吞吐，每cell四批中位数。",
       "limits": "变量宽度不在范围。"
     }
   },
