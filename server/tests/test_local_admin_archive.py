@@ -195,10 +195,10 @@ def test_permission_probe_accepts_local_report_owners_and_detects_changed_creden
     auth.initialize()
     with auth.transaction() as connection:
         connection.execute(
-            "UPDATE wb_auth_members SET auth_kind='local',github_id=NULL,is_admin=1 WHERE user_id='A'"
+            "UPDATE wb_auth_members SET auth_provider='local',github_id=NULL,is_admin=1 WHERE user_id='A'"
         )
         connection.execute(
-            "INSERT INTO wb_auth_local_credentials VALUES('A','IntelliStream','intellistream',?,1,1,1,NULL)",
+            "INSERT INTO wb_auth_local_credentials VALUES('A','IntelliStream','intellistream',?,1,1,1,NULL,0,NULL)",
             (hash_password("controlled-local-password"),),
         )
     proof = permission_probe(

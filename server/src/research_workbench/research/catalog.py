@@ -409,14 +409,18 @@ class CatalogStoreMixin:
                 (delivery["job_id"],),
             )
 
-    def _login(self, conn, owner):
+    def _login(self, conn, owner, *, username=False):
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_auth_members'"
         ).fetchone():
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_auth_members)")}
+            field = "username" if username and "username" in columns else "github_login"
+            if not username and "auth_provider" in columns:
+                field = "CASE WHEN auth_provider='local' THEN NULL ELSE github_login END"
             row = conn.execute(
-                "SELECT github_login FROM wb_auth_members WHERE user_id=?", (owner,)
+                f"SELECT {field} FROM wb_auth_members WHERE user_id=?", (owner,)
             ).fetchone()
-            return row[0] if row else None
+            return (row[0] or None) if row else None
         return None
 
     def _report_payload(self, conn, row):
@@ -438,6 +442,7 @@ class CatalogStoreMixin:
             jobId=row["job_id"],
             userId=row["owner_user_id"],
             githubLogin=self._login(conn, row["owner_user_id"]),
+            username=self._login(conn, row["owner_user_id"], username=True),
             studyId=row["study_id"],
             studyName=row["study_name_snapshot"],
             number=row["job_number"],
@@ -472,6 +477,7 @@ class CatalogStoreMixin:
             id=row["id"],
             userId=row["owner_user_id"],
             githubLogin=self._login(conn, row["owner_user_id"]),
+            username=self._login(conn, row["owner_user_id"], username=True),
             studyId=row["study_id"],
             studyName=row["study_name"],
             number=row["number"],

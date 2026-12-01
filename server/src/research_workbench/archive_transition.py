@@ -56,8 +56,12 @@ def _quiet_state(source, journal):
     state = inspect(source)
     with read_only_database(source / "workbench.sqlite3") as conn:
         versions = [row[0] for row in conn.execute("SELECT version FROM wb_research_meta")]
-        if versions != [2] or len(state["tables"]) != 16:
-            raise ValueError("only the reviewed sixteen-table schema2 source can migrate")
+        table_names = {
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        extra_auth = int("wb_auth_local_credentials" in table_names)
+        if versions != [2] or len(state["tables"]) != 16 + extra_auth:
+            raise ValueError("only the reviewed schema2 source can migrate")
         pending = conn.execute(
             "SELECT COUNT(*) FROM wb_research_deliveries "
             "WHERE finalized=0 OR cleaned=0 OR lease_token IS NOT NULL"

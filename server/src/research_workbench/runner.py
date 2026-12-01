@@ -35,6 +35,12 @@ CONFIG_KEYS = {
     "WORKBENCH_SESSION_IDLE_SECONDS",
     "WORKBENCH_DEFAULT_DAILY_LIMIT",
     "WORKBENCH_DEFAULT_ACTIVE_LIMIT",
+    "WORKBENCH_LOCAL_REGISTER_RATE_LIMIT",
+    "WORKBENCH_LOCAL_LOGIN_IP_RATE_LIMIT",
+    "WORKBENCH_LOCAL_LOGIN_ACCOUNT_RATE_LIMIT",
+    "WORKBENCH_LOCAL_LOGIN_MAX_FAILURES",
+    "WORKBENCH_LOCAL_LOGIN_LOCKOUT_SECONDS",
+    "WORKBENCH_TRUSTED_PROXY_CLIENT_IP_HEADER",
 }
 
 
@@ -67,14 +73,14 @@ def runtime_environment(settings):
     return environment
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--port", type=int, default=8767)
     parser.add_argument(
         "--check", action="store_true", help="Validate without database writes or listening"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error("port must be between 1024 and 65535")
     try:

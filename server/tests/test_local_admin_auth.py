@@ -133,6 +133,9 @@ def test_login_cookies_csrf_members_and_session_rotation(local):
         "daily_generation_limit",
         "active_job_limit",
         "auth_kind",
+        "auth_provider",
+        "username",
+        "display_name",
     }
     token = client.cookies.get("__Host-workbench_session")
     cookies = first.headers.get_list("set-cookie")
@@ -161,7 +164,7 @@ def test_login_cookies_csrf_members_and_session_rotation(local):
     assert client.post("/api/session/logout", headers=headers).status_code == 204
     assert client.get("/api/session").status_code == 401
     assert any(
-        row[1:] == ("local.login", receipt["userId"], "success") for row in audit_rows(store)
+        row[1:] == ("auth.local.login", receipt["userId"], "success") for row in audit_rows(store)
     )
 
 
@@ -186,7 +189,7 @@ def test_uniform_failures_dummy_work_and_existing_session_preserved(local, monke
             )
         elif condition == "github":
             connection.execute(
-                "UPDATE wb_auth_members SET auth_kind='github',github_id=202 WHERE user_id=?",
+                "UPDATE wb_auth_members SET auth_provider='github',github_id=202 WHERE user_id=?",
                 (receipt["userId"],),
             )
     calls = []
@@ -202,7 +205,7 @@ def test_uniform_failures_dummy_work_and_existing_session_preserved(local, monke
         "detail": {"code": "invalid_credentials", "message": "用户名或密码错误。"}
     }
     assert response.headers["cache-control"] == "no-store" and response.headers["vary"] == "Cookie"
-    assert calls == [condition != "wrong"]
+    assert calls == [condition in {"unknown", "github"}]
     assert not response.headers.get_list("set-cookie")
     assert client.get("/api/session").status_code == 200
     assert audit_rows(store)[-1][3] == "invalid_credentials"
@@ -211,8 +214,12 @@ def test_uniform_failures_dummy_work_and_existing_session_preserved(local, monke
 @pytest.mark.parametrize("kind", ["ip", "username"])
 def test_dual_rate_limits_block_hashing_bound_audits_and_recover(local, monkeypatch, kind):
     service, store, now, client, _, _ = local
-    config = replace(service.config, local_login_ip_rate_limit=3, local_login_username_rate_limit=3)
-    service.local_login_guard = LocalLoginGuard(config, clock=store.clock)
+    config = replace(service.config, local_login_ip_rate_limit=3, local_login_account_rate_limit=3)
+    for name, limit in (
+        ("local_login_ip", config.local_login_ip_rate_limit),
+        ("local_login_account", config.local_login_account_rate_limit),
+    ):
+        service._rate_limits[name].limit = limit
     calls = []
     monkeypatch.setattr(passwords, "verify_password", lambda *args: calls.append(True) or False)
 
@@ -233,7 +240,7 @@ def test_dual_rate_limits_block_hashing_bound_audits_and_recover(local, monkeypa
             int(response.headers["retry-after"]) > 0
             and response.headers["cache-control"] == "no-store"
         )
-        assert response.json()["detail"]["message"] == "登录尝试过于频繁，请稍后重试。"
+        assert response.json()["detail"]["message"] == "请求过于频繁，请稍后重试。"
     assert len(calls) == 3
     assert sum(row[3] == "rate_limited" for row in audit_rows(store)) == 1
     now[0] += 301
@@ -305,11 +312,11 @@ def test_positive_integer_configuration(field):
         ),
         (
             {"json": {"username": "x", "password": "secret", "extra": "private"}},
-            422,
-            "input_invalid",
+            400,
+            "invalid_input",
         ),
-        ({"json": {"username": 123, "password": "secret"}}, 422, "input_invalid"),
-        ({"json": {"username": "x", "password": "x" * 257}}, 422, "input_invalid"),
+        ({"json": {"username": 123, "password": "secret"}}, 400, "invalid_input"),
+        ({"json": {"username": "x", "password": "x" * 257}}, 400, "invalid_input"),
     ],
 )
 def test_standalone_service_request_boundary(local, change, status, code):
@@ -363,7 +370,7 @@ def test_scrypt_runs_off_event_loop_and_rotation_during_verification_is_rejected
                     connection.execute("UPDATE wb_auth_local_credentials SET disabled_at=1")
             finally:
                 release.set()
-            assert (await pending).status_code == 401
+            assert (await pending).status_code == 403
 
     asyncio.run(exercise())
 
@@ -410,7 +417,7 @@ def test_cli_receipt_rotation_disable_and_no_secret_output(local, monkeypatch, c
     assert login(client, new_password).status_code == 200
     manage_local_admin(store.database_path.parent, "IntelliStream", action="disable")
     assert client.get("/api/session").status_code == 403
-    assert login(client, new_password).status_code == 401
+    assert login(client, new_password).status_code == 403
     result = manage_local_admin(
         store.database_path.parent, "IntelliStream", password_out=output, rotate=True
     )
@@ -421,7 +428,7 @@ def test_cli_receipt_rotation_disable_and_no_secret_output(local, monkeypatch, c
         "local_admin.provision",
         "local_admin.rotate_password",
         "local_admin.disable",
-        "local.login",
+        "auth.local.login",
     } <= {r[1] for r in events}
     assert not any(secret in str(events) for secret in (previous_password, new_password, "scrypt$"))
 
@@ -508,7 +515,7 @@ def test_database_guards_are_read_only_and_temp_file_is_cleaned_on_transaction_f
         assert connection.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("versions", [[0], [-1], [3], [1, 2], []])
+@pytest.mark.parametrize("versions", [[0], [-1], [4], [1, 2], []])
 def test_unknown_auth_versions_never_mutate_database(tmp_path, versions):
     database = tmp_path / "future.sqlite3"
     with sqlite3.connect(database) as connection:
@@ -537,7 +544,7 @@ def test_bootstrap_before_after_local_admin_and_schema_identity_constraints(tmp_
         for kind, github in (("local", 1), ("github", None), ("github", 0), ("github", -1)):
             with pytest.raises(sqlite3.IntegrityError):
                 connection.execute(
-                    "INSERT INTO wb_auth_members VALUES('bad',?,'bad',1,'active',5,1,0,NULL,?)",
+                    "INSERT INTO wb_auth_members(user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at,auth_provider) VALUES('bad',?,'bad',1,'active',5,1,0,NULL,?)",
                     (github, kind),
                 )
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -604,7 +611,7 @@ def test_local_audit_classification_exposes_only_safe_fields(local):
         for action in ("local_admin.rotate_password", "local_admin.disable"):
             store._audit(connection, None, action, receipt["userId"])
         for result in ("invalid_credentials", "rate_limited", "local_disabled", "admin_required"):
-            store._audit(connection, None, "local.login", result=result)
+            store._audit(connection, None, "auth.local.login", result=result)
     system = audit_page(store.database_path, limit=100, offset=0, actor="系统")
     assert {"local_admin.provision", "local_admin.rotate_password", "local_admin.disable"} <= {
         r["action"] for r in system["events"]
@@ -632,8 +639,8 @@ def test_password_output_is_synced_before_transaction_and_atomically_replaced(
             assert stat.S_IMODE(metadata.st_mode) == 0o600
         return sync(fd)
 
-    def replace_output(source, destination):
-        assert source.parent == destination.parent
+    def replace_output(source, destination, **kwargs):
+        assert kwargs["src_dir_fd"] == kwargs["dst_dir_fd"]
         assert events[-1] == "file"
         with sqlite3.connect(tmp_path / "site/workbench.sqlite3") as connection:
             assert (
@@ -641,7 +648,7 @@ def test_password_output_is_synced_before_transaction_and_atomically_replaced(
                 == 1
             )
         events.append("replace")
-        return replace_file(source, destination)
+        return replace_file(source, destination, **kwargs)
 
     monkeypatch.setattr(local_admin.os, "fsync", fsync)
     monkeypatch.setattr(local_admin.os, "replace", replace_output)

@@ -90,7 +90,11 @@ class AuthSecurityMiddleware:
                         }
                     },
                     status_code=400,
-                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+                    headers={
+                        "Cache-Control": "no-store",
+                        "Referrer-Policy": "no-referrer",
+                        "Vary": "Cookie",
+                    },
                 )
                 return await response(scope, receive, send)
 
@@ -104,6 +108,9 @@ class AuthSecurityMiddleware:
                     (b"referrer-policy", b"no-referrer"),
                     (b"x-content-type-options", b"nosniff"),
                 ]
+                vary = [v for k, v in message["headers"] if k.lower() == b"vary"]
+                if not any(b"cookie" in v.lower().split(b", ") for v in vary):
+                    message["headers"].append((b"vary", b"Cookie"))
             await send(message)
 
         await self.app(inner, receive, safe_send)

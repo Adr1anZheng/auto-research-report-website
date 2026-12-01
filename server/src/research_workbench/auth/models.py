@@ -45,15 +45,33 @@ class GitHubIdentity:
 class CurrentMember:
     user_id: str
     github_id: int | None
-    github_login: str
+    github_login: str | None
     is_admin: bool
     status: str
     daily_generation_limit: int
     active_job_limit: int
-    auth_kind: str = "github"
+    auth_provider: str = "github"
+    username: str = ""
+    display_name: str = ""
+
+    @property
+    def auth_kind(self) -> str:
+        return self.auth_provider
 
     def public(self):
-        return asdict(self)
+        result = asdict(self)
+        result["auth_kind"] = self.auth_provider
+        if self.auth_provider == "local":
+            result.update(github_id=None, github_login=None)
+        result["username"] = (
+            (self.github_login or "") if self.auth_provider == "github" else self.username
+        )
+        result["display_name"] = (
+            (self.github_login or "")
+            if self.auth_provider == "github"
+            else (self.display_name or result["username"])
+        )
+        return result
 
 
 @dataclass(frozen=True)
@@ -79,12 +97,24 @@ class AuthConfig:
     oauth_callback_rate_limit: int = 60
     oauth_invalid_callback_rate_limit: int = 20
     admin_resolve_rate_limit: int = 30
-    local_login_ip_rate_limit: int = 10
     local_login_username_rate_limit: int = 5
     local_login_window_seconds: int = 300
+    local_register_rate_limit: int = 10
+    local_login_ip_rate_limit: int = 20
+    local_login_account_rate_limit: int = 10
+    local_login_max_failures: int = 5
     local_login_lockout_seconds: int = 300
+    trusted_proxy_client_ip_header: str = ""
 
     def __post_init__(self):
+        header = self.trusted_proxy_client_ip_header
+        if not isinstance(header, str) or header.lower() not in {
+            "",
+            "cf-connecting-ip",
+            "x-forwarded-for",
+        }:
+            raise ValueError("invalid trusted proxy client IP header")
+        object.__setattr__(self, "trusted_proxy_client_ip_header", header.lower())
         if (
             type(self.session_touch_interval_seconds) is not int
             or self.session_touch_interval_seconds < 0
@@ -97,9 +127,12 @@ class AuthConfig:
             self.oauth_callback_rate_limit,
             self.oauth_invalid_callback_rate_limit,
             self.admin_resolve_rate_limit,
-            self.local_login_ip_rate_limit,
             self.local_login_username_rate_limit,
             self.local_login_window_seconds,
+            self.local_register_rate_limit,
+            self.local_login_ip_rate_limit,
+            self.local_login_account_rate_limit,
+            self.local_login_max_failures,
             self.local_login_lockout_seconds,
         ):
             if type(value) is not int or value <= 0:

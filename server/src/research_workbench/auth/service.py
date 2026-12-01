@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import secrets
 from datetime import datetime, timezone
 from typing import Literal
@@ -11,27 +12,20 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from . import passwords
 from .github import GitHubClient, GitHubUnavailable
 from .models import SECRET, AuthError, CurrentMember, GitHubIdentity, github_login, safe_return_to
-from .passwords import normalize_local_username
-from .rate_limit import BoundedRateLimiter, LocalLoginGuard
-from .security import (
-    AuthSecurityMiddleware,
-    check_csrf,
-    check_host,
-    check_local_origin,
-    cookie,
-    csrf_token,
+from .passwords import (
+    display_name,
+    validate_password,
+    validate_username,
 )
+from .rate_limit import BoundedRateLimiter
+from .security import AuthSecurityMiddleware, check_csrf, check_host, cookie, csrf_token
 
 
 class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class _LocalLogin(_Input):
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=1, max_length=256, repr=False)
 
 
 class _Resolve(_Input):
@@ -60,7 +54,38 @@ class _Membership(_Input):
         return value
 
 
-async def _body(request, model):
+class _LocalLogin(_Input):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(repr=False)
+
+    @field_validator("password")
+    @classmethod
+    def valid_password(cls, value):
+        return validate_password(value, minimum=1, maximum=256)
+
+
+class _LocalRegister(_Input):
+    username: str
+    password: str = Field(repr=False)
+    displayName: str | None = None
+
+    @field_validator("username")
+    @classmethod
+    def valid_username(cls, value):
+        return validate_username(value)
+
+    @field_validator("password")
+    @classmethod
+    def valid_password(cls, value):
+        return validate_password(value)
+
+    @field_validator("displayName")
+    @classmethod
+    def valid_display_name(cls, value):
+        return display_name(value, "")
+
+
+async def _body(request, model, *, local=False):
     if (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         != "application/json"
@@ -78,6 +103,8 @@ async def _body(request, model):
     try:
         return model.model_validate_json(data)
     except ValidationError:
+        if local:
+            raise AuthError(400, "invalid_input", "提交内容无效，请核对后重试。") from None
         # Default validation responses can echo secrets or arbitrary supplied text.
         raise AuthError(422, "input_invalid", "提交内容无效，请核对后重试。") from None
 
@@ -123,14 +150,19 @@ class AuthService:
                 ("callback", config.oauth_callback_rate_limit),
                 ("invalid_callback", config.oauth_invalid_callback_rate_limit),
                 ("resolve", config.admin_resolve_rate_limit),
+                ("local_register", config.local_register_rate_limit),
+                ("local_login_ip", config.local_login_ip_rate_limit),
+                ("local_login_account", config.local_login_account_rate_limit),
             )
         }
+        self._local_denial_audits = BoundedRateLimiter(
+            1, config.rate_limit_window_seconds, max_keys=2, clock=self.store.clock
+        )
         self.initialized = False
-        self.local_login_guard = LocalLoginGuard(config, clock=self.store.clock)
         self.router = self._router()
 
     def reset_rate_limits(self):
-        self.local_login_guard.reset()
+        self._local_denial_audits.reset()
         for limiter in self._rate_limits.values():
             limiter.reset()
 
@@ -144,9 +176,37 @@ class AuthService:
                 headers={"Retry-After": str(retry_after)},
             )
 
-    @staticmethod
-    def _client_key(request):
-        return (request.client.host if request.client else None) or "unknown"
+    async def _check_local_rate_limit(self, name, key):
+        try:
+            self._check_rate_limit(name, key)
+        except AuthError:
+            action = "auth.local.register" if name == "local_register" else "auth.local.login"
+            if self._local_denial_audits.check(action)[0]:
+                await asyncio.to_thread(self.store.audit_local_rate_limit, action)
+            raise
+
+    def _client_key(self, request):
+        peer = (request.client.host if request.client else None) or "unknown"
+        try:
+            address = ipaddress.ip_address(peer)
+        except ValueError:
+            return peer
+        address = getattr(address, "ipv4_mapped", None) or address
+        peer = address.compressed
+        header = self.config.trusted_proxy_client_ip_header
+        if not header or not address.is_loopback:
+            return peer
+        values = request.headers.getlist(header)
+        if not values or (header == "cf-connecting-ip" and len(values) != 1):
+            return peer
+        # The trusted loopback proxy must overwrite CF-Connecting-IP, or append
+        # its observed client to X-Forwarded-For. Earlier XFF entries are untrusted.
+        candidate = values[0] if header == "cf-connecting-ip" else values[-1].split(",")[-1]
+        try:
+            address = ipaddress.ip_address(candidate.strip())
+        except ValueError:
+            return peer
+        return (getattr(address, "ipv4_mapped", None) or address).compressed
 
     def initialize(self):
         self.store.initialize()
@@ -218,63 +278,58 @@ class AuthService:
             self._clear_cookie(response, "session")
         return response
 
+    def _local_boundary(self, request):
+        self.ensure_available(request)
+        if request.headers.getlist("origin") != [
+            self.config.workbench_origin
+        ] or "cross-site" in request.headers.getlist("sec-fetch-site"):
+            raise AuthError(403, "origin_rejected", "请求来源验证未通过，请通过本站重试。")
+
+    @staticmethod
+    def _session_payload(member, expires_at, token, *, status_code=200):
+        return JSONResponse(
+            {
+                "authenticated": True,
+                "member": member.public(),
+                "csrf_token": csrf_token(token),
+                "expires_at": datetime.fromtimestamp(expires_at, timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z"),
+            },
+            status_code=status_code,
+            headers={"Cache-Control": "no-store", "Vary": "Cookie"},
+        )
+
+    async def _local_response(self, token, *, status_code=200):
+        member, expires_at = await asyncio.to_thread(
+            self.store.authenticate, token, self.config.session_idle_seconds, touch=False
+        )
+        response = self._session_payload(member, expires_at, token, status_code=status_code)
+        self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
+        self._clear_cookie(response, "oauth")
+        self._clear_cookie(response, "notice")
+        return response
+
     def _router(self):
         router = APIRouter(include_in_schema=False)
-
-        @router.post("/auth/local/login")
-        async def local_login(request: Request):
-            self.ensure_available(request)
-            check_local_origin(request, self.config)
-            body = await _body(request, _LocalLogin)
-            username = normalize_local_username(body.username)
-            ticket, retry_after, audit = self.local_login_guard.check(
-                self._client_key(request), username
-            )
-            if ticket is None:
-                if audit:
-                    await asyncio.to_thread(self.store.audit_local_rate_limit)
-                raise AuthError(
-                    429,
-                    "rate_limited",
-                    "登录尝试过于频繁，请稍后重试。",
-                    headers={"Retry-After": str(retry_after)},
-                )
-            result = await asyncio.to_thread(
-                self.store.authenticate_local,
-                username,
-                body.password,
-                self.config.session_absolute_seconds,
-                previous_token=cookie(request, self._name("session")),
-            )
-            self.local_login_guard.finish(ticket, success=result is not None)
-            if result is None:
-                raise AuthError(401, "invalid_credentials", "用户名或密码错误。")
-            token, member, expires_at = result
-            expires_at = min(expires_at, self.store.clock() + self.config.session_idle_seconds)
-            response = JSONResponse(
-                {
-                    "authenticated": True,
-                    "member": member.public(),
-                    "csrf_token": csrf_token(token),
-                    "expires_at": datetime.fromtimestamp(expires_at, timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                },
-                headers={"Cache-Control": "no-store", "Vary": "Cookie"},
-            )
-            self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
-            self._clear_cookie(response, "oauth")
-            self._clear_cookie(response, "notice")
-            return response
 
         @router.get("/auth/github/login")
         async def login(request: Request):
             self.ensure_available(request)
             self._check_rate_limit("login", self._client_key(request))
             state, binding, verifier = (secrets.token_urlsafe(32) for _ in range(3))
-            return_to = safe_return_to(
-                request.query_params.get("return_to"), self.config.login_return_path
-            )
+            destination = request.query_params.get("return_to")
+            if "return_to" not in request.query_params:
+                next_path = request.query_params.get("next", "")
+                if next_path.startswith("/#"):
+                    destination = next_path
+                elif (
+                    next_path.startswith("/")
+                    and not next_path.startswith("//")
+                    and "#" not in next_path
+                ):
+                    destination = "/#" + next_path
+            return_to = safe_return_to(destination, self.config.login_return_path)
             await asyncio.to_thread(
                 self.store.begin_oauth,
                 state,
@@ -374,17 +429,62 @@ class AuthService:
                     self._clear_cookie(response, "notice")
                     return response
             member, expires_at, token = await asyncio.to_thread(self.authenticate_request, request)
-            return JSONResponse(
-                {
-                    "authenticated": True,
-                    "member": member.public(),
-                    "csrf_token": csrf_token(token),
-                    "expires_at": datetime.fromtimestamp(expires_at, timezone.utc)
-                    .isoformat()
-                    .replace("+00:00", "Z"),
-                },
-                headers={"Cache-Control": "no-store", "Vary": "Cookie"},
+            return self._session_payload(member, expires_at, token)
+
+        @router.get("/auth/me")
+        async def me(request: Request):
+            member, expires_at, token = await asyncio.to_thread(
+                self.authenticate_request, request, touch=False
             )
+            return self._session_payload(member, expires_at, token)
+
+        @router.post("/auth/local/register", status_code=201)
+        async def register(request: Request):
+            self._local_boundary(request)
+            await self._check_local_rate_limit("local_register", self._client_key(request))
+            body = await _body(request, _LocalRegister, local=True)
+            encoded = await asyncio.to_thread(passwords.hash_user_password, body.password)
+            token = await asyncio.to_thread(
+                self.store.register_local,
+                body.username,
+                encoded,
+                display_name(body.displayName, body.username),
+                self.config,
+                previous_token=cookie(request, self._name("session")),
+            )
+            return await self._local_response(token, status_code=201)
+
+        @router.post("/auth/local/login")
+        async def local_login(request: Request):
+            self._local_boundary(request)
+            await self._check_local_rate_limit("local_login_ip", self._client_key(request))
+            body = await _body(request, _LocalLogin, local=True)
+            await self._check_local_rate_limit(
+                "local_login_account", passwords.normalize_local_username(body.username)
+            )
+            credential = await asyncio.to_thread(self.store.local_credential, body.username)
+            valid = await asyncio.to_thread(
+                passwords.verify_password,
+                body.password,
+                credential[1] if credential else passwords.DUMMY_PASSWORD_HASH,
+            )
+            try:
+                token = await asyncio.to_thread(
+                    self.store.finish_local_login,
+                    credential,
+                    valid,
+                    self.config,
+                    previous_token=cookie(request, self._name("session")),
+                )
+            except AuthError as error:
+                if error.detail["code"] != "member_disabled":
+                    raise
+                response = JSONResponse(
+                    {"detail": error.detail}, status_code=error.status_code, headers=error.headers
+                )
+                self._clear_cookie(response, "session")
+                return response
+            return await self._local_response(token)
 
         @router.post("/api/session/logout", status_code=204)
         async def logout(request: Request, member: CurrentMember = Depends(require_member)):
