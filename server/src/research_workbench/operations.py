@@ -190,8 +190,11 @@ def inventory(manifest_path):
 
 
 def main():
+    from .auth.local_admin import add_commands, run_command
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
+    add_commands(commands)
     listing = commands.add_parser("inventory")
     listing.add_argument("--manifest", type=Path, required=True)
     for name, role in (("backup", "workbench"), ("archive-legacy", "legacy-anonymous")):
@@ -242,7 +245,9 @@ def main():
     repair.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     try:
-        if args.operation == "journal-inspect":
+        if args.operation == "local-admin":
+            result = run_command(args)
+        elif args.operation == "journal-inspect":
             from .research.journal import inspect_journal
 
             result = inspect_journal(explicit_path(args.deletion_journal, exists=True))

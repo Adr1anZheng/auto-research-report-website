@@ -16,6 +16,7 @@ export function queueOrder(items: QueueItem[]) {
   });
 }
 export const auditActions: Record<string, string> = {
+  "local.login": "本地管理员登录", "local_admin.provision": "创建本地管理员", "local_admin.rotate_password": "轮换本地管理员密码", "local_admin.disable": "停用本地管理员",
   "administrator.bootstrap": "初始化管理员", login: "账号登录", logout: "退出当前设备", logout_all: "退出所有设备", "oauth.callback": "处理登录结果",
   "member.admit": "新增用户", "member.disable": "停用成员", "member.enable": "重新启用成员", "member.limits.update": "修改上限", "member.update": "更新成员设置", "study.create": "新建研究", "study.update": "更新研究", "study.delete": "删除研究",
   "job.submit": "提交生成", "job.complete": "报告生成", "job.fail": "报告生成", "job.delete": "删除生成记录", "report.read": "读取本人报告", "job.admin_read": "管理员读取生成记录", "report.admin_read": "管理员读取报告", "report.archive": "归档报告", "report.purge": "清理报告文件", "report.delete": "删除报告",
@@ -41,7 +42,7 @@ export function auditResult(event: AuditItem) {
     if (["logout", "logout_all"].includes(event.action)) return "已退出";
     return "已完成";
   }
-  const rejected: Record<string, string> = { member_not_allowed: "未开通", member_disabled: "账号已停用", oauth_failed: "登录未完成", github_unavailable: "登录服务不可用", failed: "失败", denied: "已拒绝" };
+  const rejected: Record<string, string> = { invalid_credentials: "用户名或密码错误", rate_limited: "登录尝试过于频繁", local_disabled: "本地账号已停用", admin_required: "需要管理员权限", member_not_allowed: "未开通", member_disabled: "账号已停用", oauth_failed: "登录未完成", github_unavailable: "登录服务不可用", failed: "失败", denied: "已拒绝" };
   return rejected[event.result ?? ""] ?? (event.result ? "结果未识别" : "未提供");
 }
 export function auditTarget(event: AuditItem) {

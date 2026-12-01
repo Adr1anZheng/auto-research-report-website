@@ -190,6 +190,7 @@ def backup_archive(
             _validate_current_journal(conn, journal)
         _copy_journal(journal, copied_journal)
         _apply_latest_deletions(copied_db, target_root, copied_journal, clock=clock)
+        require_archive_schema(copied_db, website=True)
         with read_only_database(copied_db) as conn:
             final_entries = _manifest(conn)
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -309,6 +310,7 @@ def restore_archive(
         private_directory(restored_root)
         # Denial is replayed before selecting any content for recovery.
         _apply_latest_deletions(restored_db, restored_root, restored_journal, clock=clock)
+        require_archive_schema(restored_db, website=True)
         with closing(sqlite3.connect(restored_db)) as conn, conn:
             for table in TRANSIENT_TABLES:
                 conn.execute(f"DELETE FROM {table}")

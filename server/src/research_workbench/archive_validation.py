@@ -42,6 +42,7 @@ def _small_rows(conn, table, columns):
 def _original_state(original, candidate):
     for table in (
         "wb_auth_members",
+        "wb_auth_local_credentials",
         "wb_auth_sessions",
         "wb_auth_oauth",
         "wb_auth_invitations",
@@ -290,8 +291,10 @@ def permission_probe(database, artifact_root, journal, origin, *, clock=time):
                         "UPDATE wb_auth_members SET status='active' WHERE user_id=?",
                         (row["owner_user_id"],),
                     )
-                tokens["owner"] = auth_store.create_session(
-                    GitHubIdentity(owner[0], owner[1]), 365 * 86400
+                tokens["owner"] = (
+                    auth_store.create_session_for_user(row["owner_user_id"], 365 * 86400)
+                    if owner[0] is None
+                    else auth_store.create_session(GitHubIdentity(owner[0], owner[1]), 365 * 86400)
                 )
                 path = f"/api/research/studies/{row['study_id']}/jobs/{row['job_id']}/report."
                 admin_path = f"/api/admin/research/reports/{row['report_id']}/report."

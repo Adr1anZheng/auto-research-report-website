@@ -100,12 +100,15 @@ def audit_page(
             ), classified AS (
                 SELECT *,CASE WHEN actorKind='system' OR (
                     actorKind IS NULL AND (
-                        (source='auth' AND action='administrator.bootstrap') OR
+                        (source='auth' AND userId IS NULL AND action IN (
+                            'administrator.bootstrap','local_admin.provision',
+                            'local_admin.rotate_password','local_admin.disable')) OR
                         (source='research' AND action IN ('job.complete','job.fail'))
                     )) THEN 1 ELSE 0 END AS is_system,
                     CASE WHEN action='job.fail' OR result IN
                         ('failed','oauth_failed','github_unavailable') THEN 'failed'
-                    WHEN result IN ('denied','member_not_allowed','member_disabled') THEN 'denied'
+                    WHEN result IN ('denied','member_not_allowed','member_disabled',
+                        'invalid_credentials','rate_limited','local_disabled','admin_required') THEN 'denied'
                     WHEN result='unchanged' THEN 'unchanged'
                     WHEN result IN ('ok','accepted','success','saved','complete') THEN 'success'
                     ELSE 'unknown' END AS result_group

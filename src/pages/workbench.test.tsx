@@ -25,6 +25,7 @@ function summarize(study: Study) { return { ...study, reportCount: jobs.filter((
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z"));
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+  vi.stubEnv("VITE_WORKBENCH_ORIGIN", "");
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   studies = [makeStudy("s1", "研究甲"), makeStudy("s2", "研究乙")]; jobs = [makeJob("j1", "s1", "第一份报告问题", 1), makeJob("j2", "s1", "第二份报告问题", 2)];
@@ -359,10 +360,11 @@ describe("independent management navigation and header account", () => {
 
 describe("automatic session checks and failure-only retry", () => {
   const checks = () => fetcher.mock.calls.filter(([path]) => path === "/api/session").length;
-  it("shows only the GitHub action after a normal anonymous result", async () => {
+  it("shows GitHub and a collapsed local admin disclosure after a normal anonymous result", async () => {
     sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 登录" });
     const gate = screen.getByRole("region", { name: "研究查询" });
-    expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
+    expect(within(gate).getByRole("button", { name: "管理员本地账密登录" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(gate).queryByLabelText("密码")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.getByText("研究查询须由管理员开通，访客无权限使用。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "GitHub 登录" })).toBeTruthy();

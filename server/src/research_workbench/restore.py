@@ -28,6 +28,7 @@ MEMBER_COLUMNS = (
     "active_job_limit",
     "created_at",
     "last_login_at",
+    "auth_kind",
 )
 
 
@@ -240,6 +241,8 @@ def stage_restore(
             restored,
         ):
             source.backup(restored)
+        # Only the new offline copy is upgraded, before applying the latest identities.
+        AuthStore(destination, clock=clock).initialize()
         with (
             read_only_database(current) as latest,
             closing(sqlite3.connect(destination)) as restored,
@@ -255,10 +258,13 @@ def stage_restore(
             members = _rows(latest, "wb_auth_members")
             old_members = _rows(restored, "wb_auth_members")
             by_user = {row["user_id"]: row for row in members}
-            by_github = {row["github_id"]: row for row in members}
+            by_github = {row["github_id"]: row for row in members if row["github_id"] is not None}
             for row in old_members:
                 known = by_user.get(row["user_id"])
-                if known and known["github_id"] != row["github_id"]:
+                if known and (
+                    known["github_id"] != row["github_id"]
+                    or known.get("auth_kind", "github") != row.get("auth_kind", "github")
+                ):
                     raise ValueError("stable identity mismatch in restore state")
                 github = by_github.get(row["github_id"])
                 if github and github["user_id"] != row["user_id"]:
@@ -267,7 +273,8 @@ def stage_restore(
                     )
                 if known is None:
                     restored.execute(
-                        "UPDATE wb_auth_members SET status='disabled',is_admin=0 WHERE user_id=?",
+                        "UPDATE wb_auth_members SET status='disabled',"
+                        "is_admin=CASE WHEN auth_kind='local' THEN 1 ELSE 0 END WHERE user_id=?",
                         (row["user_id"],),
                     )
             # Preserve current qualification and limits, including disable/re-enable decisions.
@@ -277,7 +284,10 @@ def stage_restore(
                 existing = restored.execute(
                     "SELECT 1 FROM wb_auth_members WHERE user_id=?", (row["user_id"],)
                 ).fetchone()
-                values = [row[name] for name in MEMBER_COLUMNS]
+                values = [
+                    row.get(name, "github") if name == "auth_kind" else row[name]
+                    for name in MEMBER_COLUMNS
+                ]
                 if existing:
                     assignments = ",".join(name + "=?" for name in MEMBER_COLUMNS[1:])
                     restored.execute(
@@ -287,6 +297,15 @@ def stage_restore(
                 else:
                     restored.execute(
                         f"INSERT INTO wb_auth_members ({columns}) VALUES ({placeholders})", values
+                    )
+            # Never resurrect an older password or a credential removed from current state.
+            restored.execute("DELETE FROM wb_auth_local_credentials")
+            if latest.execute("PRAGMA table_info(wb_auth_local_credentials)").fetchone():
+                for row in _rows(latest, "wb_auth_local_credentials"):
+                    columns = ",".join(row)
+                    restored.execute(
+                        f"INSERT INTO wb_auth_local_credentials ({columns}) VALUES ({','.join('?' for _ in row)})",
+                        list(row.values()),
                     )
             for table in TRANSIENT_TABLES:
                 restored.execute(f"DELETE FROM {table}")

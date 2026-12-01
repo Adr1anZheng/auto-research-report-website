@@ -141,7 +141,7 @@ export default function WorkbenchAdmin({ api, available }: { api: WorkbenchApi; 
       {usage?.day === usageDay && <><p className="wb-meta">{usage.day} 受理的任务 · 北京时间</p>{!usage.items.length && !loading && !error && <p className="wb-empty">该日没有生成用量</p>}{!!usage.items.length && <UsageTable usage={usage} />}</>}
     </> : <WorkbenchAudit api={api} available={available} />}
     {toggle && <ConfirmDialog title={toggle.status === "disabled" ? "重新启用成员" : "停用成员"} busy={busy || !!memberActions[toggle.user_id]} onCancel={() => setToggle(undefined)} onConfirm={() => { const member = toggle; setToggle(undefined); void updateMember(member.user_id, { status: member.status === "disabled" ? "active" : "disabled" }, "status"); }}>
-      <p>@{toggle.github_login}（GitHub ID {toggle.github_id}）</p><p>{toggle.status === "disabled" ? "重新启用后须重新登录。原研究和用量按保留规则继续，旧会话不会恢复。" : "保存后撤销该成员所有会话并拒绝新的研究访问。停用不会把其研究转交管理员。"}</p>
+      <p>@{toggle.github_login}（{toggle.github_id === null ? "本地管理员账号" : `GitHub ID ${toggle.github_id}`}）</p><p>{toggle.status === "disabled" ? "重新启用后须重新登录。原研究和用量按保留规则继续，旧会话不会恢复。" : "保存后撤销该成员所有会话并拒绝新的研究访问。停用不会把其研究转交管理员。"}</p>
     </ConfirmDialog>}
   </section>;
 }
@@ -155,7 +155,7 @@ function MemberRow({ member, draft, disabled, action, result, onDraft, onSave, o
   const formId = `wb-member-form-${member.user_id}`, nameId = `wb-member-name-${member.user_id}`, resultId = `wb-member-result-${member.user_id}`;
   const knownStatus = member.status === "active" || member.status === "disabled";
   return <tr className="wb-member-row" data-testid={`member-row-${member.user_id}`}>
-    <th scope="row"><span id={nameId} className="wb-member-login">@{member.github_login}</span><small className="wb-member-id">GitHub ID {member.github_id}</small></th>
+    <th scope="row"><span id={nameId} className="wb-member-login">@{member.github_login}</span><small className="wb-member-id">{member.github_id === null ? "本地管理员账号" : `GitHub ID ${member.github_id}`}</small></th>
     <td>{member.is_admin ? "管理员" : "成员"}</td><td><span className={`wb-member-state${member.status === "disabled" ? " wb-member-disabled" : ""}`}>{member.status === "active" ? "已开通" : member.status === "disabled" ? "已停用" : "状态未知"}</span></td>
     <td><input form={formId} name="daily" aria-labelledby={`${nameId} wb-member-column-daily`} aria-describedby={result ? resultId : undefined} type="number" min={0} max={100000} step={1} value={daily} onChange={(event) => onDraft({ daily: event.target.value })} required disabled={disabled} /></td>
     <td><input form={formId} name="active" aria-labelledby={`${nameId} wb-member-column-active`} aria-describedby={result ? resultId : undefined} type="number" min={1} max={100} step={1} value={active} onChange={(event) => onDraft({ active: event.target.value })} required disabled={disabled} /></td>

@@ -36,6 +36,14 @@ def check_host(request, config):
         raise AuthError(400, "invalid_host", "请通过固定研究工作台地址访问。")
 
 
+def check_local_origin(request, config):
+    if (
+        request.headers.getlist("origin") != [config.workbench_origin]
+        or request.headers.get("sec-fetch-site") == "cross-site"
+    ):
+        raise AuthError(403, "origin_rejected", "请求来源验证未通过。")
+
+
 def check_csrf(request, config, session_secret):
     origins = request.headers.getlist("origin")
     tokens = request.headers.getlist("x-csrf-token")

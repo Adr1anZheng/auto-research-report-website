@@ -7,6 +7,8 @@ authorization, migration or purge function is stubbed in these checks.
 import hashlib
 import json
 import os
+import re
+import secrets
 import sqlite3
 from pathlib import Path
 
@@ -19,8 +21,8 @@ from research_workbench.archive_contract import ARCHIVE_MIGRATION_PENDING
 from research_workbench.archive_retirement import retire_archive_backup
 from research_workbench.archive_transition import REHEARSAL_MARKER, finalize_archive, stage_archive
 from research_workbench.archive_validation import permission_probe, verify_archive
-from research_workbench.auth import AuthConfig, AuthStore, GitHubIdentity
-from research_workbench.auth.security import csrf_token
+from research_workbench.auth import AuthConfig, AuthStore
+from research_workbench.auth.security import csrf_token, fingerprint
 from research_workbench.config import WorkbenchConfig
 from research_workbench.migration import inspect, table_fingerprints
 from research_workbench.operations import file_sha256
@@ -53,18 +55,23 @@ def old_site(root):
             (("origin", ORIGIN), ("audience", "private-workbench")),
         )
     database.chmod(0o600)
-    auth = AuthStore(database, clock=lambda: info["now"])
-    auth.initialize()
-    with auth.transaction() as conn:
+    # Reproduce committed pre-local auth schema independently of today's initializer.
+    legacy = (FIXTURES / "auth/legacy-auth-v1.sql").read_text()
+    tokens = {}
+    with sqlite3.connect(database) as conn:
+        for statement in re.findall(r"CREATE TABLE wb_auth_.*?;", legacy, re.DOTALL):
+            conn.execute(statement)
+        conn.execute("INSERT INTO wb_auth_schema VALUES(1)")
         for user, github, admin in (("A", 201, 0), ("B", 202, 0), ("M", 101, 1)):
             conn.execute(
                 "INSERT INTO wb_auth_members VALUES(?,?,?,?, 'active',50,10,?,NULL)",
                 (user, github, "controlled-" + user.lower(), admin, info["now"]),
             )
-    tokens = {
-        role: auth.create_session(GitHubIdentity(github, "controlled-" + role.lower()), 365 * 86400)
-        for role, github in (("A", 201), ("B", 202), ("M", 101))
-    }
+            token = tokens[user] = secrets.token_urlsafe(32)
+            conn.execute(
+                "INSERT INTO wb_auth_sessions VALUES(?,?,?,?,?,NULL,NULL)",
+                (fingerprint(token), user, info["now"], info["now"], info["now"] + 365 * 86400),
+            )
     (root / "revocations").mkdir(mode=0o700)
     journal = root / "revocations/research-deletions.jsonl"
     journal.write_bytes((FIXTURES / "archive_v2.deletions.jsonl").read_bytes())
@@ -149,6 +156,7 @@ def request_headers(token):
 def research_store(target, info):
     database = target / "workbench.sqlite3"
     auth = AuthStore(database, clock=lambda: info["now"])
+    auth.initialize()
     return ResearchStore(
         database,
         member_resolver=auth.require_active_member,

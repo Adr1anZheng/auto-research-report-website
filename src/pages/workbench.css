@@ -229,3 +229,10 @@
 @media (max-width: 600px) { .wb-research-filters > label { flex: 1 1 9rem; } .wb-research-filters input, .wb-research-filters select { width: 100%; } }
 
 .wb-record-report { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-default, #d0ded5); }
+
+.wb-local-login { margin-top: 1.25rem; max-width: 22rem; }
+.wb-local-toggle { font-size: .875rem; }
+.wb-local-form { display: grid; gap: .65rem; margin-top: 1rem; }
+.wb-local-form input { width: 100%; box-sizing: border-box; }
+.wb-local-form button { margin-top: .35rem; }
+.wb-local-error { margin: .25rem 0 0; color: var(--danger, #b42318); font-size: .875rem; }

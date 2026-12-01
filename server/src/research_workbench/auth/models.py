@@ -44,12 +44,13 @@ class GitHubIdentity:
 @dataclass(frozen=True)
 class CurrentMember:
     user_id: str
-    github_id: int
+    github_id: int | None
     github_login: str
     is_admin: bool
     status: str
     daily_generation_limit: int
     active_job_limit: int
+    auth_kind: str = "github"
 
     def public(self):
         return asdict(self)
@@ -78,6 +79,10 @@ class AuthConfig:
     oauth_callback_rate_limit: int = 60
     oauth_invalid_callback_rate_limit: int = 20
     admin_resolve_rate_limit: int = 30
+    local_login_ip_rate_limit: int = 10
+    local_login_username_rate_limit: int = 5
+    local_login_window_seconds: int = 300
+    local_login_lockout_seconds: int = 300
 
     def __post_init__(self):
         if (
@@ -92,6 +97,10 @@ class AuthConfig:
             self.oauth_callback_rate_limit,
             self.oauth_invalid_callback_rate_limit,
             self.admin_resolve_rate_limit,
+            self.local_login_ip_rate_limit,
+            self.local_login_username_rate_limit,
+            self.local_login_window_seconds,
+            self.local_login_lockout_seconds,
         ):
             if type(value) is not int or value <= 0:
                 raise ValueError("rate limits must be positive integers")
