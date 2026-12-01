@@ -5,6 +5,8 @@ import logging
 import re
 from dataclasses import dataclass
 from enum import Enum
+from urllib.parse import unquote
+from uuid import uuid4
 
 from starlette.responses import JSONResponse
 
@@ -46,13 +48,27 @@ class StaticCacheMarker:
 def canonicalize_request_path(scope):
     # ASGI path is already URL-decoded. Never unquote it again, or normalize '..' away.
     raw_path = scope.get("raw_path")
-    if isinstance(raw_path, bytes) and re.search(rb"%2f|%5c|%00", raw_path, re.I):
+    if isinstance(raw_path, bytes) and (
+        re.search(rb"%2f|%5c|%00", raw_path, re.I)
+        or re.search(rb"%(?![0-9a-f]{2})", raw_path, re.I)
+    ):
         return None
     path = scope.get("path", "")
+    # A percent sign is a valid Notes identity character only when its single
+    # wire segment is correctly encoded. Never decode the ASGI path twice.
+    literal_percent = (
+        isinstance(path, str)
+        and re.fullmatch(r"/api/notes/v1/items/[^/]+", path) is not None
+        and isinstance(raw_path, bytes)
+        and re.fullmatch(rb"/api/notes/v1/items/[^/]+", raw_path) is not None
+        and unquote(raw_path.decode("ascii", errors="replace")) == path
+        and b"%25" in raw_path.lower()
+    )
     if (
         not isinstance(path, str)
         or not path.startswith("/")
-        or any(ord(c) < 32 or ord(c) == 127 or c in "\\%" for c in path)
+        or any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in path)
+        or ("%" in path and not literal_percent)
         or any(part in {".", ".."} for part in path.split("/"))
     ):
         return None
@@ -105,6 +121,33 @@ class RequestBoundary:
             normalized_path in {"/auth", "/api"} or normalized_path.startswith(("/auth/", "/api/"))
         )
         local_auth = normalized_path in {"/auth/local/register", "/auth/local/login"}
+        notes_batch = (
+            scope["method"] == "POST"
+            and normalized_path == "/api/integrations/notes/v1/events:batch"
+        )
+        notes_items = canonical_path is not None and (
+            canonical_path == "/api/notes/v1/items"
+            or canonical_path.startswith("/api/notes/v1/items/")
+        )
+        # Even rejected traversal paths and unknown Notes routes must retain
+        # the Notes error contract at this outermost boundary.
+        notes_path = re.sub(r"/+", "/", canonical_path or scope.get("path", ""))
+        notes = notes_path == "/notes/export" or any(
+            notes_path == prefix or notes_path.startswith(prefix + "/")
+            for prefix in ("/api/integrations/notes", "/api/notes")
+        )
+        agent_turn = scope["method"] == "POST" and bool(
+            re.fullmatch(r"/api/agent/sessions/[^/]+/turns", canonical_path or "")
+        )
+        agent_events = scope["method"] == "GET" and bool(
+            re.fullmatch(r"/api/agent/turns/[^/]+/events", canonical_path or "")
+        )
+        max_bytes = 4096 if local_auth else MAX_BODY_BYTES
+        max_seconds = 5 if local_auth else MAX_BODY_SECONDS
+        if notes_batch:
+            max_bytes, max_seconds = 1024 * 1024, 30
+        elif notes_items or agent_turn:
+            max_bytes, max_seconds = 128 * 1024, 15
 
         async def safe_send(message):
             nonlocal started
@@ -112,8 +155,10 @@ class RequestBoundary:
             if message["type"] == "http.response.start":
                 started = True
                 headers = list(message.get("headers", []))
-                if auth_or_api:
+                if auth_or_api or notes:
                     headers.append((b"vary", b"Cookie"))
+                if notes:
+                    headers.append((b"vary", b"Authorization"))
                 headers, vary_cookie = _merge_vary(headers)
                 cookies = any(k.lower() == b"set-cookie" for k, _ in headers)
                 trusted = (
@@ -143,6 +188,14 @@ class RequestBoundary:
                     b"x-frame-options": b"SAMEORIGIN",
                     b"permissions-policy": b"camera=(), microphone=(), geolocation=()",
                 }
+                if agent_events and any(
+                    k.lower() == b"content-type" and v.lower().startswith(b"text/event-stream")
+                    for k, v in headers
+                ):
+                    # The inner auth middleware also sets no-store; restore the SSE
+                    # directives here, at the final response boundary.
+                    replace[b"cache-control"] = b"no-store, no-transform"
+                    replace[b"x-accel-buffering"] = b"no"
                 if not any(k.lower() == b"content-security-policy" for k, _ in headers):
                     replace[b"content-security-policy"] = CSP.encode("ascii")
                 if self.config.origin.startswith("https://"):
@@ -162,18 +215,35 @@ class RequestBoundary:
             await send(message)
 
         async def reject(status, code, message):
-            await error_response(status, code, message)(scope, receive, safe_send)
+            if notes:
+                code = {
+                    "invalid_length": "invalid_request",
+                    "request_timeout": "invalid_request",
+                    "request_too_large": "payload_too_large",
+                    "service_unavailable": "storage_unavailable",
+                }.get(code, code)
+                response = JSONResponse(
+                    {"error": {"code": code, "message": message, "requestId": str(uuid4())}},
+                    status_code=status,
+                )
+            else:
+                response = error_response(status, code, message)
+            await response(scope, receive, safe_send)
 
         headers = scope.get("headers", [])
-        hosts = [v.decode("latin-1").lower() for k, v in headers if k == b"host"]
+        hosts = [
+            v.decode("latin-1") if notes else v.decode("latin-1").lower()
+            for k, v in headers
+            if k == b"host"
+        ]
         if hosts != [self.config.host]:
             await reject(400, "invalid_host", "请求入口无效。")
             return
-        if canonical_path is None:
+        if canonical_path is None or (notes and scope.get("path") != canonical_path):
             await reject(404, "not_found", "Content not found.")
             return
         origins = [v.decode("latin-1") for k, v in headers if k == b"origin"]
-        if origins and origins != [self.config.origin]:
+        if origins and origins != [self.config.origin] and not notes:
             await reject(403, "origin_rejected", "请从研究工作台发起操作。")
             return
         path = canonical_path.rstrip("/")
@@ -185,22 +255,44 @@ class RequestBoundary:
             await reject(404, "not_found", "内容不存在、已到期或当前账号无法访问。")
             return
         unsafe = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
-        if unsafe:
-            if origins != [self.config.origin]:
-                await reject(403, "origin_rejected", "请从研究工作台发起操作。")
-                return
+        authorizations = [v for k, v in headers if k == b"authorization"]
+        cookie_present = any(k == b"cookie" and v for k, v in headers)
+        pat_without_cookie = (
+            notes_items
+            and len(authorizations) == 1
+            and authorizations[0].lower().startswith(b"bearer ")
+            and not cookie_present
+        )
+        origin_required = unsafe and not (notes_batch or pat_without_cookie)
+        origin_rejected = (origins and origins != [self.config.origin]) or (
+            origin_required and origins != [self.config.origin]
+        )
+        # Notes rejects oversized bodies before auth/header policy, including
+        # streaming requests. Other routes preserve their existing error order.
+        if origin_rejected and not notes:
+            await reject(403, "origin_rejected", "请从研究工作台发起操作。")
+            return
+        if unsafe or notes:
             lengths = [v for k, v in headers if k == b"content-length"]
-            if lengths and (
-                len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0].lstrip(b"0")) > 6
-            ):
+            invalid_lengths = lengths and (
+                len(lengths) != 1
+                or not lengths[0].isdigit()
+                or (not notes and len(lengths[0].lstrip(b"0")) > 6)
+            )
+            if invalid_lengths and not notes:
                 await reject(400, "invalid_length", "请求长度无效。")
                 return
-            max_bytes = 4096 if local_auth else MAX_BODY_BYTES
-            max_seconds = 5 if local_auth else MAX_BODY_SECONDS
             size_code = "input_too_large" if local_auth else "request_too_large"
-            if lengths and int(lengths[0].lstrip(b"0") or b"0") > max_bytes:
-                await reject(413, size_code, "请求内容过长。")
-                return
+            for value in lengths:
+                # Size first even with duplicate headers. Avoid int() and its
+                # digit limit for arbitrarily large decimal Content-Length.
+                length = value.lstrip(b"0") or b"0"
+                maximum = str(max_bytes).encode("ascii")
+                if value.isdigit() and (
+                    len(length) > len(maximum) or (len(length) == len(maximum) and length > maximum)
+                ):
+                    await reject(413, size_code, "请求内容过长。")
+                    return
             body = bytearray()
             try:
                 async with asyncio.timeout(max_seconds):
@@ -208,10 +300,11 @@ class RequestBoundary:
                         part = await receive()
                         if part["type"] == "http.disconnect":
                             return
-                        body.extend(part.get("body", b""))
-                        if len(body) > max_bytes:
+                        chunk = part.get("body", b"")
+                        if len(body) + len(chunk) > max_bytes:
                             await reject(413, size_code, "请求内容过长。")
                             return
+                        body.extend(chunk)
                         if not part.get("more_body", False):
                             break
             except TimeoutError:
@@ -220,6 +313,9 @@ class RequestBoundary:
                     "input_timeout" if local_auth else "request_timeout",
                     "提交超时，请重试。" if local_auth else "提交请求超时，请检查提交结果。",
                 )
+                return
+            if invalid_lengths:
+                await reject(400, "invalid_length", "请求长度无效。")
                 return
             delivered = False
 
@@ -233,6 +329,22 @@ class RequestBoundary:
             upstream_receive = bounded_receive
         else:
             upstream_receive = receive
+        if notes:
+            if authorizations and cookie_present:
+                await reject(400, "invalid_request", "Cookie and Authorization cannot be combined.")
+                return
+            from .agent_notes.hmac_auth import SECURITY_HEADERS
+
+            seen = set()
+            for key, _ in headers:
+                name = key.decode("latin-1").lower()
+                if name in SECURITY_HEADERS and name in seen:
+                    await reject(400, "invalid_request", "Duplicate security header.")
+                    return
+                seen.add(name)
+        if origin_rejected:
+            await reject(403, "origin_rejected", "请从研究工作台发起操作。")
+            return
         try:
             await self.app(scope, upstream_receive, safe_send)
         except Exception as exc:

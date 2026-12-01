@@ -42,6 +42,8 @@ class _Confirm(_Input):
 
 
 class _Membership(_Input):
+    role: Literal["viewer", "researcher", "maintainer", "admin"] | None = None
+    is_admin: bool | None = None
     status: Literal["active", "disabled"] | None = None
     daily_generation_limit: int | None = Field(default=None, ge=0, le=100000)
     active_job_limit: int | None = Field(default=None, ge=1, le=100)
@@ -128,6 +130,32 @@ def require_admin(request: Request) -> CurrentMember:
     member = require_member(request)
     if not member.is_admin:
         raise AuthError(403, "admin_required", "此操作需要管理员权限。")
+    return member
+
+
+def require_role(*roles: str):
+    """Restrict an authenticated member; there is no implicit role hierarchy."""
+    valid = {"viewer", "researcher", "maintainer", "admin"}
+    if not roles or any(not isinstance(role, str) or role not in valid for role in roles):
+        raise ValueError("at least one valid member role is required")
+    allowed_roles = frozenset(roles)
+
+    def dependency(member: CurrentMember = Depends(require_member)) -> CurrentMember:
+        if member.role not in allowed_roles:
+            raise AuthError(403, "forbidden", "当前角色无权执行此操作。")
+        return member
+
+    return dependency
+
+
+def require_agent_member(request: Request) -> CurrentMember:
+    """Admitted viewers may read/export/delete their own Agent data.
+
+    Turn creation and content writes must additionally require a writing role.
+    """
+    member = require_member(request)
+    if member.role not in {"viewer", "researcher", "maintainer", "admin"}:
+        raise AuthError(403, "forbidden", "当前角色无权访问个人 Agent。")
     return member
 
 
@@ -407,6 +435,7 @@ class AuthService:
             self._clear_cookie(response, "notice")
             return response
 
+        @router.get("/auth/session")
         @router.get("/api/session")
         async def session(request: Request):
             self.ensure_available(request)
@@ -502,6 +531,28 @@ class AuthService:
             self._clear_cookie(response, "session")
             return response
 
+        @router.get("/api/admin/agent/metrics")
+        def agent_metrics(member: CurrentMember = Depends(require_admin)):
+            from ..agent_storage.control_schema import ControlPlaneStore
+
+            with self.store.connection() as connection:
+                exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_runtime_meta'"
+                ).fetchone()
+                versions = (
+                    connection.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+                    ).fetchall()
+                    if exists
+                    else []
+                )
+            if not versions:
+                return {"unconfigured": True}
+            if versions != [("4",)]:
+                raise AuthError(503, "auth_unavailable", "服务尚未配置完成，请联系管理员。")
+            control = ControlPlaneStore(self.store.database_path, clock=self.store.clock)
+            return control.get_admin_agent_metrics()
+
         @router.get("/api/admin/members")
         async def members(
             member: CurrentMember = Depends(require_admin),
@@ -525,7 +576,11 @@ class AuthService:
                     503, "github_unavailable", "GitHub 身份查询失败，请稍后重试。"
                 ) from None
             token = await asyncio.to_thread(
-                self.store.invitation, member.user_id, identity, self.config.invitation_seconds
+                self.store.invitation,
+                member.user_id,
+                identity,
+                self.config.invitation_seconds,
+                actor_authz_version=member.authz_version,
             )
             return {
                 "identity": identity.public(),
@@ -539,7 +594,11 @@ class AuthService:
             return {
                 "member": (
                     await asyncio.to_thread(
-                        self.store.admit, member.user_id, body.confirmation_token, self.config
+                        self.store.admit,
+                        member.user_id,
+                        body.confirmation_token,
+                        self.config,
+                        actor_authz_version=member.authz_version,
                     )
                 ).public()
             }
@@ -555,7 +614,11 @@ class AuthService:
             return {
                 "member": (
                     await asyncio.to_thread(
-                        self.store.update_member, member.user_id, user_id, changes
+                        self.store.update_member,
+                        member.user_id,
+                        user_id,
+                        changes,
+                        actor_authz_version=member.authz_version,
                     )
                 ).public()
             }
