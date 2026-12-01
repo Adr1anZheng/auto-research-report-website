@@ -129,6 +129,8 @@ export const specDecProblems: SpecDecProblem[] = [
       evidence("paper:Block Verification"),
       evidence("paper:DSpark"),
       evidence("paper:ForeSpark"),
+      evidence("paper:HybridSpec"),
+      evidence("paper:D-cut"),
       evidence("vllm#70590")
     ]
   },
@@ -289,6 +291,7 @@ export const specDecBaselineSources: Record<string, SpecDecBaselineSource[]> = {
 // Context-specific contributions for materials reused across several problems.
 export const specDecRelevance: Record<string, Record<string, string>> = {
   "physical-budget": {
+    "paper:D-cut": "跨请求前缀预算和实测成本选择。",
     "paper:ECHO": "批内候选深度与宽度竞争下的预算分配。",
     "paper:D3Tree": "条件生存率估计与 GEMM tile 对齐预算。",
     "paper:DSpark": "置信驱动验证预算及事后筛选的概率边界。",
@@ -322,6 +325,8 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "paper:Block Verification": "合法替代验证规则及其分布保证。",
     "paper:DSpark": "Appendix A 给出事后候选选择的采样偏差边界。",
     "paper:ForeSpark": "草稿前控制与草稿后筛选的决策时机区别。",
+    "paper:HybridSpec": "确定候选的 point-mass 验证及路由筛选正确性前提。",
+    "paper:D-cut": "Appendix B 的随机提议因果接纳与预算约束。",
     "vllm#70590": "状态化 logits processor 的候选行语义、示例与 GPU 功能测试。"
   },
   "tree-verification": {
