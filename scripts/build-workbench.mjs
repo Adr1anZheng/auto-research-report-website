@@ -4,9 +4,28 @@ import { execFileSync } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync, gunzipSync } from "node:zlib";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const digest = (value) => createHash("sha256").update(value).digest("hex");
+const compareEntries = ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0);
+const compressibleExtensions = new Set([".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".xml"]);
+
+export function isCompressibleExtension(relativePath) {
+  return compressibleExtensions.has(path.extname(relativePath).toLowerCase());
+}
+
+export function deterministicGzip(buffer) {
+  const compressed = gzipSync(buffer, { level: 9 });
+  if (compressed.length < 10 || compressed[0] !== 0x1f || compressed[1] !== 0x8b
+    || compressed[2] !== 0x08 || compressed[3] !== 0x00) {
+    throw new Error("Unexpected gzip header.");
+  }
+  compressed.fill(0, 4, 8);
+  compressed[9] = 0;
+  if (Buffer.compare(gunzipSync(compressed), buffer) !== 0) throw new Error("Gzip round-trip verification failed.");
+  return compressed;
+}
 
 const allowedWebsiteOrigins = new Set([
   "https://github.com/intellistream/auto-research-report-website.git",
@@ -23,25 +42,49 @@ export function isAllowedWebsiteOrigin(origin) {
 
 export async function sealBuild(directory, sourceCommit) {
   if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error("A full reviewed Git SHA is required.");
-  const files = {};
+  const files = new Map();
   async function visit(folder) {
     for (const item of await readdir(folder, { withFileTypes: true })) {
       const full = path.join(folder, item.name);
       const relative = path.relative(directory, full).split(path.sep).join("/");
+      if (relative === "workbench-release.json" || relative === "static-encodings.json"
+        || relative === "encoded" || relative.startsWith("encoded/")) {
+        throw new Error("A reserved build path already exists: " + relative);
+      }
       if (item.name.startsWith(".") || item.isSymbolicLink()) throw new Error("Hidden files and symlinks are forbidden.");
+      if (relative.includes("\\")) throw new Error("Web assets require safe POSIX relative paths.");
       if (item.isDirectory()) { await visit(full); continue; }
       if (!item.isFile() || /\.(?:db|sqlite3?|key|pem|log)$/i.test(item.name)) {
         throw new Error("Private runtime files must not be packaged as web assets.");
       }
-      if (relative === "workbench-release.json") throw new Error("A build receipt already exists.");
-      files[relative] = digest(await readFile(full));
+      files.set(relative, digest(await readFile(full)));
     }
   }
   await visit(directory);
-  if (!files["index.html"]) throw new Error("The workbench entry is missing.");
+  if (!files.has("index.html")) throw new Error("The workbench entry is missing.");
+  const encodings = new Map();
+  // Finish validating every original path before creating any reserved output.
+  for (const [relative, identitySha256] of [...files].sort(compareEntries)) {
+    if (!isCompressibleExtension(relative)) continue;
+    const identity = await readFile(path.join(directory, relative));
+    if (identity.length < 512) continue;
+    const gzip = deterministicGzip(identity);
+    if (gzip.length * 100 > identity.length * 95) continue;
+    const gzipPath = `encoded/${relative}.gz`;
+    const gzipSha256 = digest(gzip);
+    await mkdir(path.dirname(path.join(directory, gzipPath)), { recursive: true });
+    await writeFile(path.join(directory, gzipPath), gzip, { flag: "wx" });
+    files.set(gzipPath, gzipSha256);
+    encodings.set(relative, { identitySha256, identitySize: identity.length, gzipPath, gzipSha256, gzipSize: gzip.length });
+  }
+  const manifest = JSON.stringify({
+    format: "research-workbench-encodings-v1", files: Object.fromEntries([...encodings].sort(compareEntries)),
+  }, null, 2) + "\n";
+  await writeFile(path.join(directory, "static-encodings.json"), manifest, { flag: "wx" });
+  files.set("static-encodings.json", digest(manifest));
   const receipt = {
     format: "research-workbench-web-v1", mode: "workbench", api: "same-origin",
-    base: "/", sourceCommit, files: Object.fromEntries(Object.entries(files).sort()),
+    base: "/", sourceCommit, files: Object.fromEntries([...files].sort(compareEntries)),
   };
   await writeFile(path.join(directory, "workbench-release.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
   return receipt;

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import validate from "virtual:group-research-validator";
+import { staticJsonFetchCache } from "../../pages/report-preview-data";
 import type { Bundle, GroupIndex } from "./types";
 
 export const groupAsset=(file:string)=>import.meta.env.BASE_URL+"group-research/"+file;
@@ -44,7 +45,8 @@ export function useGroupIndex() {
  const [state,setState]=useState<{data?:GroupIndex;error?:string}>({});
  useEffect(()=>{
   const controller=new AbortController();
-  fetch(groupAsset("index.json"),{signal:controller.signal,cache:"no-cache"})
+  const url=groupAsset("index.json");
+  fetch(url,{signal:controller.signal,cache:staticJsonFetchCache(url)})
   .then(r=>{if(!r.ok)throw new Error("组内 MOD 索引暂不可用（HTTP "+r.status+"）。");return r.json();})
   .then(v=>{validateIndex(v);setState({data:v});})
   .catch(e=>{if(!controller.signal.aborted)setState({error:String(e.message)});});
@@ -61,7 +63,8 @@ export function useGroupData(requested:string|null) {
   const controller=new AbortController();
   const row=index.data.snapshots.find(s=>s.snapshotId===snapshot);
   if(!row||row.withdrawn||!row.bundlePath){setState({snapshot,error:row?.withdrawn?"该历史快照因公开范围调整，已撤回正文。":"该快照不存在，请选择有效版本。"});return;}
-  fetch(groupAsset(row.bundlePath),{signal:controller.signal,cache:"no-cache"})
+  const url=groupAsset(row.bundlePath);
+  fetch(url,{signal:controller.signal,cache:staticJsonFetchCache(url)})
   .then(r=>{if(!r.ok)throw new Error("快照加载失败（HTTP "+r.status+"）。");return r.text();})
   .then(text=>decodeBundle(text,index.data!,snapshot))
   .then(bundle=>setState({snapshot,bundle}))

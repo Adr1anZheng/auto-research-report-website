@@ -46,8 +46,47 @@ export function reportAsset(path: string) {
   return import.meta.env.BASE_URL + (localReports ? "" : "word-reports/") + path;
 }
 
+export function isImmutableReportOrBundlePath(input: string, baseUrl: string = import.meta.env.BASE_URL): boolean {
+  if (typeof input !== "string" || !input || /[\\?#\u0000-\u0020\u007f]/.test(input)
+    || input.includes("..") || /%(?:2e|2f|5c)/i.test(input) || /(?:^|\/)\.(?:\/|$)/.test(input)) return false;
+
+  let pathname = input;
+  if (/^https?:\/\//i.test(input)) {
+    try {
+      const url = new URL(input);
+      if (url.search || url.hash) return false;
+      pathname = url.pathname;
+    } catch { return false; }
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(input)) return false;
+
+  const base = "/" + (baseUrl || "/").replace(/^\/+|\/+$/g, "");
+  const normalizedBase = base.endsWith("/") ? base : base + "/";
+  let relative = pathname;
+  if (pathname.startsWith("/")) {
+    if (!pathname.startsWith(normalizedBase)) return false;
+    relative = pathname.slice(normalizedBase.length);
+  }
+  const parts = relative.split("/");
+  if (parts.some(part => !part || part.startsWith(".") || !/^[A-Za-z0-9._-]+$/.test(part))) return false;
+  const hash = /^[a-f0-9]{64}$/;
+  if (parts[0] === "word-reports") {
+    if (parts.length >= 4 && /^\d{4}-\d{2}-\d{2}$/.test(parts[1]) && hash.test(parts[2])) {
+      const date = new Date(`${parts[1]}T00:00:00.000Z`);
+      return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === parts[1];
+    }
+    return parts.length >= 5 && ["topic-papers", "topic-reports"].includes(parts[1])
+      && /^[a-z0-9][a-z0-9-]*$/.test(parts[2]) && hash.test(parts[3]);
+  }
+  return parts.length >= 4 && parts[0] === "group-research" && parts[1] === "versions" && hash.test(parts[2]);
+}
+
+export function staticJsonFetchCache(input: string, baseUrl: string = import.meta.env.BASE_URL): RequestCache {
+  return isImmutableReportOrBundlePath(input, baseUrl) ? "default" : "no-cache";
+}
+
 async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
-  const response = await fetch(reportAsset(path), { signal, cache: "no-cache" });
+  const url = reportAsset(path);
+  const response = await fetch(url, { signal, cache: staticJsonFetchCache(url) });
   if (!response.ok) throw new Error(`无法读取 ${path}（HTTP ${response.status}）`);
   return response.json();
 }
