@@ -1,4 +1,9 @@
-"""Phase 2A storage primitives; explicit offline migration, no automatic service wiring."""
+"""Phase 2A storage primitives; explicit offline migration, no automatic service wiring.
+
+Report ingestion requires an authoritative finite cutoff. Background source/node
+writes can fence both KB generation and source version; retracted memories remain
+permanently blocked. Cold readers reconcile durable rewrite intents before loading.
+"""
 
 from .cold_retention import (
     ColdArchiveError,

@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -53,6 +54,9 @@ from research_workbench.agent_storage import (
     validate_strict_user_id,
     verify_control_plane_v4,
 )
+from research_workbench.agent_storage import cold_retention as cold_module
+from research_workbench.agent_storage import control_schema as control_module
+from research_workbench.agent_storage import user_kb_store as kb_module
 from research_workbench.archive_contract import ARCHIVE_SCHEMA_VERSION, EXPECTED_WEBSITE_TABLES
 from research_workbench.auth import AuthStore
 
@@ -590,7 +594,14 @@ def test_integration_binding_nonce_receipts_and_pat_lifecycle(control):
             "SELECT * FROM wb_notes_tokens WHERE token_id=?", (member["token_id"],)
         ).fetchone()
         assert pat not in str(tuple(row))
-        assert row["secret_hash"] == sha(pat.split("_", 3)[3])
+        version, salt, digest = row["secret_hash"].split("$")
+        assert version == "hmac-sha256-v1" and len(bytes.fromhex(salt)) == 16
+        assert (
+            digest
+            == hmac.new(
+                bytes.fromhex(salt), pat.split("_", 3)[3].encode(), hashlib.sha256
+            ).hexdigest()
+        )
     with pytest.raises(ControlStoreError):
         store.verify_notes_pat(pat[:-1] + ("a" if pat[-1] != "a" else "b"))
     assert store.revoke_notes_pat(OWNER, member["token_id"])
@@ -982,7 +993,7 @@ def test_cutoff_query_and_cleaner_keep_only_bounded_summaries_notes_identifiers(
         "summary",
         REPORT,
         retention_class="user_summary",
-        body="concisesummary " + "字" * 2000,
+        body=("concisesummary " + "字" * 2000)[:MAX_RETAINED_SUMMARY_CHARS],
     )
     kb.upsert_kb_node(
         OWNER, "metadata", REPORT, retention_class="metadata", body="mustnotbeindexed"
@@ -1220,7 +1231,8 @@ def test_report_deletion_cascade_cold_rewrite_and_backup_journal_replay(kb, tmp_
             == 1
         )
         assert not db.execute(
-            "SELECT 1 FROM agent_source_refs WHERE source_id=?", (REPORT,)
+            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type!='session'",
+            (REPORT,),
         ).fetchone()
         assert db.execute("SELECT state FROM kb_ingest_outbox").fetchone()[0] == "cancelled"
         assert db.execute("SELECT body FROM agent_messages").fetchone()[0] == ""
@@ -1473,6 +1485,873 @@ def test_viewer_pat_write_denied_even_if_stored_epoch_matches(control):
     assert store.verify_notes_pat(pat)["role"] == "viewer"
     with pytest.raises(ControlStoreError, match="forbidden"):
         store.verify_notes_pat(pat, required_scope="notes:write")
+
+
+def corrupt_table_definition(path, table, transform):
+    with closing(sqlite3.connect(path)) as db:
+        sql = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+        changed = transform(sql)
+        assert changed != sql
+        db.execute("PRAGMA writable_schema=ON")
+        db.execute("UPDATE sqlite_master SET sql=? WHERE name=?", (changed, table))
+        db.commit()
+
+
+@pytest.mark.parametrize("marker", ["999", "5", "3", ""])
+def test_unknown_workbench_version_is_byte_identical_rejection(tmp_path, marker):
+    path = tmp_path / "control.sqlite3"
+    baseline(path)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("INSERT INTO wb_runtime_meta VALUES('workbench_schema_version',?)", (marker,))
+        db.commit()
+    before = path.read_bytes()
+    with pytest.raises(ControlSchemaError):
+        migrate_control_plane_to_v4(path)
+    assert path.read_bytes() == before
+
+
+def test_32_junk_tables_cannot_impersonate_v4(tmp_path):
+    path = tmp_path / "junk.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        for table in EXPECTED_WEBSITE_V4_TABLES:
+            db.execute(f'CREATE TABLE "{table}"(junk TEXT)')
+        db.commit()
+    before = path.read_bytes()
+    for action in (verify_control_plane_v4, migrate_control_plane_to_v4):
+        with pytest.raises(ControlSchemaError):
+            action(path)
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("table", sorted(EXPECTED_WEBSITE_V4_TABLES))
+def test_every_control_table_has_verified_column_definitions(control, table):
+    store, _ = control
+    corrupt_table_definition(
+        store.database_path,
+        table,
+        lambda sql: sql.replace("TEXT", "BLOB", 1)
+        if "TEXT" in sql
+        else sql.replace("INTEGER", "TEXT", 1),
+    )
+    before = store.database_path.read_bytes()
+    for action in (verify_control_plane_v4, migrate_control_plane_to_v4):
+        with pytest.raises(ControlSchemaError):
+            action(store.database_path)
+        assert store.database_path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "table", ["wb_auth_members", "wb_auth_sessions", "wb_research_studies", "wb_research_usage"]
+)
+def test_malformed_baseline_rejected_before_writable_open(tmp_path, table):
+    path = tmp_path / "baseline.sqlite3"
+    baseline(path)
+    corrupt_table_definition(path, table, lambda sql: sql.replace("TEXT", "BLOB", 1))
+    before = path.read_bytes()
+    with pytest.raises(ControlSchemaError):
+        migrate_control_plane_to_v4(path)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        "wb_agent_usage_day",
+        "wb_agent_stream_owner",
+        "wb_agent_stream_burst",
+        "wb_agent_outbox_due",
+        "wb_auth_members_github_id_unique",
+        "wb_auth_members_username_nocase",
+    ],
+)
+def test_required_control_indexes_are_verified(control, index):
+    store, _ = control
+    with store.transaction() as db:
+        db.execute(f'DROP INDEX "{index}"')
+    with pytest.raises(ControlSchemaError):
+        verify_control_plane_v4(store.database_path)
+
+
+@pytest.mark.parametrize(
+    "table,fragment",
+    [
+        ("wb_agent_usage_ledger", ", UNIQUE(owner_user_id,idempotency_digest)"),
+        ("wb_agent_calls", ", UNIQUE(provider,usage_identity)"),
+        ("wb_agent_stream_leases", " UNIQUE"),
+        ("wb_agent_outbox", " UNIQUE"),
+        ("wb_integration_bindings", ",UNIQUE(integration_id,external_user_id)"),
+        ("wb_integration_bindings", ",UNIQUE(integration_id,owner_user_id)"),
+        ("wb_notes_tokens", " UNIQUE"),
+        (
+            "wb_project_settings",
+            ",\n FOREIGN KEY(study_id,owner_user_id) REFERENCES wb_research_studies(id,owner_user_id) ON DELETE CASCADE",
+        ),
+        ("wb_agent_calls", " REFERENCES wb_agent_usage_ledger(turn_id)"),
+        ("wb_agent_stream_leases", " REFERENCES wb_agent_usage_ledger(turn_id)"),
+        ("wb_integration_bindings", " REFERENCES wb_external_integrations(integration_id)"),
+        ("wb_integration_nonces", " REFERENCES wb_external_integrations(integration_id)"),
+        ("wb_integration_receipts", " REFERENCES wb_external_integrations(integration_id)"),
+        ("wb_auth_members", " CHECK(authz_version>=1)"),
+        ("wb_auth_sessions", " CHECK(authz_version>=0)"),
+        ("wb_agent_calls", " CHECK(length(price_version)>0)"),
+        ("wb_auth_members", " DEFAULT 'researcher'"),
+        ("wb_auth_members", " DEFAULT 1"),
+        ("wb_auth_sessions", " DEFAULT 0"),
+    ],
+)
+def test_missing_constraints_and_defaults_rejected(control, tmp_path, table, fragment):
+    store, _ = control
+    with store.connection() as db:
+        statements = list(db.iterdump())
+    damaged = tmp_path / "damaged.sqlite3"
+    changed = False
+    with closing(sqlite3.connect(damaged)) as db:
+        for sql in statements:
+            if sql.startswith(f"CREATE TABLE {table} ") or sql.startswith(
+                f'CREATE TABLE "{table}" '
+            ):
+                assert fragment in sql
+                sql = sql.replace(fragment, "", 1)
+                changed = True
+            db.execute(sql)
+    assert changed
+    before = damaged.read_bytes()
+    with pytest.raises(ControlSchemaError):
+        migrate_control_plane_to_v4(damaged)
+    assert damaged.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", [0o666, 0o602, 0o620, 0o077, 0o022, 0o700])
+def test_control_rejects_unsafe_file_modes(control, mode):
+    store, _ = control
+    store.database_path.chmod(mode)
+    with pytest.raises(ControlSchemaError):
+        verify_control_plane_v4(store.database_path)
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o644])
+def test_control_accepts_safe_file_modes(control, mode):
+    store, _ = control
+    store.database_path.chmod(mode)
+    assert verify_control_plane_v4(store.database_path).tables == EXPECTED_WEBSITE_V4_TABLES
+
+
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("damage", ["symlink", "hardlink", "loose", "fifo"])
+def test_control_file_and_sidecar_safety(control, tmp_path, suffix, damage):
+    store, _ = control
+    path = store.database_path.with_name(store.database_path.name + suffix)
+    target = tmp_path / "target"
+    target.write_bytes(b"")
+    target.chmod(0o600)
+    if path.exists():
+        path.unlink()
+    if damage == "symlink":
+        path.symlink_to(target)
+    elif damage == "hardlink":
+        os.link(target, path)
+    elif damage == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        path.write_bytes(b"")
+        path.chmod(0o666)
+    with pytest.raises(ControlSchemaError):
+        verify_control_plane_v4(store.database_path)
+
+
+@pytest.mark.parametrize("operation", ["verify", "migrate", "store"])
+@pytest.mark.parametrize("restore_name", [False, True])
+def test_control_toctou_rejects_sqlite_inode_substitution(
+    control, tmp_path, monkeypatch, operation, restore_name
+):
+    store, _ = control
+    path, spare, held = store.database_path, tmp_path / "spare.sqlite3", tmp_path / "held.sqlite3"
+    shutil.copyfile(path, spare)
+    connect = sqlite3.connect
+
+    def substitute(*args, **kwargs):
+        path.rename(held)
+        spare.rename(path)
+        db = connect(*args, **kwargs)
+        db.execute("PRAGMA schema_version")
+        if restore_name:
+            path.rename(spare)
+            held.rename(path)
+        return db
+
+    with closing(connect(path)) as preexisting:
+        preexisting.execute("PRAGMA schema_version")
+        monkeypatch.setattr(control_module.sqlite3, "connect", substitute)
+        with pytest.raises(ControlSchemaError):
+            if operation == "store":
+                with store.connection():
+                    pass
+            else:
+                (verify_control_plane_v4 if operation == "verify" else migrate_control_plane_to_v4)(
+                    path
+                )
+
+
+def test_inflight_actual_spend_and_atomic_extensions(control):
+    store, _ = control
+    configure(store, daily_token_limit=100, daily_cost_nusd_limit=100, execution_limit=5)
+    turn = reserve(store, reserved_tokens=10, reserved_cost_nusd=10)["turn_id"]
+    store.record_agent_call(
+        turn,
+        call_id="expensive",
+        provider="p",
+        model_id="m",
+        canonical_id="c",
+        usage_identity="u",
+        state="completed",
+        input_tokens=900,
+        output_tokens=100,
+        cached_tokens=800,
+        cost_nusd=1000,
+    )
+    assert store.get_daily_usage_summary(OWNER) == dict(turns=1, tokens=1000, cost_nusd=1000)
+    with pytest.raises(ControlStoreError, match="quota_exceeded"):
+        reserve(store, "next", reserved_tokens=0, reserved_cost_nusd=0)
+    with pytest.raises(ControlStoreError, match="quota_exceeded"):
+        store.extend_turn_reservation(turn, additional_tokens=1)
+    configure(store, daily_token_limit=1100, daily_cost_nusd_limit=1100)
+    assert (
+        store.extend_turn_reservation(turn, additional_tokens=990, additional_cost_nusd=990)[
+            "reserved_tokens"
+        ]
+        == 1000
+    )
+    with pytest.raises(ControlStoreError, match="quota_exceeded"):
+        store.extend_turn_reservation(turn, additional_tokens=101)
+    with pytest.raises(ControlStoreError, match="quota_exceeded"):
+        store.extend_turn_reservation(turn, additional_cost_nusd=101)
+    store.bump_authz_version(OWNER)
+    with pytest.raises(ControlStoreError, match="authz_stale"):
+        store.extend_turn_reservation(turn, additional_tokens=1)
+
+
+def test_pat_random_salt_constant_time_and_legacy_hash_rejection(control, monkeypatch):
+    store, _ = control
+    monkeypatch.setattr(control_module.secrets, "token_urlsafe", lambda _: "s" * 43)
+    first = store.issue_notes_pat(OWNER, ["notes:read"], expires_at=NOW + 60)
+    second = store.issue_notes_pat(OWNER, ["notes:read"], expires_at=NOW + 60)
+    with store.connection() as db:
+        hashes = [r[0] for r in db.execute("SELECT secret_hash FROM wb_notes_tokens")]
+    assert len(set(hashes)) == 2
+    compare = hmac.compare_digest
+    calls = []
+
+    def compared(a, b):
+        calls.append((a, b))
+        return compare(a, b)
+
+    monkeypatch.setattr(control_module.hmac, "compare_digest", compared)
+    assert store.verify_notes_pat(first)["user_id"] == OWNER
+    assert calls and len(calls[-1][0]) == len(calls[-1][1]) == 64
+    for bad in [
+        sha("s" * 43),
+        "hmac-sha256-v2$" + "00" * 16 + "$" + "0" * 64,
+        "hmac-sha256-v1$bad$bad",
+    ]:
+        with store.transaction() as db:
+            db.execute(
+                "UPDATE wb_notes_tokens SET secret_hash=? WHERE prefix=?",
+                (bad, second.split("_", 3)[2]),
+            )
+        with pytest.raises(ControlStoreError, match="unauthenticated"):
+            store.verify_notes_pat(second)
+
+
+def test_call_price_version_is_immutable(control):
+    store, _ = control
+    turn = reserve(store)["turn_id"]
+    args = dict(
+        call_id="priced",
+        provider="p",
+        model_id="m",
+        canonical_id="c",
+        usage_identity="u",
+        state="prepared",
+    )
+    assert store.record_agent_call(turn, **args)["price_version"] == "list-2026-12"
+    with pytest.raises(IdempotencyConflictError):
+        store.record_agent_call(turn, **args, price_version="new-price")
+    with pytest.raises(IdempotencyConflictError):
+        store.record_agent_call(turn, **(args | dict(usage_identity="different")))
+    with pytest.raises(ValueError):
+        store.record_agent_call(turn, **args, price_version="")
+    completed = store.record_agent_call(
+        turn, **(args | dict(state="completed")), price_version="list-2026-12"
+    )
+    assert (
+        store.record_agent_call(turn, **(args | dict(state="completed", call_id="retry")))
+        == completed
+    )
+    with pytest.raises(IdempotencyConflictError):
+        store.record_agent_call(
+            turn, **(args | dict(state="completed", call_id="retry")), price_version="new-price"
+        )
+
+
+@pytest.mark.parametrize("action", ["demote", "disable"])
+def test_last_active_admin_protected_atomically(control, action):
+    store, _ = control
+    with store.transaction() as db:
+        db.execute(
+            "UPDATE wb_auth_members SET role='researcher',is_admin=0 WHERE user_id NOT IN (?,?)",
+            (OWNER, ADMIN),
+        )
+    store.set_member_role(OWNER, "admin")
+    change = (
+        (lambda user: store.set_member_role(user, "researcher"))
+        if action == "demote"
+        else (lambda user: store.set_member_status(user, "disabled"))
+    )
+    change(OWNER)
+    before = store.get_member_authz(ADMIN)
+    with pytest.raises(ControlStoreError, match="last_admin_protected") as exc:
+        change(ADMIN)
+    assert exc.value.status_code == 409 and store.get_member_authz(ADMIN) == before
+
+
+def test_memory_undo_permanently_fences_all_late_writes(kb):
+    session = kb.create_session(OWNER)
+    memory = kb.propose_memory(OWNER, session, "undoprivatesecret")
+    kb.confirm_memory(OWNER, memory)
+    with kb.connection(OWNER) as db:
+        generation = db.execute("SELECT kb_generation FROM agent_kb_meta").fetchone()[0]
+    kb.undo_memory(OWNER, memory)
+    with kb.connection(OWNER) as db:
+        assert tuple(
+            db.execute(
+                "SELECT version,permanently_blocked FROM kb_tombstones WHERE source_type='memory' AND source_id=?",
+                (memory,),
+            ).fetchone()
+        ) == (2, 1)
+        assert tuple(
+            db.execute(
+                "SELECT source_id,source_version,state FROM kb_sources WHERE source_key=?",
+                ("memory:" + memory,),
+            ).fetchone()
+        ) == (memory, "2", "deleted")
+    with pytest.raises(SourceDeletedError):
+        kb.upsert_kb_source(
+            OWNER, memory, source_key="memory:" + memory, source_type="memory", source_version="3"
+        )
+    with pytest.raises(SourceDeletedError):
+        kb.upsert_kb_node(
+            OWNER,
+            "ghost",
+            "memory:" + memory,
+            retention_class="user_note",
+            body="undoprivatesecret",
+        )
+    kb.upsert_kb_source(OWNER, "safe", source_type="note")
+    for action in (
+        lambda: kb.upsert_kb_source(
+            OWNER, "safe", source_type="note", expected_kb_generation=generation
+        ),
+        lambda: kb.upsert_kb_node(OWNER, "stale", "safe", expected_kb_generation=generation),
+    ):
+        with pytest.raises(VersionConflictError):
+            action()
+    for action in (
+        lambda: kb.upsert_kb_source(
+            OWNER, "safe", source_type="note", source_refs=["memory:" + memory]
+        ),
+        lambda: kb.upsert_kb_node(OWNER, "refghost", "safe", source_refs=["memory:" + memory]),
+    ):
+        with pytest.raises(SourceDeletedError):
+            action()
+
+
+@pytest.mark.parametrize(
+    "old,new", [("1", "2"), ("v1", "v2"), ("1.9.9", "2.0.0"), ("v2.0.0-rc.1", "v2.0.0")]
+)
+def test_source_version_monotonicity_and_node_compare_and_swap(kb, old, new):
+    source(kb, source_version=old)
+    kb.upsert_kb_node(
+        OWNER, "versioned", source_key=REPORT, source_version=old, body="oldversionsecret"
+    )
+    source(kb, source_version=new, expected_source_version=old)
+    for action in (
+        lambda: source(kb, source_version=old),
+        lambda: source(kb, source_version=new, expected_source_version=old),
+        lambda: kb.upsert_kb_node(
+            OWNER, "versioned", REPORT, source_version=old, body="staleoverwrite"
+        ),
+        lambda: kb.upsert_kb_node(
+            OWNER, "versioned", REPORT, source_version=new, expected_source_version=old
+        ),
+        lambda: kb.upsert_kb_node(OWNER, "versioned", source_key=REPORT),
+    ):
+        with pytest.raises(VersionConflictError):
+            action()
+    kb.upsert_kb_node(
+        OWNER,
+        "versioned",
+        source_key=REPORT,
+        source_version=new,
+        expected_source_version=new,
+        body="currentversion",
+    )
+    assert kb.search_kb_nodes(OWNER, "currentversion")
+
+
+@pytest.mark.parametrize(
+    "cutoff", [None, 0, -1, float("nan"), float("inf"), -float("inf"), True, "1800000001"]
+)
+def test_reports_require_authoritative_finite_cutoff(kb, cutoff):
+    with pytest.raises(ValueError, match="report sources require a finite readable_until cutoff"):
+        kb.upsert_kb_source(OWNER, REPORT, readable_until=cutoff)
+
+
+def test_corrupt_null_report_cutoff_denies_all_excerpt_paths(kb):
+    session = prepare_archive(kb)
+    note(kb)
+    archive_inactive_sessions(kb, OWNER)
+    with kb.transaction(OWNER) as db:
+        db.execute("UPDATE kb_sources SET readable_until=NULL WHERE source_key=?", (REPORT,))
+    assert not kb.search_kb_nodes(OWNER, "excerptsecret")
+    with pytest.raises(SourceArchivedError):
+        kb.upsert_kb_node(OWNER, "invalidcutoff", REPORT, body="excerptsecret")
+    with pytest.raises(SourceArchivedError):
+        note(kb, 2)
+    assert "coldexcerptsecret" not in json.dumps(load_cold_session(kb, OWNER, session))
+    assert sweep_expired_reports(kb, OWNER) == 1
+    assert fts_count(kb, "excerptsecret") == 0
+    assert kb.verify_fts_integrity(OWNER)
+    for kind in ("note", "session", "memory", "public_daily"):
+        kb.upsert_kb_source(OWNER, kind, source_type=kind)
+
+
+def test_node_self_fk_cascades_subtree_refs_and_vacuum_preserves_fts(kb):
+    source(kb)
+    for name, parent in [("gap", None), ("root", None), ("child", "root"), ("grandchild", "child")]:
+        kb.upsert_kb_node(OWNER, name, REPORT, parent_node_id=parent, body=name + "secret")
+    with pytest.raises(ValueError, match="cycle"):
+        kb.upsert_kb_node(OWNER, "root", REPORT, parent_node_id="grandchild")
+    kb.delete_kb_node(OWNER, "gap")
+    with kb.connection(OWNER) as db:
+        before = [tuple(r) for r in db.execute("SELECT id,node_id FROM kb_nodes ORDER BY id")]
+        db.execute("VACUUM")
+        assert [
+            tuple(r) for r in db.execute("SELECT id,node_id FROM kb_nodes ORDER BY id")
+        ] == before
+        assert any(
+            r[2:5] == ("kb_nodes", "parent_id", "id") and r[6] == "CASCADE"
+            for r in db.execute("PRAGMA foreign_key_list(kb_nodes)")
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO agent_kb_meta VALUES(2,?,1,1,0)", (OTHER,))
+        db.execute("PRAGMA recursive_triggers=OFF")
+    assert kb.verify_fts_integrity(OWNER)
+    kb.delete_kb_node(OWNER, "root")
+    with kb.connection(OWNER) as db:
+        assert db.execute("SELECT count(*) FROM kb_nodes").fetchone()[0] == 0
+        assert (
+            db.execute(
+                "SELECT count(*) FROM agent_source_refs WHERE target_type='node'"
+            ).fetchone()[0]
+            == 0
+        )
+    for text in ("rootsecret", "childsecret", "grandchildsecret"):
+        assert fts_count(kb, text) == 0
+    assert kb.verify_fts_integrity(OWNER)
+
+
+@pytest.mark.parametrize(
+    "operation", ["delete", "undo", "note", "expire", "purge", "archive", "replay"]
+)
+def test_deleted_private_terms_erased_from_fts_shadow_blocks(kb, operation):
+    secret = "zzuniqueforgottenprivatebytes"
+    source(kb, readable_until=NOW + 1)
+    if operation == "undo":
+        session = kb.create_session(OWNER)
+        memory = kb.propose_memory(OWNER, session, secret)
+        kb.confirm_memory(OWNER, memory)
+    elif operation == "note":
+        created = note(kb, highlight_text=secret, note_markdown="")
+    elif operation == "archive":
+        session = kb.create_session(OWNER, now=NOW - 181 * 86400)
+        kb.upsert_kb_source(OWNER, "sessiondetail", source_type="session")
+        kb.upsert_kb_node(OWNER, "erase", "sessiondetail", body=secret, session_id=session)
+    else:
+        kb.upsert_kb_node(OWNER, "erase", REPORT, body=secret)
+    with kb.connection(OWNER) as db:
+        assert db.execute("PRAGMA secure_delete").fetchone()[0] == 1
+        assert any(
+            secret.encode() in bytes(r[0])
+            for r in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+    if operation == "delete":
+        kb.delete_kb_node(OWNER, "erase")
+    elif operation == "undo":
+        kb.undo_memory(OWNER, memory)
+    elif operation == "note":
+        kb.delete_highlight_note(OWNER, created["note_id"], version=2)
+    elif operation == "expire":
+        apply_report_cold_archive(kb, OWNER, REPORT, now=NOW + 1)
+    elif operation == "archive":
+        archive_inactive_sessions(kb, OWNER)
+    elif operation == "replay":
+        cold_module._append_private_journal(kb, OWNER, REPORT, NOW)
+        replay_private_deletion_journal(kb, OWNER)
+    else:
+        purge_deleted_report(kb, OWNER, REPORT)
+    with kb.connection(OWNER) as db:
+        assert all(
+            secret.encode() not in bytes(r[0])
+            for r in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+    assert not kb.search_kb_nodes(OWNER, secret) and kb.verify_fts_integrity(OWNER)
+
+
+def test_delete_note_cross_resolves_both_identifiers(kb):
+    source(kb)
+    first = note(kb)
+    second = note(kb, external_note_id="another")
+    for supplied in [str(uuid4()), second["note_id"]]:
+        with pytest.raises(VersionConflictError):
+            kb.delete_highlight_note(
+                OWNER, supplied, source_app="reader", external_note_id="external-1", version=2
+            )
+    with kb.connection(OWNER) as db:
+        assert (
+            db.execute("SELECT count(*) FROM highlight_notes WHERE deleted_at IS NULL").fetchone()[
+                0
+            ]
+            == 2
+        )
+    assert kb.search_kb_nodes(OWNER, "notesecret")
+    assert (
+        kb.delete_highlight_note(
+            OWNER, first["note_id"], source_app="reader", external_note_id="external-1", version=2
+        )["result_code"]
+        == "deleted"
+    )
+
+
+def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, monkeypatch):
+    pools = [UserKBConnectionPool(tmp_path), UserKBConnectionPool(tmp_path)]
+    barrier = threading.Barrier(2)
+    regular = kb_module._regular_file
+
+    def simultaneous(directory, name, flags, **kwargs):
+        fd = regular(directory, name, flags, **kwargs)
+        if name == "agent_kb.sqlite3" and flags & os.O_CREAT:
+            barrier.wait(timeout=10)
+        return fd
+
+    monkeypatch.setattr(kb_module, "_regular_file", simultaneous)
+
+    def opened(pool):
+        with pool.acquire(OWNER) as db:
+            return tuple(
+                db.execute(
+                    "SELECT singleton,owner_user_id,schema_version FROM agent_kb_meta"
+                ).fetchone()
+            )
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            assert list(threads.map(opened, pools)) == [(1, OWNER, 1)] * 2
+    finally:
+        for pool in pools:
+            pool.close_all()
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_existing_loose_private_sidecar_is_never_chmodded(tmp_path, suffix):
+    pool = UserKBConnectionPool(tmp_path)
+    with pool.acquire(OWNER):
+        pass
+    pool.close_all()
+    sidecar = tmp_path / "private-agents" / OWNER / ("agent_kb.sqlite3" + suffix)
+    sidecar.write_bytes(b"preexisting")
+    sidecar.chmod(0o644)
+    other = UserKBConnectionPool(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="0600"):
+            with other.acquire(OWNER):
+                pass
+        assert stat.S_IMODE(sidecar.stat().st_mode) == 0o644
+        assert sidecar.read_bytes() == b"preexisting"
+    finally:
+        other.close_all()
+
+
+def test_report_summary_budget_is_cumulative_at_ingest_and_cleanup(kb):
+    source(kb, readable_until=NOW + 1)
+    for name in ("a", "b"):
+        kb.upsert_kb_node(OWNER, name, REPORT, retention_class="user_summary", body=name * 600)
+    with pytest.raises(ValueError, match="summary budget"):
+        kb.upsert_kb_node(OWNER, "c", REPORT, retention_class="user_summary", body="overflow")
+    with pytest.raises(ValueError, match="summary budget"):
+        kb.upsert_kb_node(OWNER, "a", REPORT, retention_class="user_summary", body="a" * 601)
+    kb.upsert_kb_source(OWNER, "alias", source_type="note")
+    with pytest.raises(ValueError, match="summary budget"):
+        kb.upsert_kb_node(
+            OWNER,
+            "alias-summary",
+            "alias",
+            source_refs=[REPORT],
+            retention_class="user_summary",
+            body="overflow",
+        )
+    with kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET body=body||?,search_text=search_text||? WHERE node_id='b'",
+            ("legacyoversummary" * 100, " legacyoversummary"),
+        )
+    sweep_expired_reports(kb, OWNER, now=NOW + 1)
+    with kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT sum(length(body)+length(title)) FROM kb_nodes WHERE retention_class='user_summary'"
+            ).fetchone()[0]
+            <= 1200
+        )
+        assert all(
+            b"legacyoversummary" not in bytes(r[0])
+            for r in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+    assert kb.verify_fts_integrity(OWNER)
+
+
+def test_true_33_user_concurrent_pool_saturation(tmp_path):
+    pool = UserKBConnectionPool(tmp_path, acquire_timeout=0.1)
+    owners = [str(uuid4()) for _ in range(33)]
+    ready, release = threading.Barrier(33), threading.Event()
+
+    def hold(owner):
+        with pool.acquire(owner):
+            ready.wait(timeout=30)
+            assert release.wait(30)
+
+    try:
+        with ThreadPoolExecutor(max_workers=33) as threads:
+            futures = [threads.submit(hold, owner) for owner in owners[:32]]
+            try:
+                ready.wait(timeout=30)
+                assert pool.stats()["open_count"] == pool.stats()["in_use_count"] == 32
+                with pytest.raises(ConnectionPoolExhaustedError):
+                    with pool.acquire(owners[32]):
+                        pass
+            finally:
+                release.set()
+            for future in futures:
+                future.result(timeout=10)
+        with pool.acquire(owners[32]):
+            assert pool.stats()["open_count"] == 32
+    finally:
+        pool.close_all()
+
+
+@pytest.mark.parametrize(
+    "provenance", ["session", "message", "memory", "node", "notepad", "tool", "event", "turn"]
+)
+def test_deleted_report_session_titles_cannot_reappear_in_cold_or_l1(kb, provenance):
+    old = NOW - 181 * 86400
+    source(kb, now=old)
+    session = kb.create_session(
+        OWNER, title="taintedtitlesecret", summary="taintedsummarysecret", now=old
+    )
+    turn = kb.create_turn(OWNER, session, state="completed", now=old)
+    message = kb.append_message(OWNER, session, "taintedmessagesecret", turn_id=turn, now=old)
+    memory = kb.propose_memory(OWNER, session, "taintedmemorysecret", now=old)
+    kb.upsert_kb_node(
+        OWNER, "taintednode", REPORT, session_id=session, body="taintednodesecret", now=old
+    )
+    with kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_source_refs")
+        db.execute(
+            "INSERT INTO agent_tool_calls VALUES('tool',?,'read','{}',?,'[]',?)",
+            (turn, json.dumps({"text": "taintedtoolsecret"}), old),
+        )
+        db.execute(
+            "INSERT INTO agent_turn_events VALUES(?,1,'message.delta',?,'[]',?)",
+            (turn, json.dumps({"text": "taintedeventsecret"}), old),
+        )
+        targets = dict(
+            session=session,
+            message=message,
+            memory=memory,
+            node="taintednode",
+            notepad=session,
+            tool="tool",
+            event=turn + ":1",
+            turn=turn,
+        )
+        if provenance == "notepad":
+            db.execute(
+                "UPDATE agent_sessions SET notepad_json=? WHERE session_id=?",
+                (json.dumps({"report": REPORT, "text": "taintednotepadsecret"}), session),
+            )
+        else:
+            db.execute(
+                "INSERT INTO agent_source_refs VALUES(?,?,?)",
+                (REPORT, provenance, targets[provenance]),
+            )
+        # Remove the node's primary provenance except in its dedicated case.
+        if provenance != "node":
+            db.execute("DELETE FROM kb_nodes")
+    purge_deleted_report(kb, OWNER, REPORT)
+    with kb.connection(OWNER) as db:
+        assert tuple(
+            db.execute(
+                "SELECT title,summary,notepad_json FROM agent_sessions WHERE session_id=?",
+                (session,),
+            ).fetchone()
+        ) == ("", "", "{}")
+        assert db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type='session' AND target_id=?",
+            (REPORT, session),
+        ).fetchone()
+    assert archive_inactive_sessions(kb, OWNER) == 1
+    raw = gzip.decompress(cold_path(kb, session).read_bytes()).decode()
+    assert "tainted" not in raw
+    assert not kb.search_kb_nodes(OWNER, "taintedtitlesecret")
+    with kb.connection(OWNER) as db:
+        assert not db.execute("SELECT 1 FROM kb_nodes WHERE kind='session_summary'").fetchone()
+    assert kb.verify_fts_integrity(OWNER)
+
+
+def test_cold_directory_creation_and_publication_are_fsynced_before_db_pointer(kb, monkeypatch):
+    events = []
+    mkdir, fsync, replace = os.mkdir, os.fsync, os.replace
+
+    def made(name, mode=0o777, *, dir_fd=None):
+        result = mkdir(name, mode, dir_fd=dir_fd)
+        if dir_fd is not None:
+            events.append(("mkdir", name, os.readlink(f"/proc/self/fd/{dir_fd}")))
+        return result
+
+    def synced(fd):
+        events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+        return fsync(fd)
+
+    def replaced(src, dst, **kwargs):
+        result = replace(src, dst, **kwargs)
+        events.append(("replace", dst, os.readlink(f"/proc/self/fd/{kwargs['dst_dir_fd']}")))
+        return result
+
+    monkeypatch.setattr(kb_module.os, "mkdir", made)
+    monkeypatch.setattr(kb_module.os, "fsync", synced)
+    monkeypatch.setattr(cold_module.os, "replace", replaced)
+    session = prepare_archive(kb)
+    with kb.connection(OWNER) as db:
+        db.set_trace_callback(lambda sql: events.append(("sql", sql)))
+    archive_inactive_sessions(kb, OWNER)
+    purge_deleted_report(kb, OWNER, REPORT)
+    with kb.connection(OWNER) as db:
+        db.set_trace_callback(None)
+    names = {e[1] for e in events if e[0] == "mkdir"}
+    assert {"private-agents", OWNER, "cold", "sessions", ".rewrite-intents"} <= names
+    assert any(e[0] == "mkdir" and e[1].startswith("2027-") for e in events)
+    for i, event in enumerate(events):
+        if event[0] == "mkdir":
+            assert events[i + 1] == ("fsync", event[2])
+        if event[0] == "replace" and event[1].endswith(".jsonl.gz"):
+            assert events[i + 1] == ("fsync", event[2])
+            next_update = next(
+                j
+                for j in range(i + 1, len(events))
+                if events[j][0] == "sql" and "UPDATE agent_sessions SET cold_" in events[j][1]
+            )
+            assert i + 1 < next_update
+            assert any(e[0] == "fsync" and e[1].endswith(".tmp") for e in events[:i])
+    assert "coldexcerptsecret" not in gzip.decompress(cold_path(kb, session).read_bytes()).decode()
+
+
+@pytest.mark.parametrize("point", ["before_replace", "after_replace", "tampered"])
+def test_durable_cold_rewrite_intent_recovers_or_rejects_tampering(kb, monkeypatch, point):
+    session = prepare_archive(kb)
+    archive_inactive_sessions(kb, OWNER)
+    path = cold_path(kb, session)
+    old_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    replace = os.replace
+
+    def interrupted(src, dst, **kwargs):
+        archive = str(dst).endswith(".jsonl.gz")
+        if archive and point == "before_replace":
+            raise RuntimeError("simulated process death")
+        result = replace(src, dst, **kwargs)
+        if archive:
+            os.fsync(kwargs["dst_dir_fd"])
+            raise RuntimeError("simulated process death")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cold_module.os, "replace", interrupted)
+        with pytest.raises(RuntimeError, match="simulated process death"):
+            purge_deleted_report(kb, OWNER, REPORT)
+    intent_path = path.parents[2] / ".rewrite-intents" / (session + ".json")
+    intent = json.loads(intent_path.read_text())
+    assert intent["old_sha256"] == old_hash
+    with kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?", (session,)
+            ).fetchone()[0]
+            == old_hash
+        )
+    if point == "tampered":
+        path.write_bytes(b"third-unrecognized-hash")
+        with pytest.raises(ColdArchiveError, match="SHA-256 mismatch"):
+            replay_private_deletion_journal(kb, OWNER)
+        with pytest.raises(ColdArchiveError):
+            load_cold_session(kb, OWNER, session)
+        assert intent_path.exists()
+    else:
+        assert replay_private_deletion_journal(kb, OWNER) == 1
+        assert not intent_path.exists()
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == intent["new_sha256"]
+        assert "coldexcerptsecret" not in json.dumps(load_cold_session(kb, OWNER, session))
+        assert "coldexcerptsecret" not in gzip.decompress(path.read_bytes()).decode()
+
+
+def test_report_key_alias_cannot_bypass_identity_budget_or_deletion(kb):
+    key = "report:" + REPORT
+    kb.upsert_kb_source(OWNER, REPORT, source_key=key, readable_until=NOW + 1)
+    with pytest.raises(VersionConflictError):
+        kb.upsert_kb_source(OWNER, REPORT, source_key="another-key", readable_until=NOW + 1)
+    kb.upsert_kb_node(
+        OWNER, "alias-excerpt", source_key=key, source_version="1", body="aliasexcerptsecret"
+    )
+    session = kb.create_session(
+        OWNER, title="aliastitlesecret", summary="aliassummarysecret", now=NOW - 181 * 86400
+    )
+    with kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET notepad_json=? WHERE session_id=?",
+            (json.dumps({"report_id": REPORT}), session),
+        )
+    assert apply_report_cold_archive(kb, OWNER, REPORT, now=NOW + 1)
+    purge_deleted_report(kb, OWNER, REPORT)
+    with pytest.raises(SourceDeletedError):
+        kb.upsert_kb_source(OWNER, REPORT, source_key="yet-another-key", readable_until=NOW + 100)
+    with kb.connection(OWNER) as db:
+        assert tuple(
+            db.execute(
+                "SELECT title,summary FROM agent_sessions WHERE session_id=?", (session,)
+            ).fetchone()
+        ) == ("", "")
+    assert archive_inactive_sessions(kb, OWNER) == 1
+    assert "alias" not in gzip.decompress(cold_path(kb, session).read_bytes()).decode()
+    assert replay_private_deletion_journal(kb, OWNER) == 1
+    assert not kb.search_kb_nodes(OWNER, "aliasexcerptsecret")
+
+
+def test_summary_budget_counts_text_after_embedded_nul(kb):
+    source(kb)
+    kb.upsert_kb_node(
+        OWNER, "nul-summary", REPORT, retention_class="user_summary", body="\x00" + "私" * 1199
+    )
+    with pytest.raises(ValueError, match="summary budget"):
+        kb.upsert_kb_node(
+            OWNER, "overflow-summary", REPORT, retention_class="user_summary", body="overflow"
+        )
 
 
 def test_epoch_floor_after_restoring_older_backup(control, tmp_path):

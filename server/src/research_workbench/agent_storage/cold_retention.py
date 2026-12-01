@@ -19,7 +19,9 @@ from .user_kb_store import (
     MAX_RETAINED_SUMMARY_CHARS,
     _json,
     _private_child,
+    _rebuild_fts,
     _regular_file,
+    _report_unreadable,
     build_search_text,
     private_user_directory,
     validate_strict_user_id,
@@ -41,6 +43,8 @@ class PrivateJournalError(ValueError):
 
 
 def _references(value, source_id):
+    if isinstance(source_id, set):
+        return any(_references(value, source) for source in source_id)
     if isinstance(value, str):
         return source_id in value
     if isinstance(value, dict):
@@ -54,10 +58,32 @@ def _linked_nodes(db, report_id):
     return [
         r[0]
         for r in db.execute(
-            "SELECT node_id FROM kb_nodes WHERE source_id=? OR node_id IN (SELECT target_id FROM agent_source_refs WHERE source_id=? AND target_type='node')",
+            "SELECT node_id FROM kb_nodes WHERE source_id=? OR node_id IN (SELECT target_id FROM agent_source_refs WHERE source_id=? AND target_type='node') ORDER BY node_id",
             (report_id, report_id),
         )
     ]
+
+
+def _tainted_sessions(db, report_id, refs):
+    sessions = {target for kind, target in refs if kind in {"session", "notepad"}}
+    turns = {r["turn_id"]: r["session_id"] for r in db.execute("SELECT * FROM agent_turns")}
+    for table, kind, identity in (
+        ("agent_sessions", "session", "session_id"),
+        ("agent_messages", "message", "message_id"),
+        ("agent_memories", "memory", "memory_id"),
+        ("kb_nodes", "node", "node_id"),
+        ("agent_turns", "turn", "turn_id"),
+        ("agent_tool_calls", "tool", "call_id"),
+        ("agent_turn_events", "event", "turn_id"),
+    ):
+        for row in db.execute(f"SELECT * FROM {table}"):
+            row = dict(row)
+            target = f"{row['turn_id']}:{row['seq']}" if kind == "event" else row[identity]
+            if (kind, target) in refs or _references(row, report_id):
+                session = row.get("session_id") or turns.get(row.get("turn_id"))
+                if session:
+                    sessions.add(session)
+    return sessions
 
 
 def _scrub_hot(kb_store, db, report_id, now, *, deleted):
@@ -68,15 +94,30 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             "SELECT target_type,target_id FROM agent_source_refs WHERE source_id=?", (report_id,)
         )
     }
+    raw_id = db.execute(
+        "SELECT source_id FROM kb_sources WHERE source_key=?", (report_id,)
+    ).fetchone()[0]
+    identities = {report_id, raw_id}
+    sessions = _tainted_sessions(db, identities, refs)
+    turns = {
+        r[0] for r in db.execute("SELECT turn_id,session_id FROM agent_turns") if r[1] in sessions
+    }
+    # Keep a content-free lineage edge even after the detailed provenance is purged.
+    for session in sessions:
+        db.execute(
+            "INSERT OR IGNORE INTO agent_source_refs VALUES(?,'session',?)", (report_id, session)
+        )
+        if deleted:
+            db.execute(
+                "UPDATE agent_sessions SET title='',summary='',notepad_json='{}' WHERE session_id=?",
+                (session,),
+            )
+            db.execute("UPDATE kb_sources SET title='' WHERE source_key=?", ("session:" + session,))
     for row in db.execute("SELECT * FROM agent_memories").fetchall():
-        if ("memory", row["memory_id"]) in refs or _references(row["source_refs_json"], report_id):
+        if ("memory", row["memory_id"]) in refs or _references(row["source_refs_json"], identities):
             kb_store._undo_memory(db, row["memory_id"], now)
     for row in db.execute("SELECT session_id,notepad_json FROM agent_sessions").fetchall():
-        if deleted and ("session", row["session_id"]) in refs:
-            db.execute(
-                "UPDATE agent_sessions SET summary='' WHERE session_id=?", (row["session_id"],)
-            )
-        if ("notepad", row["session_id"]) in refs or _references(row["notepad_json"], report_id):
+        if ("notepad", row["session_id"]) in refs or _references(row["notepad_json"], identities):
             db.execute(
                 "UPDATE agent_sessions SET notepad_json='{}' WHERE session_id=?",
                 (row["session_id"],),
@@ -86,7 +127,11 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 (row["session_id"],),
             )
     for row in db.execute("SELECT * FROM agent_messages").fetchall():
-        if ("message", row["message_id"]) in refs or _references(dict(row), report_id):
+        if (
+            row["session_id"] in sessions
+            or ("message", row["message_id"]) in refs
+            or _references(dict(row), identities)
+        ):
             db.execute(
                 "UPDATE agent_messages SET body='',source_refs_json='[]' WHERE message_id=?",
                 (row["message_id"],),
@@ -97,7 +142,11 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             )
     for row in db.execute("SELECT * FROM agent_turn_events").fetchall():
         target = f"{row['turn_id']}:{row['seq']}"
-        if ("event", target) in refs or _references(dict(row), report_id):
+        if (
+            row["turn_id"] in turns
+            or ("event", target) in refs
+            or _references(dict(row), identities)
+        ):
             db.execute(
                 "UPDATE agent_turn_events SET payload_json='{}',source_refs_json='[]' WHERE turn_id=? AND seq=?",
                 (row["turn_id"], row["seq"]),
@@ -106,7 +155,11 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "DELETE FROM agent_source_refs WHERE target_type='event' AND target_id=?", (target,)
             )
     for row in db.execute("SELECT * FROM agent_tool_calls").fetchall():
-        if ("tool", row["call_id"]) in refs or _references(dict(row), report_id):
+        if (
+            row["turn_id"] in turns
+            or ("tool", row["call_id"]) in refs
+            or _references(dict(row), identities)
+        ):
             db.execute(
                 "UPDATE agent_tool_calls SET input_json='{}',output_json='{}',source_refs_json='[]' WHERE call_id=?",
                 (row["call_id"],),
@@ -133,19 +186,33 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 (now, note["note_id"]),
             )
     db.execute(
-        "UPDATE kb_ingest_outbox SET state='cancelled',error_code=? WHERE source_id=? AND (? OR operation='upsert') AND state IN ('pending','running')",
-        ("source_deleted" if deleted else "source_archived", report_id, int(deleted)),
+        "UPDATE kb_ingest_outbox SET state='cancelled',error_code=? WHERE source_id IN (?,?) AND (? OR operation='upsert') AND state IN ('pending','running')",
+        ("source_deleted" if deleted else "source_archived", report_id, raw_id, int(deleted)),
     )
+    if deleted:
+        for session in sessions:
+            kb_store._delete_nodes(
+                db,
+                [
+                    r[0]
+                    for r in db.execute(
+                        "SELECT node_id FROM kb_nodes WHERE session_id=? AND memory_id IS NULL AND note_id IS NULL",
+                        (session,),
+                    )
+                ],
+            )
 
 
 def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
     now = kb_store._now(now)
     with kb_store.transaction(owner_user_id) as db:
         source = db.execute(
-            "SELECT * FROM kb_sources WHERE source_id=? AND source_type='report'", (report_id,)
+            "SELECT * FROM kb_sources WHERE (source_key=? OR source_id=?) AND source_type='report'",
+            (report_id, report_id),
         ).fetchone()
         if source is None:
             return False
+        report_id = source["source_key"]
         if (
             source["state"] == "deleted"
             or db.execute(
@@ -154,31 +221,38 @@ def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
             ).fetchone()
         ):
             return False
-        if source["readable_until"] is None or now < source["readable_until"]:
+        if not _report_unreadable(source, now):
             return False
         if source["state"] == "blocked":
             return False  # retention must never turn a denied source into a readable one
         db.execute(
-            "UPDATE kb_sources SET state='summary_only',title=?,updated_at=? WHERE source_id=?",
+            "UPDATE kb_sources SET state='summary_only',title=?,updated_at=? WHERE source_key=?",
             (report_id, now, report_id),
         )
+        remaining = MAX_RETAINED_SUMMARY_CHARS
         for node_id in _linked_nodes(db, report_id):
             node = db.execute("SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)).fetchone()
+            if node is None:
+                continue  # A preceding parent deletion cascaded to this node.
             if node["retention_class"] == "source_excerpt":
                 kb_store._delete_nodes(db, [node_id])
                 continue
             body = node["body"]
+            title = report_id if node["retention_class"] == "metadata" else node["title"][:256]
             if node["retention_class"] == "user_summary":
-                body = body[:MAX_RETAINED_SUMMARY_CHARS]
+                title = title[:remaining]
+                remaining -= len(title)
+                body = body[:remaining]
+                remaining -= len(body)
             elif node["retention_class"] == "metadata":
                 body = ""
             # Never reuse the old search_text; its producer may have included excerpts.
-            title = report_id if node["retention_class"] == "metadata" else node["title"][:256]
             db.execute(
                 "UPDATE kb_nodes SET title=?,body=?,search_text=?,updated_at=? WHERE node_id=?",
                 (title, body, build_search_text(title + " " + body), now, node_id),
             )
         _scrub_hot(kb_store, db, report_id, now, deleted=False)
+        _rebuild_fts(db)
         kb_store._bump(db, generation=True)
     _rewrite_cold_sessions(kb_store, owner_user_id, report_id, now=now)
     return True
@@ -190,7 +264,7 @@ def sweep_expired_reports(kb_store, owner_user_id, *, now=None):
         reports = [
             r[0]
             for r in db.execute(
-                "SELECT source_id FROM kb_sources WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND readable_until<=?",
+                "SELECT source_key FROM kb_sources WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND (readable_until IS NULL OR readable_until<=? OR readable_until>1.7976931348623157e308)",
                 (now,),
             )
         ]
@@ -253,25 +327,34 @@ def purge_deleted_report(
 ):
     now = kb_store._now(now)
     # Open and verify ownership before touching the independent journal.
-    with kb_store.connection(owner_user_id):
-        pass
+    with kb_store.connection(owner_user_id) as db:
+        source = db.execute(
+            "SELECT source_key,source_id FROM kb_sources WHERE source_type='report' AND (source_key=? OR source_id=?)",
+            (report_id, report_id),
+        ).fetchone()
+    raw_id = source[1] if source else report_id
+    report_id = source[0] if source else report_id
     if write_private_journal:
-        _append_private_journal(kb_store, owner_user_id, report_id, now)
+        _append_private_journal(kb_store, owner_user_id, raw_id, now)
     # Commit denial separately: partial cleanup can never expose stale search results.
     with kb_store.transaction(owner_user_id) as db:
         db.execute(
             "INSERT INTO kb_tombstones VALUES('report',?,1,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET permanently_blocked=1",
-            (report_id, now),
+            (raw_id, now),
         )
         db.execute(
-            "INSERT INTO kb_sources VALUES(?,'report',1,NULL,'','deleted',NULL,?,?) ON CONFLICT(source_id) DO UPDATE SET state='deleted',title='',updated_at=excluded.updated_at",
-            (report_id, now, now),
+            "INSERT INTO kb_sources VALUES(?,?,'report','1',NULL,'','deleted',NULL,?,?) ON CONFLICT(source_key) DO UPDATE SET state='deleted',title='',updated_at=excluded.updated_at",
+            (report_id, raw_id, now, now),
         )
         kb_store._bump(db, generation=True)
     with kb_store.transaction(owner_user_id) as db:
-        kb_store._delete_nodes(db, _linked_nodes(db, report_id))
         _scrub_hot(kb_store, db, report_id, now, deleted=True)
-        db.execute("DELETE FROM agent_source_refs WHERE source_id=?", (report_id,))
+        kb_store._delete_nodes(db, _linked_nodes(db, report_id))
+        db.execute(
+            "DELETE FROM agent_source_refs WHERE source_id=? AND target_type!='session'",
+            (report_id,),
+        )
+        _rebuild_fts(db)
         kb_store._bump(db, generation=True)
     _rewrite_cold_sessions(kb_store, owner_user_id, report_id, now=now)
     return True
@@ -279,8 +362,8 @@ def purge_deleted_report(
 
 def replay_private_deletion_journal(kb_store, owner_user_id):
     validate_strict_user_id(owner_user_id)
-    with kb_store.connection(owner_user_id):
-        pass
+    with kb_store.connection(owner_user_id), _cold_operations_lock(kb_store, owner_user_id):
+        _reconcile_rewrites(kb_store, owner_user_id)
     facts = []
     try:
         with _journal(kb_store, owner_user_id, create=False) as fd:
@@ -398,7 +481,7 @@ def _remove_unreferenced_archives(kb_store, owner, db):
             os.close(cold)
 
 
-def _write_archive(kb_store, owner, key, records):
+def _stage_archive(kb_store, owner, key, records):
     with _cold_directory(kb_store, owner, key, create=True) as (directory, filename):
         temporary = filename + "." + uuid4().hex + ".tmp"
         try:
@@ -421,14 +504,162 @@ def _write_archive(kb_store, owner, key, records):
                     raise ColdArchiveError("cold session exceeds compressed limit")
                 while block := stream.read(65536):
                     sha.update(block)
-            os.replace(temporary, filename, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
-            return sha.hexdigest()
+            return temporary, sha.hexdigest()
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+            raise
+
+
+def _write_archive(kb_store, owner, key, records):
+    temporary, sha = _stage_archive(kb_store, owner, key, records)
+    with _cold_directory(kb_store, owner, key) as (directory, filename):
+        os.replace(temporary, filename, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    return sha
+
+
+@contextmanager
+def _intent_directory(kb_store, owner, *, create=False):
+    with private_user_directory(kb_store.data_dir, owner) as user_dir:
+        cold = _private_child(user_dir, "cold", create=create)
+        try:
+            intents = _private_child(cold, ".rewrite-intents", create=create)
+            try:
+                yield intents
+            finally:
+                os.close(intents)
+        finally:
+            os.close(cold)
+
+
+def _write_intent(kb_store, owner, intent):
+    with _intent_directory(kb_store, owner, create=True) as directory:
+        temporary = uuid4().hex + ".tmp"
+        fd = _regular_file(directory, temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write((_json(intent) + "\n").encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(
+                temporary,
+                intent["session_id"] + ".json",
+                src_dir_fd=directory,
+                dst_dir_fd=directory,
+            )
+            os.fsync(directory)
         finally:
             try:
                 os.unlink(temporary, dir_fd=directory)
             except FileNotFoundError:
                 pass
+
+
+def _archive_hash(directory, name):
+    fd = _regular_file(directory, name, os.O_RDONLY)
+    with os.fdopen(fd, "rb") as stream:
+        if os.fstat(stream.fileno()).st_size > 16 * 1024 * 1024:
+            raise ColdArchiveError("compressed byte limit exceeded")
+        sha = hashlib.sha256()
+        while block := stream.read(65536):
+            sha.update(block)
+        return sha.hexdigest()
+
+
+def _finish_rewrite(kb_store, owner, intent):
+    key = intent["cold_storage_key"]
+    with kb_store.transaction(owner) as writer:
+        row = writer.execute(
+            "SELECT cold_storage_key,cold_sha256 FROM agent_sessions WHERE session_id=?",
+            (intent["session_id"],),
+        ).fetchone()
+        if (
+            row is None
+            or row[0] != key
+            or row[1] not in {intent["old_sha256"], intent["new_sha256"]}
+        ):
+            raise ColdArchiveError("rewrite intent conflicts with database")
+        with _cold_directory(kb_store, owner, key) as (directory, filename):
+            actual = _archive_hash(directory, filename)
+            if actual == intent["old_sha256"] and actual != intent["new_sha256"]:
+                if _archive_hash(directory, intent["staged_name"]) != intent["new_sha256"]:
+                    raise ColdArchiveError("rewrite staging SHA-256 mismatch")
+                os.replace(
+                    intent["staged_name"], filename, src_dir_fd=directory, dst_dir_fd=directory
+                )
+                os.fsync(directory)
+            elif actual != intent["new_sha256"]:
+                raise ColdArchiveError("cold archive SHA-256 mismatch during rewrite recovery")
+        writer.execute(
+            "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=? AND cold_sha256=?",
+            (intent["new_sha256"], intent["session_id"], intent["old_sha256"]),
+        )
+        kb_store._bump(writer)
+    # Only remove the durable recovery fact after the SQLite pointer commit.
+    with _cold_directory(kb_store, owner, key) as (directory, _):
+        try:
+            os.unlink(intent["staged_name"], dir_fd=directory)
+            os.fsync(directory)
+        except FileNotFoundError:
+            pass
+    with _intent_directory(kb_store, owner) as directory:
+        os.unlink(intent["session_id"] + ".json", dir_fd=directory)
+        os.fsync(directory)
+
+
+def _reconcile_rewrites(kb_store, owner):
+    # Caller holds the cross-process cold-operations lock. Do this before orphan
+    # cleanup, otherwise a recoverable staging file could be discarded.
+    try:
+        with _intent_directory(kb_store, owner) as directory:
+            intents = []
+            for name in sorted(os.listdir(directory)):
+                if not name.endswith(".json"):
+                    continue
+                try:
+                    validate_strict_user_id(name[:-5])
+                    fd = _regular_file(directory, name, os.O_RDONLY)
+                    with os.fdopen(fd, "rb") as stream:
+                        encoded = stream.read(16385)
+                    if len(encoded) > 16384:
+                        raise ValueError("oversized rewrite intent")
+                    intent = json.loads(encoded)
+                    if set(intent) != {
+                        "session_id",
+                        "cold_storage_key",
+                        "old_sha256",
+                        "new_sha256",
+                        "staged_name",
+                    }:
+                        raise ValueError("invalid rewrite intent fields")
+                    if intent["session_id"] != name[:-5] or not _COLD_KEY.fullmatch(
+                        intent["cold_storage_key"]
+                    ):
+                        raise ValueError("invalid rewrite identity")
+                    filename = intent["cold_storage_key"].rsplit("/", 1)[1]
+                    if filename != name[:-5] + ".jsonl.gz" or not re.fullmatch(
+                        re.escape(filename) + r"\.[0-9a-f]{32}\.tmp", intent["staged_name"]
+                    ):
+                        raise ValueError("invalid rewrite staging name")
+                    if any(
+                        not re.fullmatch(r"[0-9a-f]{64}", intent[k])
+                        for k in ("old_sha256", "new_sha256")
+                    ):
+                        raise ValueError("invalid rewrite digest")
+                    intents.append(intent)
+                except (ValueError, TypeError, KeyError, OSError) as exc:
+                    raise ColdArchiveError("invalid cold rewrite intent") from exc
+    except FileNotFoundError:
+        return
+    for intent in intents:
+        try:
+            _finish_rewrite(kb_store, owner, intent)
+        except OSError as exc:
+            raise ColdArchiveError("cold rewrite recovery file unavailable") from exc
 
 
 def _read_archive(
@@ -512,6 +743,7 @@ def _payload_records(db, session):
 
 def archive_inactive_sessions(kb_store, owner_user_id, *, now=None, inactive_seconds=180 * 86400):
     with kb_store.connection(owner_user_id) as db, _cold_operations_lock(kb_store, owner_user_id):
+        _reconcile_rewrites(kb_store, owner_user_id)
         _remove_unreferenced_archives(kb_store, owner_user_id, db)
         try:
             return _archive_inactive_sessions(
@@ -544,7 +776,12 @@ def _archive_inactive_sessions(kb_store, owner_user_id, *, now, inactive_seconds
                     "SELECT * FROM agent_sessions WHERE session_id=?", (session_id,)
                 ).fetchone()
                 generation = db.execute("SELECT change_seq FROM agent_kb_meta").fetchone()[0]
-                sha = _write_archive(kb_store, owner_user_id, key, _payload_records(db, session))
+                sha = _write_archive(
+                    kb_store,
+                    owner_user_id,
+                    key,
+                    _redact_records(db, list(_payload_records(db, session)), now),
+                )
             finally:
                 db.rollback()
             with kb_store.transaction(owner_user_id) as writer:
@@ -576,23 +813,35 @@ def _archive_inactive_sessions(kb_store, owner_user_id, *, now, inactive_seconds
                         (session_id,),
                     )
                 ]
+                denied = writer.execute(
+                    "SELECT 1 FROM agent_source_refs r JOIN kb_sources s ON s.source_key=r.source_id WHERE r.target_type='session' AND r.target_id=? AND (s.state IN ('deleted','blocked') OR EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.source_id=s.source_id AND t.permanently_blocked=1))",
+                    (session_id,),
+                ).fetchone()
                 writer.execute(
-                    "INSERT OR IGNORE INTO kb_sources VALUES(?,'session',1,?,?,'ready',NULL,?,?)",
-                    (source_id, current["study_id"], current["title"][:256], now, now),
+                    "INSERT OR IGNORE INTO kb_sources VALUES(?,?,'session','1',?,?,'ready',NULL,?,?)",
+                    (
+                        source_id,
+                        session_id,
+                        current["study_id"],
+                        "" if denied else current["title"][:256],
+                        now,
+                        now,
+                    ),
                 )
-                kb_store._node(
-                    writer,
-                    source_id + ":summary",
-                    source_id,
-                    level=1,
-                    kind="session_summary",
-                    retention_class="user_summary",
-                    title=current["title"],
-                    body=current["summary"] or "Archived session",
-                    session_id=session_id,
-                    now=now,
-                )
-                kb_store._refs(writer, session_sources, "node", source_id + ":summary", now)
+                if not denied:
+                    kb_store._node(
+                        writer,
+                        source_id + ":summary",
+                        source_id,
+                        level=1,
+                        kind="session_summary",
+                        retention_class="user_summary",
+                        title=current["title"],
+                        body=current["summary"] or "Archived session",
+                        session_id=session_id,
+                        source_refs=session_sources,
+                        now=now,
+                    )
                 detail_nodes = [
                     r[0]
                     for r in writer.execute(
@@ -616,7 +865,7 @@ def _redact_records(db, records, now, *, force_source=None):
     blocked.update(
         r[0]
         for r in db.execute(
-            "SELECT source_id FROM kb_sources WHERE state IN ('deleted','blocked','summary_only') OR readable_until<=?",
+            "SELECT source_key FROM kb_sources WHERE state IN ('deleted','blocked','summary_only') OR (source_type='report' AND readable_until IS NULL) OR readable_until<=?",
             (now,),
         )
     )
@@ -629,6 +878,14 @@ def _redact_records(db, records, now, *, force_source=None):
         if source in blocked:
             refs[(kind, target)] = True
     result = []
+    session_blocked = any(
+        record["table"] == "agent_sessions"
+        and (
+            ("session", record["row"].get("session_id")) in refs
+            or any(_references(record["row"], source) for source in blocked)
+        )
+        for record in records
+    )
     for record in records:
         row, table = dict(record["row"]), record["table"]
         if table == "agent_messages":
@@ -639,7 +896,7 @@ def _redact_records(db, records, now, *, force_source=None):
             target = ("tool", row.get("call_id"))
         else:
             target = ("notepad", row.get("session_id"))
-        if target in refs or any(_references(row, source) for source in blocked):
+        if session_blocked or target in refs or any(_references(row, source) for source in blocked):
             if table == "agent_messages":
                 row.update(body="", source_refs_json="[]")
             elif table == "agent_turn_events":
@@ -665,7 +922,8 @@ def load_cold_session(
 ):
     validate_strict_user_id(owner_user_id)
     validate_strict_user_id(session_id)
-    with kb_store.connection(owner_user_id) as db:
+    with kb_store.connection(owner_user_id) as db, _cold_operations_lock(kb_store, owner_user_id):
+        _reconcile_rewrites(kb_store, owner_user_id)
         session = kb_store._session(db, session_id, writable=False)
         if (
             session["archived_at"] is None
@@ -697,6 +955,7 @@ def load_cold_session(
 
 def _rewrite_cold_sessions(kb_store, owner, report_id, *, now):
     with kb_store.connection(owner) as db, _cold_operations_lock(kb_store, owner):
+        _reconcile_rewrites(kb_store, owner)
         _remove_unreferenced_archives(kb_store, owner, db)
         _rewrite_referenced_cold_sessions(kb_store, owner, report_id, now=now)
 
@@ -719,12 +978,13 @@ def _rewrite_referenced_cold_sessions(kb_store, owner, report_id, *, now):
             cleaned = _redact_records(db, records, now, force_source=report_id)
             if cleaned == records:
                 continue
-            # Owner checkout serializes our file writers; BEGIN IMMEDIATE serializes
-            # the checksum pointer against independent SQLite writers.
-            with kb_store.transaction(owner) as writer:
-                sha = _write_archive(kb_store, owner, session["cold_storage_key"], cleaned)
-                writer.execute(
-                    "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=?",
-                    (sha, session["session_id"]),
-                )
-                kb_store._bump(writer)
+            staged, sha = _stage_archive(kb_store, owner, session["cold_storage_key"], cleaned)
+            intent = dict(
+                session_id=session["session_id"],
+                cold_storage_key=session["cold_storage_key"],
+                old_sha256=session["cold_sha256"],
+                new_sha256=sha,
+                staged_name=staged,
+            )
+            _write_intent(kb_store, owner, intent)
+            _finish_rewrite(kb_store, owner, intent)

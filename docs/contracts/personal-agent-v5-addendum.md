@@ -86,7 +86,10 @@ Cleaner 从保留的摘要/用户笔记/有界 title 重建 search_text，清空
 | 浏览器扩展/用户工具 | scoped User PAT：`wb_pat_<prefix>_<secret>`；只允许 `notes:read`/`notes:write`，绑定 owner_user_id + authz_version，Viewer 禁止通过 notes:write 创建/更新 |
 
 Control plane 仅存 secret_ref，不存集成密钥；PAT secret 只在签发响应出现一次，
-落库 SHA-256 hash，验证使用 constant-time comparison。撤销、停用、过期、epoch 变化
+每个 token 生成独立 16-byte 随机 salt；落库格式为
+`hmac-sha256-v1$<salt.hex()>$<HMAC-SHA256(salt, secret UTF-8).hexdigest()>`。
+验证必须解析版本与 salt 并使用 `hmac.compare_digest`；拒绝无 salt、未知版本或格式错误的 hash。
+撤销、停用、过期、epoch 变化
 立即拒绝；PAT 不授予 Agent、研究执行、管理员或跨 owner 权限。
 Nonce 原子插入、按 expires_at 清理；网络重试使用新 nonce 和原 Idempotency-Key。
 receipt 同 key/同 body 返回原结果，改 body 返回 409，只存固定结果码。
@@ -139,7 +142,10 @@ wb_integration_nonces wb_integration_receipts
 foreign_key_check 必须为空才提交；finally 恢复 foreign_keys=ON。
 缺 Archive marker、非 3、未知表、symlink 或坏 FK 一律整体回滚。
 有效 v4 重入仅 mode=ro 校验，数据库字节不变，不覆盖 viewer/maintainer 或已有 epoch。
-独立 verifier 必须 mode=ro 核验 32 表、三个版本、v4 auth 列及 FK。
+独立 verifier 必须 mode=ro 核验 32 表、三个版本、完整 v4 列定义、基线必需列、
+默认值、CHECK、UNIQUE、索引及 FK。Workbench marker 只允许缺失（旧基线）或 `'4'`；
+任何其他值必须在写入前拒绝。DB 与 sidecars 经目录 fd、O_NOFOLLOW、单链接与权限校验，
+打开后核验 SQLite 实际 fd 与固定 inode 一致。
 
 ### 5.2 双层物理隔离与威胁边界
 
@@ -179,7 +185,12 @@ usd_to_nusd 仅接受 Decimal/str/int；拒绝 float/bool、负数、NaN、非�
 Track 2 acceptance-day 使用 UTC，与 Track 1 既有北京时间日界独立。
 所有六项限制必须显式配置：daily turn/token/cost、execution、stream、burst_60s。
 reserve 在一个短事务内核验 active/role/epoch、幂等 digest、日预算与执行槽。
-未结算使用 reserved 最大额，已结算使用 actual；跨午夜运行不转移 acceptance-day。
+未结算逐 turn 使用 `MAX(reserved, SUM(recorded calls))`，tokens 统一为
+`input_tokens + output_tokens`（cached_tokens 是 input 的计价明细，不重复计数）；
+已结算使用 actual。reservation extension 在同一事务重验 epoch、状态及上述预算；
+跨午夜运行不转移 acceptance-day。
+`wb_agent_calls.price_version` 为非空、不可变字段；默认继承 turn 的价格版本，
+重复 call ID 或 `(provider,usage_identity)` 的价格版本不同必须返回 idempotency conflict。
 Admin 自用同样限额，Viewer 不可新执行。usage 以 (provider,usage_identity) 去重，
 settle exactly-once，差异回调冲突。prepared/sent_unknown 未对账不得结算；
 已 started 或 sent_unknown 不能 release/refund。纯聚合运维统计禁止私人内容。
@@ -213,8 +224,12 @@ PAT 同样即时失效。恢复对账应用权威 epoch floor，禁止下降；�
 fsync dir；BEGIN IMMEDIATE 重验资格和 change_seq 后提交 cold key/hash/archived_at。
 保留/建立 L1 session_summary 路由，删除 hot turns/messages/events/tool calls 与 L2/L3
 session detail；长期 memory 和独立用户 notes 保持各自生命周期。
-文件先于 DB pointer 发布，未引用文件不可读；中断造成 hash 不符时 fail closed，
-由离线恢复重放/重新归档，不允许忽略 hash 后继续读取。
+文件先于 DB pointer 发布，未引用文件不可读；每次 mkdir 后 fsync 父目录。
+重写先持久化 staging 和 `cold/.rewrite-intents/<session_id>.json`，其中记录
+session/key/old hash/new hash/staged name，再 replace、fsync 目标目录、提交 DB hash、
+删除 intent 并 fsync。load/rewrite/journal replay 在 cold 操作锁下先恢复 intent：
+只接受 target 的 old/new hash，必要时验证 staging 后完成 replace 与 DB 更新；
+任何第三种 hash 必须 fail closed，不允许忽略篡改检测。
 
 Lazy-load 验证 owner、相对 key allowlist、O_NOFOLLOW、regular/single-link/0600、
 压缩长度与 SHA。默认 compressed ≤16 MiB、decompressed ≤64 MiB、line ≤256 KiB，
@@ -248,6 +263,15 @@ agent_messages、agent_turn_events、agent_tool_calls、agent_memories、kb_sour
 kb_nodes、highlight_notes、agent_source_refs、kb_ingest_outbox、kb_tombstones、
 note_sync_cursors、note_write_receipts，以及 external-content FTS5 `kb_nodes_fts`
 及 SQLite 自动管理的 shadow tables。三条 INSERT/UPDATE/DELETE triggers 同步 FTS；
+`agent_kb_meta` 使用 `singleton INTEGER PRIMARY KEY CHECK(singleton=1)`、唯一 owner、
+`schema_version`、`kb_generation` 与默认 0 的 `change_seq`。
+`kb_nodes.id INTEGER PRIMARY KEY` 为 FTS 的稳定 content_rowid；`node_id` 唯一，
+`parent_id REFERENCES kb_nodes(id) ON DELETE CASCADE`，拒绝重设父节点形成环。
+撤回 memory 永久 tombstone；source/node 写入在事务内重验 generation、source version、
+全部来源生命周期。report 必须有有限正数 readable_until；NULL 按不可读处理。
+每个 report 的全部 user_summary（含 title/body）总计最多 1200 字符。
+删除、撤回、到期及归档清理在 `PRAGMA secure_delete=ON` 下 rebuild FTS5，
+清除 shadow segments 的旧文本；禁止启用 SQLite 3.42 的 FTS5 secure-delete 选项。
 unicode61 配合确定性 CJK bigrams/unigrams 与英文技术 tokens，所有 MATCH token 引号化。
 events payload UTF-8 ≤60000 bytes，turn.completed 唯一 partial index，终事件后拒写。
 

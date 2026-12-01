@@ -8,13 +8,18 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
+import stat
+import threading
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from pathlib import Path
 from time import time
 from uuid import uuid4
 
@@ -22,9 +27,9 @@ from ..archive_contract import (
     ARCHIVE_SCHEMA_VERSION,
     EXPECTED_WEBSITE_TABLES,
     OPTIONAL_PRE_LOCAL_AUTH_TABLES,
-    _absolute_without_symlinks,
 )
 from ..auth.store import AUTH_SCHEMA_VERSION
+from ..research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
 
 WORKBENCH_SCHEMA_VERSION = 4
 NUSD_PER_USD = 1_000_000_000
@@ -122,6 +127,7 @@ CREATE TABLE wb_agent_calls (
  input_tokens INTEGER NOT NULL CHECK(input_tokens>=0), output_tokens INTEGER NOT NULL CHECK(output_tokens>=0),
  cached_tokens INTEGER NOT NULL CHECK(cached_tokens>=0),
  cost_nusd INTEGER NOT NULL CHECK(typeof(cost_nusd)='integer' AND cost_nusd>=0),
+ price_version TEXT NOT NULL CHECK(length(price_version)>0),
  created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE(provider,usage_identity)
 );
 CREATE TABLE wb_agent_stream_leases (
@@ -181,6 +187,201 @@ _AUTH_CREDENTIALS = """CREATE TABLE wb_auth_local_credentials (
  failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts>=0),locked_until REAL
 )"""
 
+_AUTH_BASE_DDL = """
+CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT);
+CREATE TABLE wb_auth_schema(version INTEGER PRIMARY KEY);
+CREATE TABLE wb_auth_sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES wb_auth_members(user_id),
+ created_at REAL NOT NULL,last_seen_at REAL NOT NULL,expires_at REAL NOT NULL,revoked_at REAL,revoke_reason TEXT);
+CREATE TABLE wb_auth_oauth(state_hash TEXT PRIMARY KEY,binding_hash TEXT NOT NULL,verifier TEXT NOT NULL,return_to TEXT NOT NULL,expires_at REAL NOT NULL);
+CREATE TABLE wb_auth_invitations(token_hash TEXT PRIMARY KEY,actor_user_id TEXT NOT NULL REFERENCES wb_auth_members(user_id),github_id INTEGER NOT NULL,github_login TEXT NOT NULL,expires_at REAL NOT NULL);
+CREATE TABLE wb_auth_notices(token_hash TEXT PRIMARY KEY,code TEXT NOT NULL,github_login TEXT,expires_at REAL NOT NULL);
+CREATE TABLE wb_auth_audit(event_id TEXT PRIMARY KEY,actor_user_id TEXT,action TEXT NOT NULL,target_user_id TEXT,created_at REAL NOT NULL,result TEXT NOT NULL);
+"""
+_LEGACY_MEMBERS = """CREATE TABLE wb_auth_members (
+ user_id TEXT PRIMARY KEY,github_id INTEGER {github_constraints},github_login TEXT NOT NULL,
+ is_admin INTEGER NOT NULL CHECK(is_admin IN (0,1)),status TEXT NOT NULL CHECK(status IN ('active','disabled')),
+ daily_generation_limit INTEGER NOT NULL CHECK(daily_generation_limit BETWEEN 0 AND 100000),
+ active_job_limit INTEGER NOT NULL CHECK(active_job_limit BETWEEN 1 AND 100),created_at REAL NOT NULL,last_login_at REAL{auth_kind})"""
+
+
+def _sql_tokens(sql):
+    # Tokenize before comparing: whitespace/case outside literals is immaterial,
+    # while comments and strings containing "CHECK(...)" cannot fake constraints.
+    pattern = r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`[^`]*`|\[[^\]]*\]|[A-Za-z_][A-Za-z_0-9]*|\d+|[^\s]"
+    return tuple(
+        t if t.startswith("'") else t.lower()
+        for t in re.findall(pattern, sql, re.S)
+        if not t.startswith(("--", "/*"))
+    )
+
+
+def _checks(sql):
+    tokens = _sql_tokens(sql)
+    result = set()
+    for i, token in enumerate(tokens[:-1]):
+        if token != "check" or tokens[i + 1] != "(":
+            continue
+        depth = 1
+        for j in range(i + 2, len(tokens)):
+            depth += (tokens[j] == "(") - (tokens[j] == ")")
+            if depth == 0:
+                result.add(tokens[i + 2 : j])
+                break
+    return result
+
+
+def _column_definitions(db, table):
+    return {r[1]: tuple(r[1:]) for r in db.execute(f'PRAGMA table_info("{table}")')}
+
+
+def _indexes(db, table):
+    result = {}
+    for row in db.execute(f'PRAGMA index_list("{table}")'):
+        name = row[1]
+        # xinfo also verifies collation and sort direction, not just column names.
+        columns = tuple(
+            (r[2], r[3], r[4]) for r in db.execute(f'PRAGMA index_xinfo("{name}")') if r[5]
+        )
+        sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (name,)
+        ).fetchone()
+        tokens = _sql_tokens(sql[0]) if sql and sql[0] else ()
+        predicate = tokens[tokens.index("where") + 1 :] if "where" in tokens else ()
+        result[name] = (row[2], row[4], columns, predicate)
+    return result
+
+
+def _foreign_keys(db, table):
+    groups = {}
+    for row in db.execute(f'PRAGMA foreign_key_list("{table}")'):
+        groups.setdefault(row[0], []).append(tuple(row[1:]))
+    return {tuple(sorted(rows)) for rows in groups.values()}
+
+
+@lru_cache(maxsize=4)
+def _schema_contract(auth_version, v4):
+    with closing(sqlite3.connect(":memory:")) as reference:
+        if auth_version == 3:
+            members = _AUTH_MEMBERS.replace("wb_auth_members_v4_upgrade", "wb_auth_members")
+        else:
+            members = _LEGACY_MEMBERS.format(
+                github_constraints="NOT NULL UNIQUE CHECK(github_id>0)"
+                if auth_version == 1
+                else "UNIQUE CHECK(github_id IS NULL OR github_id>0)",
+                auth_kind=""
+                if auth_version == 1
+                else ",auth_kind TEXT NOT NULL DEFAULT 'github' CHECK(auth_kind IN ('github','local')),CHECK((auth_kind='github' AND github_id IS NOT NULL AND github_id>0) OR (auth_kind='local' AND github_id IS NULL))",
+            )
+        ddl = _AUTH_BASE_DDL + members + ";" + SCHEMA + DELIVERY_SCHEMA + CATALOG_SCHEMA
+        if auth_version >= 2:
+            credentials = _AUTH_CREDENTIALS
+            if auth_version == 2:
+                credentials = credentials[: credentials.index(",\n failed_attempts")] + ")"
+            ddl += credentials + ";"
+        if v4:
+            ddl += (
+                """
+ALTER TABLE wb_auth_members ADD COLUMN role TEXT NOT NULL DEFAULT 'researcher' CHECK(role IN ('viewer','researcher','maintainer','admin'));
+ALTER TABLE wb_auth_members ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 1 CHECK(authz_version>=1);
+ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0 CHECK(authz_version>=0);
+CREATE UNIQUE INDEX wb_auth_members_github_id_unique ON wb_auth_members(github_id) WHERE github_id IS NOT NULL;
+CREATE INDEX wb_auth_members_username_nocase ON wb_auth_members(username COLLATE NOCASE);
+"""
+                + CONTROL_DDL
+            )
+        for statement in ddl.split(";"):
+            if statement.strip():
+                reference.execute(statement)
+        return {
+            table: (
+                _column_definitions(reference, table),
+                _checks(sql),
+                _indexes(reference, table),
+                _foreign_keys(reference, table),
+            )
+            for table, sql in reference.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='table'"
+            )
+        }
+
+
+def _verify_definitions(db, auth_version, *, v4):
+    contract = _schema_contract(auth_version, v4)
+    for table, (columns, checks, indexes, fks) in contract.items():
+        actual = _column_definitions(db, table)
+        required = columns
+        if table not in CONTROL_PLANE_V4_TABLES:
+            required = {
+                k: v for k, v in columns.items() if k not in _LEGACY_OPTIONAL_COLUMNS.get(table, ())
+            }
+        if not required.keys() <= actual.keys() or any(actual[k] != v for k, v in required.items()):
+            raise ControlSchemaError(f"invalid column definitions: {table}")
+        if table in CONTROL_PLANE_V4_TABLES and actual != columns:
+            raise ControlSchemaError(f"unexpected v4 columns: {table}")
+        # Validate optional legacy columns whenever present, too.
+        if any(actual[k] != columns[k] for k in actual.keys() & columns.keys()):
+            raise ControlSchemaError(f"invalid optional column definitions: {table}")
+        if table in CONTROL_PLANE_V4_TABLES or table in {
+            "wb_auth_members",
+            "wb_auth_sessions",
+            "wb_auth_local_credentials",
+        }:
+            sql = db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()[0]
+            if not checks <= _checks(sql):
+                raise ControlSchemaError(f"missing CHECK constraint: {table}")
+            actual_indexes = _indexes(db, table)
+            for name, signature in indexes.items():
+                if name.startswith("sqlite_autoindex_"):
+                    if signature not in actual_indexes.values():
+                        raise ControlSchemaError(f"missing UNIQUE constraint: {table}")
+                elif (
+                    name in {"wb_auth_members_github_id_unique", "wb_auth_members_username_nocase"}
+                    or table in CONTROL_PLANE_V4_TABLES
+                ):
+                    if actual_indexes.get(name) != signature:
+                        raise ControlSchemaError(f"missing or malformed index: {name}")
+            if not fks <= _foreign_keys(db, table):
+                raise ControlSchemaError(f"missing foreign key: {table}")
+
+
+# Older genuine archive baselines lack these additive fields. All other baseline
+# columns, including every type, nullability, default and primary key, are required.
+_LEGACY_OPTIONAL_COLUMNS = {
+    "wb_research_jobs": {"study_name_snapshot", "report_id", "report_json", "html", "pdf"},
+    "wb_research_audit": {"actor_kind", "target_user_id", "artifact_format"},
+}
+
+
+def _workbench_marker(db):
+    if "wb_runtime_meta" not in _tables(db):
+        raise ControlSchemaError("runtime metadata required")
+    rows = db.execute(
+        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+    ).fetchall()
+    if not rows:
+        return None
+    if rows != [("4",)]:
+        raise ControlSchemaError("unsupported workbench_schema_version")
+    return "4"
+
+
+def _verify_baseline(db):
+    if _tables(db) not in (
+        EXPECTED_WEBSITE_TABLES,
+        EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+    ):
+        raise ControlSchemaError("unexpected baseline table set")
+    if db.execute("SELECT version FROM wb_research_meta").fetchall() != [(3,)]:
+        raise ControlSchemaError("Archive v3 required")
+    versions = db.execute("SELECT version FROM wb_auth_schema").fetchall()
+    if versions not in ([(1,)], [(2,)], [(3,)]):
+        raise ControlSchemaError("unsupported auth version")
+    _verify_definitions(db, versions[0][0], v4=False)
+    if db.execute("PRAGMA foreign_key_check").fetchall():
+        raise ControlSchemaError("foreign key check failed")
+
 
 def _tables(db):
     return frozenset(
@@ -195,19 +396,153 @@ def _columns(db, table):
 
 
 def _path(database_path):
+    path = Path(database_path)
+    if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
+        raise ControlSchemaError("explicit absolute database path required")
+    return path
+
+
+def _safe_file(info):
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or info.st_mode & 0o7133
+        or not info.st_mode & stat.S_IRUSR
+    ):
+        raise ControlSchemaError("unsafe Control-Plane file type, links, or permissions")
+
+
+def _check_sidecars(directory, basename):
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            info = os.stat(basename + suffix, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        _safe_file(info)
+
+
+_CONTROL_DESCRIPTOR_LOCK = threading.RLock()
+_CONTROL_PINS = set()
+_REUSABLE_SQLITE_FDS = {}
+
+
+def _check_sqlite_inode(path, directory, pinned, identity, previous_fds):
+    current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+    _safe_file(current)
+    if (current.st_dev, current.st_ino) != identity:
+        raise ControlSchemaError("Control-Plane database replaced during open")
+    if not Path("/proc/self/fd").is_dir():
+        raise ControlSchemaError("descriptor identity verification unavailable")
+    canonical = os.readlink(f"/proc/self/fd/{pinned}").removesuffix(" (deleted)")
+    found = None
+    for descriptor in os.listdir("/proc/self/fd"):
+        fd = int(descriptor)
+        if fd == pinned:
+            continue
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}").removesuffix(" (deleted)")
+            info = os.fstat(fd)
+        except OSError:
+            continue
+        actual = (info.st_dev, info.st_ino)
+        if target in {str(path), canonical} and actual != identity:
+            raise ControlSchemaError("SQLite opened a different database inode")
+        if fd in _CONTROL_PINS:
+            continue
+        if actual == identity and (
+            previous_fds.get(fd) != actual or _REUSABLE_SQLITE_FDS.get(fd) == actual
+        ):
+            _safe_file(info)
+            found = fd
+    if found is None:
+        raise ControlSchemaError("SQLite database descriptor did not match pinned inode")
+    _REUSABLE_SQLITE_FDS.pop(found, None)
+    return found
+
+
+@contextmanager
+def _open_control(database_path, *, readonly=False):
+    path = _path(database_path)
+    directory = pinned = None
     try:
-        path = _absolute_without_symlinks(database_path)
-        if not path.is_file():
-            raise ValueError("database must be an existing regular file")
-        return path
-    except (ValueError, OSError) as exc:
-        raise ControlSchemaError(str(exc)) from exc
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        directory = os.open(path.anchor, flags)
+        for component in path.parts[1:-1]:
+            mode = os.fstat(directory).st_mode
+            if mode & 0o022 and not (mode & stat.S_ISVTX and os.fstat(directory).st_uid == 0):
+                raise ControlSchemaError("unsafe writable ancestor directory")
+            child = os.open(component, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        if os.fstat(directory).st_mode & 0o022:
+            raise ControlSchemaError("unsafe writable database parent")
+        with _CONTROL_DESCRIPTOR_LOCK:
+            pinned = os.open(
+                path.name,
+                (os.O_RDONLY if readonly else os.O_RDWR)
+                | os.O_NOFOLLOW
+                | os.O_CLOEXEC
+                | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+            _CONTROL_PINS.add(pinned)
+        info = os.fstat(pinned)
+        _safe_file(info)
+        _check_sidecars(directory, path.name)
+        identity = info.st_dev, info.st_ino
+        uri = Path(f"/proc/self/fd/{directory}/{path.name}").as_uri() + (
+            "?mode=ro" if readonly else "?mode=rw"
+        )
+        # SQLite retains unused unix fds while another connection holds a POSIX
+        # lock. Track only descriptors we actually verified, never an arbitrary
+        # pre-existing fd, and serialize descriptor bookkeeping (not transactions).
+        with _CONTROL_DESCRIPTOR_LOCK:
+            previous_fds = {}
+            for descriptor in os.listdir("/proc/self/fd"):
+                try:
+                    previous = os.fstat(int(descriptor))
+                    previous_fds[int(descriptor)] = (previous.st_dev, previous.st_ino)
+                except OSError:
+                    pass
+            for fd, old_identity in list(_REUSABLE_SQLITE_FDS.items()):
+                if previous_fds.get(fd) != old_identity:
+                    _REUSABLE_SQLITE_FDS.pop(fd)
+            db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+            try:
+                db.execute("PRAGMA schema_version").fetchone()
+                sqlite_fd = _check_sqlite_inode(path, directory, pinned, identity, previous_fds)
+                _check_sidecars(directory, path.name)
+            except BaseException:
+                db.close()
+                raise
+        try:
+            yield db
+        finally:
+            with _CONTROL_DESCRIPTOR_LOCK:
+                db.close()
+                try:
+                    retained = os.fstat(sqlite_fd)
+                except OSError:
+                    _REUSABLE_SQLITE_FDS.pop(sqlite_fd, None)
+                else:
+                    if (retained.st_dev, retained.st_ino) == identity:
+                        _REUSABLE_SQLITE_FDS[sqlite_fd] = identity
+    except OSError as exc:
+        raise ControlSchemaError("unsafe Control-Plane database path") from exc
+    finally:
+        if pinned is not None:
+            with _CONTROL_DESCRIPTOR_LOCK:
+                _CONTROL_PINS.discard(pinned)
+                os.close(pinned)
+        if directory is not None:
+            os.close(directory)
 
 
 def _verify(db):
     tables = _tables(db)
     if tables != EXPECTED_WEBSITE_V4_TABLES:
         raise ControlSchemaError("unexpected Control-Plane table set")
+    _verify_definitions(db, 3, v4=True)
     if list(db.execute("SELECT version FROM wb_research_meta")) != [(ARCHIVE_SCHEMA_VERSION,)]:
         raise ControlSchemaError("Archive v3 required")
     if list(db.execute("SELECT version FROM wb_auth_schema")) != [(AUTH_SCHEMA_VERSION,)]:
@@ -232,7 +567,7 @@ def _verify(db):
 def verify_control_plane_v4(database_path):
     path = _path(database_path)
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        with _open_control(path, readonly=True) as db:
             return _verify(db)
     except sqlite3.Error as exc:
         raise ControlSchemaError("invalid Control-Plane schema") from exc
@@ -242,23 +577,22 @@ def migrate_control_plane_to_v4(database_path):
     path = _path(database_path)
     try:
         # No writable connection, PRAGMA journal_mode, or transaction on the no-op path.
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            if _tables(db) == EXPECTED_WEBSITE_V4_TABLES:
+        with _open_control(path, readonly=True) as db:
+            marker = _workbench_marker(db)
+            if marker == "4":
                 return ControlPlaneMigrationResult(False, _verify(db))
-        with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as db:
+            _verify_baseline(db)
+        with _open_control(path) as db:
             db.execute("PRAGMA foreign_keys=OFF")
             try:
                 db.execute("BEGIN IMMEDIATE")
                 tables = _tables(db)
-                if tables == EXPECTED_WEBSITE_V4_TABLES:
+                marker = _workbench_marker(db)
+                if marker == "4":
                     status = _verify(db)
                     db.rollback()
                     return ControlPlaneMigrationResult(False, status)
-                if tables not in (
-                    EXPECTED_WEBSITE_TABLES,
-                    EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
-                ):
-                    raise ControlSchemaError("unexpected baseline table set")
+                _verify_baseline(db)
                 if list(db.execute("SELECT version FROM wb_research_meta")) != [
                     (ARCHIVE_SCHEMA_VERSION,)
                 ]:
@@ -381,6 +715,24 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _hash_pat_secret(secret):
+    salt = secrets.token_bytes(16)
+    digest = hmac.new(salt, secret.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"hmac-sha256-v1${salt.hex()}${digest}"
+
+
+def _verify_pat_secret(secret, encoded):
+    match = (
+        re.fullmatch(r"hmac-sha256-v1\$([0-9a-f]{32})\$([0-9a-f]{64})", encoded)
+        if isinstance(encoded, str)
+        else None
+    )
+    salt = bytes.fromhex(match[1]) if match else bytes(16)
+    digest = hmac.new(salt, secret.encode("utf-8"), hashlib.sha256).hexdigest()
+    valid = hmac.compare_digest(digest, match[2] if match else "0" * 64)
+    return bool(match) and valid
+
+
 SAFE_RESULT_CODES = frozenset(
     {
         "applied",
@@ -423,9 +775,7 @@ class ControlPlaneStore:
 
     @contextmanager
     def connection(self):
-        with closing(
-            sqlite3.connect(_path(self.database_path), timeout=30, isolation_level=None)
-        ) as db:
+        with _open_control(self.database_path) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             yield db
@@ -489,6 +839,8 @@ class ControlPlaneStore:
         # Authorize the actor before changing a possibly identical target.
         with self.transaction() as db:
             self._audit(db, owner_user_id, "member.role", actor_user_id)
+            if role != "admin":
+                self._protect_last_admin(db, owner_user_id)
             row = db.execute(
                 "UPDATE wb_auth_members SET role=?,is_admin=?,authz_version=authz_version+1 WHERE user_id=? RETURNING authz_version",
                 (role, int(role == "admin"), owner_user_id),
@@ -502,6 +854,8 @@ class ControlPlaneStore:
             raise ValueError("invalid member status")
         with self.transaction() as db:
             self._audit(db, owner_user_id, "member.status", actor_user_id)
+            if status == "disabled":
+                self._protect_last_admin(db, owner_user_id)
             row = db.execute(
                 "UPDATE wb_auth_members SET status=?,authz_version=authz_version+1 WHERE user_id=? RETURNING authz_version",
                 (status, owner_user_id),
@@ -509,6 +863,21 @@ class ControlPlaneStore:
             if row is None:
                 raise ControlStoreError("not_found", 404)
             return row[0]
+
+    @staticmethod
+    def _protect_last_admin(db, owner):
+        if (
+            db.execute(
+                "SELECT 1 FROM wb_auth_members WHERE user_id=? AND status='active' AND (role='admin' OR is_admin=1)",
+                (owner,),
+            ).fetchone()
+            and db.execute(
+                "SELECT COUNT(*) FROM wb_auth_members WHERE status='active' AND (role='admin' OR is_admin=1) AND user_id!=?",
+                (owner,),
+            ).fetchone()[0]
+            == 0
+        ):
+            raise ControlStoreError("last_admin_protected", 409)
 
     def bump_authz_version(self, owner_user_id, *, actor_user_id=None):
         return self._change_authz(owner_user_id, "member.revoke_all", "", (), actor_user_id)
@@ -601,7 +970,12 @@ class ControlPlaneStore:
 
     def _usage(self, db, owner, day):
         row = db.execute(
-            "SELECT COALESCE(SUM(charged_turn),0) turns,COALESCE(SUM(CASE WHEN state IN ('reserved','running') THEN reserved_tokens ELSE actual_tokens END),0) tokens,COALESCE(SUM(CASE WHEN state IN ('reserved','running') THEN reserved_cost_nusd ELSE actual_cost_nusd END),0) cost_nusd FROM wb_agent_usage_ledger WHERE owner_user_id=? AND utc_day=? AND state!='released'",
+            """SELECT COALESCE(SUM(charged_turn),0) turns,
+            COALESCE(SUM(CASE WHEN state IN ('reserved','running') THEN
+              MAX(reserved_tokens,COALESCE((SELECT SUM(c.input_tokens+c.output_tokens) FROM wb_agent_calls c WHERE c.turn_id=l.turn_id),0)) ELSE actual_tokens END),0) tokens,
+            COALESCE(SUM(CASE WHEN state IN ('reserved','running') THEN
+              MAX(reserved_cost_nusd,COALESCE((SELECT SUM(c.cost_nusd) FROM wb_agent_calls c WHERE c.turn_id=l.turn_id),0)) ELSE actual_cost_nusd END),0) cost_nusd
+            FROM wb_agent_usage_ledger l WHERE owner_user_id=? AND utc_day=? AND state!='released'""",
             (owner, day),
         ).fetchone()
         return dict(row)
@@ -674,6 +1048,37 @@ class ControlPlaneStore:
                 ).fetchone()
             )
 
+    def extend_turn_reservation(self, turn_id, *, additional_tokens=0, additional_cost_nusd=0):
+        _integer(additional_tokens)
+        _integer(additional_cost_nusd)
+        with self.transaction() as db:
+            turn = db.execute(
+                "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+            ).fetchone()
+            if turn is None or turn["state"] not in {"reserved", "running"}:
+                raise ControlStoreError("turn_state_conflict", 409)
+            self._member(db, turn["owner_user_id"], turn["authz_version"], write=True)
+            meta = self._meta(db, turn["owner_user_id"])
+            tokens = _integer(turn["reserved_tokens"] + additional_tokens)
+            cost = _integer(turn["reserved_cost_nusd"] + additional_cost_nusd)
+            db.execute(
+                "UPDATE wb_agent_usage_ledger SET reserved_tokens=?,reserved_cost_nusd=? WHERE turn_id=?",
+                (tokens, cost, turn_id),
+            )
+            # Recalculate after the provisional update: MAX(reserved,calls) means
+            # extending a reservation already exceeded by calls may add no usage.
+            usage = self._usage(db, turn["owner_user_id"], turn["utc_day"])
+            if (
+                usage["tokens"] > meta["daily_token_limit"]
+                or usage["cost_nusd"] > meta["daily_cost_nusd_limit"]
+            ):
+                raise ControlStoreError("quota_exceeded", 429)
+            return dict(
+                db.execute(
+                    "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+                ).fetchone()
+            )
+
     def mark_turn_running(self, turn_id):
         with self.transaction() as db:
             row = db.execute(
@@ -701,6 +1106,7 @@ class ControlPlaneStore:
         output_tokens=0,
         cached_tokens=0,
         cost_nusd=0,
+        price_version: str | None = None,
     ):
         for value in (input_tokens, output_tokens, cached_tokens, cost_nusd):
             _integer(value)
@@ -708,23 +1114,37 @@ class ControlPlaneStore:
             raise ValueError("invalid call state")
         if state != "completed" and any((input_tokens, output_tokens, cached_tokens, cost_nusd)):
             raise ValueError("only completed calls carry definitive usage")
-        values = (
-            turn_id,
-            provider,
-            model_id,
-            canonical_id,
-            usage_identity,
-            state,
-            input_tokens,
-            output_tokens,
-            cached_tokens,
-            cost_nusd,
-        )
         with self.transaction() as db:
+            turn = db.execute(
+                "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
+            ).fetchone()
+            if turn is None:
+                raise ControlStoreError("turn_state_conflict", 409)
+            price_version = turn["price_version"] if price_version is None else price_version
+            if not isinstance(price_version, str) or not price_version.strip():
+                raise ValueError("non-empty price_version required")
+            values = (
+                turn_id,
+                provider,
+                model_id,
+                canonical_id,
+                usage_identity,
+                price_version,
+                state,
+                input_tokens,
+                output_tokens,
+                cached_tokens,
+                cost_nusd,
+            )
             old = db.execute(
                 "SELECT * FROM wb_agent_calls WHERE provider=? AND usage_identity=?",
                 (provider, usage_identity),
             ).fetchone()
+            by_id = db.execute(
+                "SELECT * FROM wb_agent_calls WHERE call_id=?", (call_id,)
+            ).fetchone()
+            if by_id is not None and (old is None or old["call_id"] != call_id):
+                raise IdempotencyConflictError()
             if old:
                 fields = (
                     "turn_id",
@@ -732,6 +1152,7 @@ class ControlPlaneStore:
                     "model_id",
                     "canonical_id",
                     "usage_identity",
+                    "price_version",
                     "state",
                     "input_tokens",
                     "output_tokens",
@@ -741,7 +1162,7 @@ class ControlPlaneStore:
                 if tuple(old[f] for f in fields) == values:
                     return dict(old)
                 if (
-                    tuple(old[f] for f in fields[:5]) != values[:5]
+                    tuple(old[f] for f in fields[:6]) != values[:6]
                     or old["state"] in {"completed", "not_started"}
                     or (old["state"] == "sent_unknown" and state != "completed")
                 ):
@@ -756,12 +1177,12 @@ class ControlPlaneStore:
             if old:
                 db.execute(
                     "UPDATE wb_agent_calls SET state=?,input_tokens=?,output_tokens=?,cached_tokens=?,cost_nusd=?,updated_at=? WHERE call_id=?",
-                    (*values[5:], self.clock(), old["call_id"]),
+                    (*values[6:], self.clock(), old["call_id"]),
                 )
                 call_id = old["call_id"]
             else:
                 db.execute(
-                    "INSERT INTO wb_agent_calls VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO wb_agent_calls(call_id,turn_id,provider,model_id,canonical_id,usage_identity,price_version,state,input_tokens,output_tokens,cached_tokens,cost_nusd,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (call_id, *values, self.clock(), self.clock()),
                 )
             if state in {"sent_unknown", "completed"}:
@@ -1187,7 +1608,7 @@ class ControlPlaneStore:
                 (
                     str(uuid4()),
                     prefix,
-                    _digest(secret),
+                    _hash_pat_secret(secret),
                     owner_user_id,
                     json.dumps(sorted(scopes)),
                     member["authz_version"],
@@ -1205,7 +1626,7 @@ class ControlPlaneStore:
             raise ControlStoreError("unauthenticated", 401)
         with self.connection() as db:
             row = db.execute("SELECT * FROM wb_notes_tokens WHERE prefix=?", (match[1],)).fetchone()
-            valid = hmac.compare_digest(_digest(match[2]), row["secret_hash"] if row else "0" * 64)
+            valid = _verify_pat_secret(match[2], row["secret_hash"] if row else "")
             if (
                 not valid
                 or row is None
