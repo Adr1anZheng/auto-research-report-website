@@ -21,6 +21,93 @@ from typing import Any, Literal
 
 RetentionClass = Literal["metadata", "source_excerpt", "user_summary", "user_note"]
 TOKENIZER_VERSION = "cjk_bigram_v1"
+MAX_JSON_DEPTH = 64
+MAX_TREE_NODES = 20_000
+MAX_INPUT_BYTES = 16 * 1024 * 1024
+
+
+def _validate_input(value: Any) -> None:
+    """Iterative preflight before hashing, copying, or recursive rendering."""
+    stack = [(iter((value,)), 0)]
+    size = 0
+    while stack:
+        iterator, depth = stack[-1]
+        try:
+            item = next(iterator)
+        except StopIteration:
+            stack.pop()
+            continue
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("maximum JSON depth exceeded")
+        size += 1
+        if isinstance(item, str):
+            try:
+                size += len(item.encode("utf-8"))
+            except UnicodeError:
+                raise ValueError("invalid Unicode scalar") from None
+        elif isinstance(item, Mapping):
+            stack.append((iter(v for pair in item.items() for v in pair), depth + 1))
+        elif isinstance(item, (list, tuple)):
+            stack.append((iter(item), depth + 1))
+        elif item is not None and type(item) not in (bool, int, float):
+            raise ValueError("input must contain JSON values")
+        else:
+            size += len(str(item))
+        if size > MAX_INPUT_BYTES:
+            raise ValueError("maximum input bytes exceeded")
+    # Include JSON escaping/framing, without allocating a second entire document.
+    size = 0
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=dict)
+    for chunk in encoder.iterencode(value):
+        size += len(chunk.encode("utf-8"))
+        if size > MAX_INPUT_BYTES:
+            raise ValueError("maximum input bytes exceeded")
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(child) for key, child in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(child) for child in value)
+    return value
+
+
+def _json_value(value: Any) -> Any:
+    """Thaw immutable metadata only at the serialization boundary."""
+    if isinstance(value, Mapping):
+        return {key: _json_value(child) for key, child in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_value(child) for child in value]
+    return value
+
+
+def _alias(mappings: Sequence[Mapping[str, Any]], *keys: str) -> str | None:
+    values = [m[key] for m in mappings for key in keys if m.get(key) is not None]
+    for value in values:
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or any(unicodedata.category(c) in {"Cc", "Cs"} for c in value)
+        ):
+            raise ValueError(f"invalid {keys[0]}")
+    if len(set(values)) > 1:
+        raise ValueError(f"conflicting {keys[0]} aliases")
+    return values[0] if values else None
+
+
+def _validate_studies(value: Any, study_id: str | None) -> None:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Mapping):
+            declared = _alias((item,), "study_id", "studyId")
+            if study_id is not None and declared is not None and declared != study_id:
+                raise ValueError("study_id conflicts with caller scope")
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+
+
 _CJK = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af\u3040-\u30ff\uac00-\ud7af"
 _UNITS = re.compile(
     rf"[{_CJK}]|[A-Za-z0-9_]+(?:[.\-:/][A-Za-z0-9_]+)*|[^\W\d_]+|[^\w\s]", re.UNICODE
@@ -116,7 +203,7 @@ class KBTreeNode:
     source_ids: tuple[str, ...]
     anchor: str
     estimated_tokens: int
-    metadata: dict[str, Any] = field(default_factory=dict, compare=True, hash=False)
+    metadata: Mapping[str, Any] = field(default_factory=dict, compare=True, hash=False)
 
     def __post_init__(self) -> None:
         if type(self.level) is not int or not 0 <= self.level <= 3:
@@ -128,19 +215,22 @@ class KBTreeNode:
         if self.estimated_tokens < 0:
             raise ValueError("estimated_tokens must be nonnegative")
         object.__setattr__(self, "source_ids", tuple(self.source_ids))
-        object.__setattr__(self, "metadata", deepcopy(self.metadata))
+        _validate_input(self.metadata)
+        object.__setattr__(self, "metadata", _freeze(self.metadata))
 
 
 @dataclass(frozen=True, slots=True)
 class KBTree:
     root_id: str
     nodes: tuple[KBTreeNode, ...]
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: Mapping[str, Any] = field(default_factory=dict)
     _by_id: Mapping[str, KBTreeNode] = field(init=False, repr=False, compare=False)
     _children: Mapping[str, tuple[KBTreeNode, ...]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         nodes = tuple(self.nodes)
+        if len(nodes) > MAX_TREE_NODES:
+            raise ValueError("maximum tree nodes exceeded")
         by_id = {node.node_id: node for node in nodes}
         if len(by_id) != len(nodes) or self.root_id not in by_id:
             raise ValueError("tree IDs must be unique and include the root")
@@ -155,7 +245,8 @@ class KBTree:
                     raise ValueError("invalid tree parent or level")
                 children[parent.node_id].append(node)
         object.__setattr__(self, "nodes", nodes)
-        object.__setattr__(self, "metadata", deepcopy(self.metadata))
+        _validate_input(self.metadata)
+        object.__setattr__(self, "metadata", _freeze(self.metadata))
         object.__setattr__(self, "_by_id", MappingProxyType(by_id))
         object.__setattr__(
             self, "_children", MappingProxyType({k: tuple(v) for k, v in children.items()})
@@ -236,7 +327,7 @@ def _all_sources(value: Any) -> tuple[str, ...]:
 
 def _title(value: Any, fallback: str) -> str:
     if isinstance(value, Mapping):
-        for key in ("zhTitle", "title_zh", "title", "headline", "label", "name", "problem"):
+        for key in ("zhTitle", "title_zh", "title", "headline", "label", "name"):
             if isinstance(value.get(key), str) and value[key].strip():
                 return value[key].strip()
     return fallback
@@ -260,6 +351,8 @@ _IDENTITY_FIELDS = frozenset(
         "role",
         "retention_class",
         "retentionClass",
+        "study_id",
+        "studyId",
         "title",
         "zhTitle",
         "title_zh",
@@ -351,6 +444,9 @@ def _atoms(
                 yield from _atoms(child, _pointer(path, i), title, inherited, meta, report=report)
     elif isinstance(value, Mapping):
         title = _title(value, title)
+        declared_study = _alias((value,), "study_id", "studyId")
+        if declared_study is not None:
+            meta["study_id"] = declared_study
         sources = tuple(dict.fromkeys((*inherited, *_direct_sources(value))))
         for key in (
             "role",
@@ -496,6 +592,9 @@ class _Builder:
             or max_leaf_tokens < 1
         ):
             raise ValueError("token budgets must be positive integers")
+        _validate_input(
+            (source_type, source_id, version, study_id, space_id, space_title, source_key)
+        )
         self.source_type, self.source_id, self.version = source_type, source_id, version
         self.source_key = source_key or f"{source_type}:{source_id}"
         self.study_id = study_id
@@ -516,13 +615,19 @@ class _Builder:
         retention: RetentionClass = "metadata",
         metadata: Mapping[str, Any] | None = None,
         discriminator: Any = "",
+        study_id: str | None = None,
     ) -> KBTreeNode:
+        if len(self.nodes) >= MAX_TREE_NODES:
+            raise ValueError("maximum tree nodes exceeded")
+        node_study = (
+            study_id if study_id is not None else parent.study_id if level > 1 else self.study_id
+        )
         node = KBTreeNode(
             _identifier(
                 self.source_type,
                 self.source_key,
                 self.version,
-                self.study_id,
+                node_study,
                 path,
                 kind,
                 discriminator,
@@ -534,7 +639,7 @@ class _Builder:
             self.version,
             self.source_key,
             path,
-            self.study_id,
+            node_study,
             kind,
             retention,
             title,
@@ -558,7 +663,11 @@ class _Builder:
         metadata: Mapping[str, Any] | None = None,
     ) -> None:
         for atom in atoms:
-            chunks = tuple(_chunks(atom.text, self.leaf_budget))
+            chunks = []
+            for chunk in _chunks(atom.text, self.leaf_budget):
+                if len(chunks) >= MAX_TREE_NODES - len(self.nodes):
+                    raise ValueError("maximum tree nodes exceeded")
+                chunks.append(chunk)
             for i, (text, start, end) in enumerate(chunks):
                 meta = {
                     **(metadata or {}),
@@ -570,7 +679,11 @@ class _Builder:
                 }
                 declared = meta.get("retention_class", meta.get("retentionClass"))
                 leaf_retention = (
-                    declared if declared in ("user_summary", "user_note") else retention
+                    "source_excerpt"
+                    if self.source_type == "report"
+                    else declared
+                    if declared in ("user_summary", "user_note")
+                    else retention
                 )
                 self.add(
                     parent,
@@ -584,26 +697,12 @@ class _Builder:
                     retention=leaf_retention,
                     metadata=meta,
                     discriminator=i,
+                    study_id=meta.get("study_id"),
                 )
 
     def finish(self, metadata: Mapping[str, Any] | None = None) -> KBTree:
-        # Use heading metadata for routing. Excerpt-derived summaries must not
-        # become a side channel when a source changes to summary_only.
-        children: dict[str, list[str]] = defaultdict(list)
-        for node in self.nodes:
-            if node.level == 2:
-                children[node.parent_id].append(node.title)
-        nodes = tuple(
-            replace(
-                node,
-                routing_summary=build_routing_summary(
-                    " · ".join([node.title, *children[node.node_id]]), self.routing_budget
-                ),
-            )
-            if node.level == 1
-            else node
-            for node in self.nodes
-        )
+        # Descendant summaries are computed only after current policy evaluation.
+        nodes = tuple(self.nodes)
         return KBTree(
             nodes[0].node_id, nodes, {"tokenizer_version": TOKENIZER_VERSION, **(metadata or {})}
         )
@@ -675,6 +774,9 @@ def build_report_tree(
     """Parse workbench, daily, chapter, and dynamic reports without schema coercion."""
     if not isinstance(report_data, Mapping) or not report_id:
         raise ValueError("a report mapping and report_id are required")
+    _validate_input(report_data)
+    _validate_studies(report_data, study_id)
+    study_id = study_id or _alias((report_data,), "study_id", "studyId")
     builder = _Builder(
         "report",
         report_id,
@@ -700,11 +802,6 @@ def build_report_tree(
             if isinstance(value, Mapping):
                 known.update(_direct_sources(value))
                 known.update(_strings(value.get("id")))
-    # Daily/chapter reports declare work IDs directly on entry/card records.
-    for key in ("sections", "chapters"):
-        known.update(
-            s for s in _all_sources(report_data.get(key)) if s.startswith(("github:", "paper:"))
-        )
     unresolved = tuple(sorted(set(_all_sources(report_data)) - known))
     metadata = {
         key: deepcopy(report_data[key])
@@ -753,7 +850,17 @@ def build_report_tree(
             [(path, _REPORT_GROUP_TITLES[key], entries)]
             if grouped
             else [
-                (item_path, _title(item, key), [(item_path, item)]) for item_path, item in entries
+                (
+                    item_path,
+                    item["title"]
+                    if key in {"sections", "chapters"}
+                    and isinstance(item, Mapping)
+                    and isinstance(item.get("title"), str)
+                    and item["title"].strip()
+                    else f"{key.rstrip('s').title()} {i + 1}",
+                    [(item_path, item)],
+                )
+                for i, (item_path, item) in enumerate(entries)
             ]
         )
         for branch_path, branch_title, items in groups:
@@ -775,6 +882,9 @@ def build_report_tree(
                 branch_title,
                 source_ids=tuple(dict.fromkeys(s for sources in item_sources for s in sources)),
                 metadata=meta,
+                study_id=_alias((items[0][1],), "study_id", "studyId")
+                if len(items) == 1 and isinstance(items[0][1], Mapping)
+                else None,
                 anchor=branch_path
                 if grouped or not isinstance(items[0][1], Mapping)
                 else str(items[0][1].get("id", items[0][1].get("key", branch_path))),
@@ -813,17 +923,15 @@ def build_session_tree(
     Message bodies default to source_excerpt; memories default to user_summary.
     Only explicitly supplied user_summary/user_note classes override that default.
     """
+    _validate_input(session_data)
+    _validate_studies(session_data, study_id)
     session_id = str(
         session_data.get(
             "session_id",
             session_data.get("id", session_data.get("thread_id", _digest(session_data))),
         )
     )
-    study_id = (
-        study_id
-        if study_id is not None
-        else session_data.get("study_id", session_data.get("studyId"))
-    )
+    study_id = study_id if study_id is not None else _alias((session_data,), "study_id", "studyId")
     builder = _Builder(
         "session",
         session_id,
@@ -855,7 +963,14 @@ def build_session_tree(
         groups.append(("/memories", {"memories": session_data["memories"]}))
     for i, (path, turn) in enumerate(groups):
         title = _title(turn, f"Turn {i + 1}")
-        group = builder.add(thread, 2, path, "turn_group", title)
+        group = builder.add(
+            thread,
+            2,
+            path,
+            "turn_group",
+            title,
+            study_id=_alias((turn,), "study_id", "studyId") if isinstance(turn, Mapping) else None,
+        )
         if isinstance(turn, Mapping) and ("messages" in turn or "memories" in turn):
             for key in ("messages", "memories"):
                 if key in turn:
@@ -885,6 +1000,8 @@ def build_notes_tree(
     """Keep user commentary and report excerpts distinct, with target anchors."""
     # sqlite3.Row exposes keys but not get(); normalize before snapshot hashing too.
     notes = tuple(dict(note) for note in notes)
+    _validate_input(notes)
+    _validate_studies(notes, study_id)
     builder = _Builder(
         "notes",
         collection_id,
@@ -898,28 +1015,39 @@ def build_notes_tree(
     collection = builder.add(builder.nodes[0], 1, "", "note_collection", collection_title)
     for i, note in enumerate(notes):
         path = _pointer("", i)
-        title = _title(note, str(note.get("topic", "Note")))
-        target = note.get("target", {})
+        title = next(
+            (
+                note[k].strip()
+                for k in ("title", "topic")
+                if isinstance(note.get(k), str) and note[k].strip()
+            ),
+            "Note",
+        )
+        target = note.get("target")
         if isinstance(target, str):
             try:
                 target = json.loads(target)
-            except ValueError:
-                target = {}
-        target = target if isinstance(target, Mapping) else {}
+            except (ValueError, RecursionError):
+                raise ValueError("invalid target JSON") from None
+            if not isinstance(target, Mapping):
+                raise ValueError("target JSON must be a mapping")
+        if target is not None and not isinstance(target, Mapping):
+            raise ValueError("target must be a mapping")
+        target = {} if target is None else target
+        _validate_input(target)
+        aliases = (note, target)
+        note_study = _alias(aliases, "study_id", "studyId")
+        if study_id is not None and note_study is not None and study_id != note_study:
+            raise ValueError("study_id conflicts with caller scope")
         metadata = {
-            "target_report_id": note.get(
-                "report_id", note.get("reportId", target.get("report_id", target.get("reportId")))
-            ),
-            "target_section_id": note.get(
-                "section_id",
-                note.get("sectionId", target.get("section_id", target.get("sectionId"))),
-            ),
-            "target_anchor": note.get("anchor", target.get("anchor")),
+            "target_report_id": _alias(aliases, "report_id", "reportId"),
+            "target_section_id": _alias(aliases, "section_id", "sectionId"),
+            "target_anchor": _alias(aliases, "anchor"),
             "note_id": note.get("note_id", note.get("id", str(i))),
             "external_note_id": note.get("external_note_id", note.get("externalNoteId")),
             "source_app": note.get("source_app", note.get("sourceApp")),
-            "study_id": note.get("study_id", note.get("studyId", study_id)),
-            "project_id": note.get("project_id", note.get("projectId")),
+            "study_id": note_study or study_id,
+            "project_id": _alias(aliases, "project_id", "projectId"),
         }
         topic = builder.add(
             collection,
@@ -927,6 +1055,7 @@ def build_notes_tree(
             path,
             "note_topic",
             title,
+            study_id=note_study,
             metadata=metadata,
             anchor=str(metadata["target_anchor"] or path),
         )
@@ -956,7 +1085,9 @@ def build_notes_tree(
                 )
                 # Field ownership determines retention, including nested rich text.
                 atoms = (
-                    replace(atom, metadata={**atom.metadata, "retention_class": retention})
+                    replace(
+                        atom, title=title, metadata={**atom.metadata, "retention_class": retention}
+                    )
                     for atom in _atoms(note[key], _pointer(path, key), title, _direct_sources(note))
                 )
                 builder.leaves(
@@ -985,6 +1116,8 @@ def merge_trees(trees: Sequence[KBTree], *, space_id: str, space_title: str) -> 
             if previous is not None and previous != node:
                 raise ValueError("conflicting tree snapshots share a node ID")
             merged[node.node_id] = node
+            if len(merged) > MAX_TREE_NODES:
+                raise ValueError("maximum tree nodes exceeded")
     return KBTree(
         root.node_id,
         tuple(merged.values()),

@@ -16,7 +16,8 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +35,8 @@ from .tree_builder import (
     TOKENIZER_VERSION,
     KBTree,
     KBTreeNode,
+    _json_value,
+    build_routing_summary,
     build_search_text,
     estimate_tokens,
 )
@@ -92,7 +95,11 @@ class SourceAccessPolicy:
             return False
         if self.authorized_source_keys is not None and key not in self.authorized_source_keys:
             return False
-        if self.authorized_study_ids is not None and node.study_id not in self.authorized_study_ids:
+        if (
+            self.authorized_study_ids is not None
+            and node.study_id not in self.authorized_study_ids
+            and (node.study_id is not None or node.level == 3)
+        ):
             return False
         return self.lifecycle.get(key, "online") in {"online", "summary_only"}
 
@@ -107,6 +114,12 @@ class SourceAccessPolicy:
                 target_key in self.tombstones
                 or ("report", target_report_id) in self.tombstones
                 or self.lifecycle.get(target_key) in {"deleted", "blocked"}
+            ):
+                return False
+            if (
+                node.retention_class == "source_excerpt"
+                and self.authorized_source_keys is not None
+                and target_key not in self.authorized_source_keys
             ):
                 return False
             keys.append(target_key)
@@ -149,6 +162,9 @@ class LocalFTS5Index:
         self._connection.row_factory = sqlite3.Row
         try:
             with self._connection:
+                self._connection.execute("PRAGMA secure_delete = ON")
+                if self._connection.execute("PRAGMA secure_delete").fetchone()[0] != 1:
+                    raise RuntimeError("SQLite secure deletion is required")
                 self._connection.executescript("""
                     PRAGMA busy_timeout=5000;
                     CREATE TABLE IF NOT EXISTS retrieval_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -210,7 +226,11 @@ class LocalFTS5Index:
                 n.source_version,
                 n.study_id,
                 n.level,
-                json.dumps(asdict(n), ensure_ascii=False, separators=(",", ":")),
+                json.dumps(
+                    {f.name: _json_value(getattr(n, f.name)) for f in fields(n)},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
                 build_search_text(f"{n.title}\n{n.body}"),
             )
             for n in tree.nodes
@@ -282,7 +302,7 @@ class LocalFTS5Index:
                 # L0 is intentionally absent from this per-source index.
                 if parent is None:
                     return node.level == 1
-                if not active.allows_source(parent):
+                if not active.allows(parent):
                     return False
                 node, parent_id = parent, parent.parent_id
             return True
@@ -311,6 +331,18 @@ class LocalFTS5Index:
             finally:
                 cursor.close()
         return tuple(candidates)
+
+
+def _authorized_node(tree: KBTree, policy: SourceAccessPolicy, node: KBTreeNode) -> bool:
+    """Validate the complete source ancestry, excluding the shared L0 container."""
+    while node.level:
+        if not policy.allows(node):
+            return False
+        parent = tree.by_id.get(node.parent_id)
+        if parent is None:
+            return False
+        node = parent
+    return node.node_id == tree.root_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,8 +378,11 @@ class ConversationalNotepad:
                     node
                     and node.source_key == entry.source_key
                     and node.source_version == entry.source_version
-                    and policy.allows(node)
-                    and any(policy.allows(child) for child in tree.children(node.node_id))
+                    and _authorized_node(tree, policy, node)
+                    and any(
+                        _authorized_node(tree, policy, child)
+                        for child in tree.children(node.node_id)
+                    )
                 ):
                     valid.append(entry)
             self._pages = valid[: self.max_size]
@@ -363,7 +398,7 @@ class ConversationalNotepad:
             child
             for page in self.reauthorize(tree, policy)[:max_pages]
             for child in tree.children(page.resource_id)
-            if child.level == 3 and policy.allows(child)
+            if child.level == 3 and _authorized_node(tree, policy, child)
         )
 
     def update(
@@ -372,7 +407,7 @@ class ConversationalNotepad:
         with self._lock:
             self.reauthorize(tree, policy)
             node = hit.node if isinstance(hit, EvidenceHit) else hit
-            if node is None or not policy.allows(node):
+            if node is None or not _authorized_node(tree, policy, node):
                 return
             parent = tree.by_id.get(node.parent_id)
             if parent is None or parent.level != 2 or not policy.allows(parent):
@@ -412,29 +447,53 @@ class CircuitBreaker:
         self._opened_at = 0.0
         self._lock = threading.RLock()
         self.last_error_code: str | None = None
+        self._generation = 0
+        self._legacy_token: ContextVar[int | None] = ContextVar("circuit_generation", default=None)
 
     @property
     def state(self) -> Literal["closed", "open", "half_open"]:
         with self._lock:
             return self._state
 
-    def allow_request(self) -> bool:
+    def acquire(self) -> int | None:
+        """Return an admission generation; completions must carry this token."""
         with self._lock:
             if self._state == "closed":
-                return True
+                return self._generation
             if self._state == "open" and self.clock() - self._opened_at >= self.cooldown_seconds:
                 self._state = "half_open"
-                return True
-            return False
+                self._generation += 1
+                return self._generation
+            return None
 
-    def record_success(self) -> None:
+    def allow_request(self) -> bool:
+        # Preserve bool admission and untagged completions in each task/thread.
+        # Explicit acquire() tokens also work across task/thread boundaries.
         with self._lock:
-            if self._state != "open":
+            token = self.acquire()
+            if token is not None:
+                self._legacy_token.set(token)
+            return token is not None
+
+    def _current(self, token: int | None) -> bool:
+        if token is None:
+            token = self._legacy_token.get()
+        return token == self._generation if token is not None else self._state != "half_open"
+
+    def _open(self) -> None:
+        self._state, self._opened_at = "open", self.clock()
+        self._generation += 1
+
+    def record_success(self, *, token: int | None = None) -> None:
+        with self._lock:
+            if self._current(token) and self._state != "open":
+                if self._state == "half_open":
+                    self._generation += 1
                 self._state, self._failures, self.last_error_code = "closed", 0, None
 
-    def record_failure(self, error: SystemOneError) -> None:
+    def record_failure(self, error: SystemOneError, *, token: int | None = None) -> None:
         with self._lock:
-            if error.code == "circuit_open":
+            if not self._current(token) or error.code == "circuit_open":
                 return
             self.last_error_code = error.code
             immediate = error.region_restricted or error.code in (
@@ -446,12 +505,12 @@ class CircuitBreaker:
             else:
                 self._failures = 0
             if immediate or self._state == "half_open" or self._failures >= self.failure_threshold:
-                self._state, self._opened_at = "open", self.clock()
+                self._open()
 
-    def cancel_probe(self) -> None:
+    def cancel_probe(self, *, token: int | None = None) -> None:
         with self._lock:
-            if self._state == "half_open":
-                self._state, self._opened_at = "open", self.clock()
+            if self._current(token) and self._state == "half_open":
+                self._open()
 
 
 _BINARY_INSTRUCTIONS = (
@@ -771,18 +830,40 @@ class DecisionRAGEngine:
                     task.cancel()
             await asyncio.gather(work, cancelled, return_exceptions=True)
 
+    def _descendants(self, node: KBTreeNode) -> list[KBTreeNode]:
+        pending = list(self.tree.children(node.node_id))
+        leaves = []
+        while pending:
+            child = pending.pop()
+            if child.level == 3:
+                if _authorized_node(self.tree, self.policy, child):
+                    leaves.append(child)
+            else:
+                pending.extend(self.tree.children(child.node_id))
+        return leaves
+
     def _allowed(self, node: KBTreeNode) -> bool:
-        # Ancestor tombstones also revoke descendants. Excerpt cutoffs do not
-        # revoke separately retained user notes/summaries underneath a page.
-        if not self.policy.allows(node):
-            return False
-        parent_id = node.parent_id
-        while parent_id and parent_id != self.tree.root_id:
-            parent = self.tree.by_id.get(parent_id)
-            if parent is None or not self.policy.allows_source(parent):
-                return False
-            parent_id = parent.parent_id
-        return True
+        return _authorized_node(self.tree, self.policy, node) and (
+            node.level == 3 or bool(self._descendants(node))
+        )
+
+    def _routing_candidates(self, candidates: Sequence[KBTreeNode]) -> tuple[KBTreeNode, ...]:
+        result = []
+        for candidate in candidates:
+            node = self.tree.by_id[candidate.node_id]
+            if not self._allowed(node):
+                continue
+            if node.level < 3:
+                summary = build_routing_summary(
+                    " · ".join(
+                        f"{leaf.title}: {leaf.routing_summary}" for leaf in self._descendants(node)
+                    )
+                )
+                node = replace(
+                    node, routing_summary=summary, body="", search_text=build_search_text(summary)
+                )
+            result.append(node)
+        return tuple(result)
 
     def _shared_context(self, conversation_context: str) -> str:
         pages = self.notepad.reauthorize(self.tree, self.policy)
@@ -807,7 +888,7 @@ class DecisionRAGEngine:
         input_limit: int,
     ) -> dict[str, float]:
         start = time.monotonic()
-        candidates = tuple(n for n in candidates if self._allowed(n))
+        candidates = self._routing_candidates(candidates)
         batches: tuple[CandidateBatch, ...] = ()
         responses: list[NoulResult] = []
         requests = 0
@@ -821,7 +902,7 @@ class DecisionRAGEngine:
                     raise SystemOneError("circuit_open")
                 # Rebuild the state after semaphore acquisition, never retain a
                 # stale authorized payload while waiting for another request.
-                nodes = tuple(n for n in batch.candidates if self._allowed(n))
+                nodes = self._routing_candidates(batch.candidates)
                 if not nodes:
                     return
                 shared = self._shared_context(context)
@@ -971,6 +1052,7 @@ class DecisionRAGEngine:
         degraded = False
         reason = None
         admitted = False
+        token = None
         try:
             try:
                 if self.client is None:
@@ -978,7 +1060,8 @@ class DecisionRAGEngine:
                 # Retrieval itself is always strict ZDR, even with an explicitly
                 # opted-out client used elsewhere in the application.
                 spec = validate_model(self.client.model)
-                admitted = self.circuit_breaker.allow_request()
+                token = self.circuit_breaker.acquire()
+                admitted = token is not None
                 if not admitted:
                     raise SystemOneError("circuit_open")
                 parents = [self.tree.root]
@@ -1053,10 +1136,10 @@ class DecisionRAGEngine:
                     )
                     for i, n in enumerate(shortlist)
                 ]
-                self.circuit_breaker.record_success()
+                self.circuit_breaker.record_success(token=token)
             except SystemOneError as exc:
                 if admitted:
-                    self.circuit_breaker.record_failure(exc)
+                    self.circuit_breaker.record_failure(exc, token=token)
                 degraded, reason = True, exc.code
                 lexical_hits = await fts_task
                 hits = [
@@ -1088,7 +1171,7 @@ class DecisionRAGEngine:
             )
         except asyncio.CancelledError:
             if admitted:
-                self.circuit_breaker.cancel_probe()
+                self.circuit_breaker.cancel_probe(token=token)
             raise
         finally:
             if not fts_task.done():

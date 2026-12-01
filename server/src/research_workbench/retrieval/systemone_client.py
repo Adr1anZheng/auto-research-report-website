@@ -13,6 +13,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -27,6 +28,59 @@ ALLOWED_SYSTEMONE_ENDPOINTS = frozenset({DEFAULT_SYSTEMONE_ENDPOINT})
 DeliveryState = Literal["not_sent", "sent_unknown", "completed"]
 _LOG = logging.getLogger(__name__)
 _SAFE_ID = re.compile(r"[A-Za-z0-9_.:/-]{1,160}\Z")
+
+
+_LOG_GUARD_LOCK = threading.RLock()
+
+
+def _transport_logger(name: str) -> bool:
+    return (
+        name == "httpx"
+        or name.startswith("httpx.")
+        or name == "httpcore"
+        or name.startswith("httpcore.")
+    )
+
+
+class _TransportLogGuard(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Do not format the original message: it may contain raw headers/bodies.
+        record.msg, record.args = "http_transport_event", ()
+        record.exc_info = record.exc_text = record.stack_info = None
+        return True
+
+
+_TRANSPORT_LOG_GUARD = _TransportLogGuard()
+
+
+def _install_log_guard() -> None:
+    """Protect emitting loggers and future sub-loggers before any handler runs.
+
+    Parent logger filters do not apply to propagated records. The factory guard
+    covers future httpcore/httpx loggers; emitting filters also cover records
+    created before installation. Installation is idempotent across clients.
+    """
+    with _LOG_GUARD_LOCK:
+        factory = logging.getLogRecordFactory()
+        if not getattr(factory, "_systemone_guard", False):
+
+            def guarded_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+                record = factory(*args, **kwargs)
+                if _transport_logger(record.name):
+                    _TRANSPORT_LOG_GUARD.filter(record)
+                return record
+
+            guarded_factory._systemone_guard = True
+            logging.setLogRecordFactory(guarded_factory)
+        # Take a snapshot under logging's own registry lock.
+        logging._acquireLock()
+        try:
+            names = {"httpx", "httpcore", *logging.Logger.manager.loggerDict}
+            for name in names:
+                if _transport_logger(name):
+                    logging.getLogger(name).addFilter(_TRANSPORT_LOG_GUARD)
+        finally:
+            logging._releaseLock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +98,8 @@ class SystemOneModel:
     long_context_input_price_nusd_per_token: int | None = None
 
     def estimate_cost_nusd(self, input_tokens: int, output_tokens: int = 0) -> int:
+        if any(type(v) is not int or v < 0 for v in (input_tokens, output_tokens)):
+            raise ValueError("token counts must be nonnegative integers")
         price = self.input_price_nusd_per_token
         if self.long_context_threshold is not None and input_tokens > self.long_context_threshold:
             price = self.long_context_input_price_nusd_per_token or price
@@ -104,7 +160,7 @@ class SystemOneError(Exception):
             if delivery_state in {"not_sent", "sent_unknown", "completed"}
             else "not_sent"
         )
-        self.retryable = retryable
+        self.retryable = False if self.delivery_state == "sent_unknown" else retryable
         self.region_restricted = region_restricted
         super().__init__(f"SystemOne request failed ({self.code})")
 
@@ -150,6 +206,7 @@ class SystemOneConfig:
     allow_non_zdr_models: bool = False
     endpoint: str = field(default=DEFAULT_SYSTEMONE_ENDPOINT, repr=False)
     timeout: float | httpx.Timeout = 30.0
+    total_timeout: float = 30.0
     proxy: str | None = field(default=None, repr=False)
     uds: str | None = field(default=None, repr=False)
     max_connections: int = 20
@@ -193,7 +250,10 @@ class SystemOneConfig:
             if isinstance(self.timeout, httpx.Timeout)
             else [self.timeout]
         )
-        if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in values):
+        if any(
+            type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+            for v in [*values, self.total_timeout]
+        ):
             raise SystemOneConfigError("invalid_timeout")
 
 
@@ -298,6 +358,7 @@ class _Codec:
             or any(ord(c) < 33 or ord(c) > 126 for c in api_key)
         ):
             raise SystemOneConfigError("invalid_api_key")
+        _install_log_guard()
         self._secret = _Secret(api_key)
         self.config = config
 
@@ -371,6 +432,43 @@ class _Codec:
         if encoded_size >= spec.input_limit - 512:
             raise SystemOneValidationError("input_limit_exceeded", model=spec.model_id)
         return payload, spec
+
+    def _response_headers(self, response: httpx.Response, spec: SystemOneModel) -> None:
+        encoding = response.headers.get("content-encoding", "").strip().lower()
+        if encoding not in {"", "identity"}:
+            raise SystemOneValidationError(
+                "unsupported_content_encoding",
+                model=spec.model_id,
+                http_status=response.status_code,
+                delivery_state="completed",
+            )
+
+    def _append_raw(
+        self,
+        body: bytearray,
+        chunk: bytes,
+        spec: SystemOneModel,
+        status: int,
+        request_id: str | None,
+    ) -> None:
+        if len(chunk) > self.config.max_response_bytes - len(body):
+            raise SystemOneValidationError(
+                "response_too_large",
+                model=spec.model_id,
+                http_status=status,
+                request_id=request_id,
+                delivery_state="completed",
+            )
+        body.extend(chunk)
+
+    def _timeout(self) -> httpx.Timeout:
+        timeout = httpx.Timeout(self.config.timeout)
+        return httpx.Timeout(
+            **{
+                key: min(value, self.config.total_timeout)
+                for key, value in timeout.as_dict().items()
+            }
+        )
 
     def _request_id(self, headers: httpx.Headers) -> str | None:
         for name in ("x-request-id", "cf-ray"):
@@ -497,10 +595,10 @@ class _Codec:
 def _transport_error(exc: Exception, model: str) -> SystemOneTransportError:
     not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
     return SystemOneTransportError(
-        "timeout" if isinstance(exc, httpx.TimeoutException) else "transport_error",
+        "timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "transport_error",
         model=model,
         delivery_state="not_sent" if not_sent else "sent_unknown",
-        retryable=True,
+        retryable=not_sent,
     )
 
 
@@ -549,7 +647,7 @@ class AsyncSystemOneDecisionClient(_Codec):
             )
             self._http = httpx.AsyncClient(
                 transport=adapter,
-                timeout=c.timeout,
+                timeout=self._timeout(),
                 limits=limits,
                 verify=True,
                 follow_redirects=False,
@@ -612,7 +710,7 @@ class AsyncSystemOneDecisionClient(_Codec):
             return await self._send(payload, spec)
         if cancel_event.is_set():
             raise asyncio.CancelledError
-        request = asyncio.create_task(self._send(payload, spec))
+        request = asyncio.create_task(self._send(payload, spec, cancel_event))
         cancellation = asyncio.create_task(cancel_event.wait())
         try:
             await asyncio.wait((request, cancellation), return_when=asyncio.FIRST_COMPLETED)
@@ -625,7 +723,23 @@ class AsyncSystemOneDecisionClient(_Codec):
                     task.cancel()
             await asyncio.gather(request, cancellation, return_exceptions=True)
 
-    async def _send(self, payload: dict[str, Any], spec: SystemOneModel) -> Any:
+    async def _send(
+        self,
+        payload: dict[str, Any],
+        spec: SystemOneModel,
+        cancel_event: asyncio.Event | None = None,
+    ) -> Any:
+        try:
+            async with asyncio.timeout(self.config.total_timeout):
+                return await self._send_with_deadline(payload, spec, cancel_event)
+        except TimeoutError:
+            raise SystemOneTransportError(
+                "total_timeout", model=spec.model_id, delivery_state="sent_unknown"
+            ) from None
+
+    async def _send_with_deadline(
+        self, payload: dict[str, Any], spec: SystemOneModel, cancel_event: asyncio.Event | None
+    ) -> Any:
         start = time.monotonic()
         error = None
         result = None
@@ -639,20 +753,21 @@ class AsyncSystemOneDecisionClient(_Codec):
                 headers={
                     "Authorization": f"Bearer {self._secret.value}",
                     "Accept": "application/json",
+                    "Accept-Encoding": "identity",
                 },
             ) as response:
                 status, request_id = response.status_code, self._request_id(response.headers)
+                self._response_headers(response, spec)
                 body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=65_536):
-                    body.extend(chunk)
-                    if len(body) > self.config.max_response_bytes:
-                        raise SystemOneValidationError(
-                            "response_too_large",
-                            model=spec.model_id,
-                            http_status=status,
-                            request_id=request_id,
-                            delivery_state="completed",
+                # No chunk aggregator: check each wire read, including slow drips.
+                async for chunk in response.aiter_raw():
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    if time.monotonic() - start >= self.config.total_timeout:
+                        raise SystemOneTransportError(
+                            "total_timeout", model=spec.model_id, delivery_state="sent_unknown"
                         )
+                    self._append_raw(body, chunk, spec, status, request_id)
                 result = self._decode(
                     bytes(body),
                     status,
@@ -708,7 +823,7 @@ class SystemOneDecisionClient(_Codec):
             )
             self._http = httpx.Client(
                 transport=adapter,
-                timeout=c.timeout,
+                timeout=self._timeout(),
                 limits=limits,
                 verify=True,
                 follow_redirects=False,
@@ -734,7 +849,7 @@ class SystemOneDecisionClient(_Codec):
         questions: Mapping[str, Any],
         *,
         model: str | None = None,
-        cancel_event: Any = None,
+        cancel_event: threading.Event | None = None,
     ) -> NoulResult:
         payload, spec = self._payload(state, _noul_questions(questions), model)
         if any(q["type"] != "noul" for q in payload["questions"].values()):
@@ -749,7 +864,7 @@ class SystemOneDecisionClient(_Codec):
         instructions: str = "Choose the best evidence for the query.",
         question_id: str = "best_evidence",
         model: str | None = None,
-        cancel_event: Any = None,
+        cancel_event: threading.Event | None = None,
     ) -> ChoiceResult:
         payload, spec = self._payload(
             state,
@@ -764,9 +879,44 @@ class SystemOneDecisionClient(_Codec):
         )
         return self._send(payload, spec, cancel_event)
 
-    def _send(self, payload: dict[str, Any], spec: SystemOneModel, cancel_event: Any) -> Any:
+    def _send(
+        self, payload: dict[str, Any], spec: SystemOneModel, cancel_event: threading.Event | None
+    ) -> Any:
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError
+        # A sync transport cannot be interrupted portably while inside socket I/O.
+        # Bound the caller's entire wait; the worker stops at its next wire read,
+        # closes the response, and never retries. Per-I/O timeouts are also capped.
+        done, stop = threading.Event(), threading.Event()
+        outcome: list[Any] = []
+
+        def run() -> None:
+            try:
+                outcome.append(self._send_with_deadline(payload, spec, cancel_event, stop))
+            except BaseException as exc:
+                outcome.append(exc)
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=run, name="systemone-request", daemon=True)
+        worker.start()
+        if not done.wait(self.config.total_timeout):
+            stop.set()
+            raise SystemOneTransportError(
+                "total_timeout", model=spec.model_id, delivery_state="sent_unknown"
+            )
+        result = outcome[0]
+        if isinstance(result, BaseException):
+            raise result from None
+        return result
+
+    def _send_with_deadline(
+        self,
+        payload: dict[str, Any],
+        spec: SystemOneModel,
+        cancel_event: threading.Event | None,
+        stop: threading.Event,
+    ) -> Any:
         start = time.monotonic()
         error = None
         result = None
@@ -780,22 +930,20 @@ class SystemOneDecisionClient(_Codec):
                 headers={
                     "Authorization": f"Bearer {self._secret.value}",
                     "Accept": "application/json",
+                    "Accept-Encoding": "identity",
                 },
             ) as response:
                 status, request_id = response.status_code, self._request_id(response.headers)
+                self._response_headers(response, spec)
                 body = bytearray()
-                for chunk in response.iter_bytes(chunk_size=65_536):
-                    if cancel_event is not None and cancel_event.is_set():
+                for chunk in response.iter_raw():
+                    if stop.is_set() or (cancel_event is not None and cancel_event.is_set()):
                         raise asyncio.CancelledError
-                    body.extend(chunk)
-                    if len(body) > self.config.max_response_bytes:
-                        raise SystemOneValidationError(
-                            "response_too_large",
-                            model=spec.model_id,
-                            http_status=status,
-                            request_id=request_id,
-                            delivery_state="completed",
+                    if time.monotonic() - start >= self.config.total_timeout:
+                        raise SystemOneTransportError(
+                            "total_timeout", model=spec.model_id, delivery_state="sent_unknown"
                         )
+                    self._append_raw(body, chunk, spec, status, request_id)
                 result = self._decode(
                     bytes(body),
                     status,

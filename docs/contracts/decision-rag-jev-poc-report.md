@@ -12,6 +12,8 @@
 
 Hybrid 在三报告混合语料、`max_concurrency=4` 下的查询 p50/p95 为 **3.22s / 5.20s**，超过 2s/5s 目标，分别约高 **61.0% / 4.0%**。采集说明指出 `aclgraph-v7` 的 `/papers` 单组含 **145 个叶节点、约 65K tokens**，大分支展开增加批次及串行导航等待。20K 分批与并发 8 的收益已分别在压测矩阵中验证；大组二级分桶是据此提出的下一步，现有 JSON 没有其独立 A/B 数据，也没有证明组合优化后 30 题已经达标。
 
+模型版本边界（RFC §1.1）：论文使用 **`typesafe/jev-1.13`**，本 PoC 使用 **`typesafe/jev-1.14.0`**（请求别名 `jev-1.14`）。两者属于同一 TypeSafe Jev 系列，并使用兼容的 SystemOne 协议；这不表示权重相同或 benchmark 相同，不能把论文结果与本 PoC 指标作 1:1 等同。下文的实测数字仅属于记录中的 1.14.0 采样。
+
 ## 2. Step 1：实网只读探针、地区可达性、计费与冻结脱敏 Schema
 
 官方 Endpoint 为 `https://opencode.ai/inference/go/systemone/v1/systemone`。首次最小探针仅发送最小决策输入，记录如下；`cf-ray` 是请求追踪元数据，不是凭据。
@@ -127,25 +129,35 @@ JSON 另保存两个脱敏样本：冷 `noul` 请求 `a630971388c31c12-NRT`，�
 | 模块 | 职责与不变量 |
 | --- | --- |
 | `systemone_client.py` | 同步/异步 SystemOne 客户端、模型注册、协议验证及整数 nUSD 估算。Endpoint 必须精确匹配 HTTPS 白名单，拒绝用户信息、query、fragment，`follow_redirects=False`、`trust_env=False`，代理须显式配置，避免可配置 URL/重定向引入 SSRF。默认 `strict_zdr=True`，非 ZDR 模型在发送前被阻断。 |
-| `tree_builder.py` | 无网络、确定性的 L0–L3 树及原文定位：空间→文档/笔记集合→章节/主题→叶节点；保留 JSON Pointer、分块偏移及来源 ID。分支使用标题元数据路由，避免过期摘录经摘要旁路泄漏。笔记正文的节点类型为 `highlight_note`；报告引文和用户评论分别使用 `source_excerpt`、`user_note` 保留类别。 |
+| `tree_builder.py` | 无网络、确定性的 L0–L3 树及原文定位：空间→文档/笔记集合→章节/主题→叶节点；保留 JSON Pointer、分块偏移及来源 ID。分支仅保留结构标题；出站路由摘要动态取当前允许的后代，零有效叶的分支不参与导航，避免过期或删除内容经标题/摘要旁路泄漏。笔记正文的节点类型为 `highlight_note`；报告引文和用户评论分别使用 `source_excerpt`、`user_note` 保留类别。 |
 | `decision_rag.py` | 树导航、候选分批、受限并发、独立 FTS5 通道、候选合并及 choice 重排；`ConversationalNotepad` 保存近期页面定位。每批出站和返回结果均检查当前策略；`CircuitBreaker` 在地区/认证拒绝时立即熔断，决策失败降级至 SQLite FTS5。 |
 | `__init__.py` | 显式导出上述类型和接口，提供统一调用入口。 |
 
 `gpt-6-luna-decision`、`gemini-decision-1` 的注册 `zdr` 均为 `false`，默认严格模式禁止使用，**没有静默模型回退**。采集的显式 `gpt-6-luna-decision` 护栏检查返回 `zdr_policy_violation`；两种非 ZDR 模型的默认阻断由离线测试覆盖。
 
-客户端区分 `delivery_state=not_sent / sent_unknown / completed`：连接/连接池阶段失败可判为未发送，写入/读取阶段失败保持投递未知，已收到响应则标记完成。传输层 `retries=0`，未知投递不自动重发，提供上层防重复计费所需的状态边界；三态本身不构成供应商 exactly-once 保证。应用请求日志只含模型、题数、耗时、HTTP 状态、错误码和安全请求 ID，异常不携带原始 request/response，**无正文、无密钥日志**。
+客户端区分 `delivery_state=not_sent / sent_unknown / completed`：连接/连接池阶段失败可判为未发送，写入/读取阶段失败保持投递未知，已收到响应则标记完成。传输层 `retries=0`，未知投递强制 `retryable=False` 且不自动重发，提供上层防重复计费所需的状态边界；三态本身不构成供应商 exactly-once 保证。应用请求日志只含模型、题数、耗时、HTTP 状态、错误码和安全请求 ID，异常不携带原始 request/response，**无正文、无密钥日志**。
 
 `SourceAccessPolicy` 检查 source/study 授权、生命周期及 source/node/version 墓碑。按 RFC §5.7，笔记的非空字符串 `target_report_id` 还关联报告策略：`report:<id>` 或 `("report", id)` 墓碑以及报告 `deleted` / `blocked` 状态立即禁止该笔记的全部叶节点，包括用户评论；报告 `summary_only` 或 `readable_until` 到期只禁止 `source_excerpt`，保留用户评论。时间截止点本身即生效；调用方须传入相应截止时间，策略不自动计算“30 天”。FTS5 在施加结果数量限制前过滤权限，并检查祖先节点，避免被禁止结果挤掉合法命中。
 
-笔记接受 `highlight_text/highlightText`、`note_markdown/noteMarkdown`，并归一化 `note_id/id`、`external_note_id/externalNoteId`、`source_app/sourceApp`、`study_id/studyId`、`project_id/projectId` 元数据。原生 `sqlite3.Row` 在生成快照哈希前转成字典，保证重复查询的节点 ID 稳定；SQLite 的 JSON 文本 `target` 也会解码。`report_id/reportId`、`section_id/sectionId` 及 `target` 中的定位字段继续保留，原字段 JSON Pointer 不被改写。空白正文不生成叶节点；报告关联笔记的 `highlight`、`quote`、`highlight_text`、`highlightText` 为 `source_excerpt`，`note_markdown`、`noteMarkdown`、`comment`、`note`、`text`、`body`、`content`、`summary` 为 `user_note`。无报告目标的外部或独立笔记全部使用 `user_note`。嵌套正文的保留标签不能覆盖字段分类。笔记仍属于独立的 `notes:...` 来源，但同时受目标报告的删除与摘录到期策略约束；collection 的授权 study 通过 `study_id` 参数设置。
+笔记接受 `highlight_text/highlightText`、`note_markdown/noteMarkdown`，并归一化 `note_id/id`、`external_note_id/externalNoteId`、`source_app/sourceApp`、`study_id/studyId`、`project_id/projectId` 元数据。原生 `sqlite3.Row` 在生成快照哈希前转成字典，保证重复查询的节点 ID 稳定；SQLite 的 JSON 文本 `target` 也会解码。`report_id/reportId`、`section_id/sectionId` 及 `target` 中的定位字段继续保留，原字段 JSON Pointer 不被改写。空白正文不生成叶节点；报告关联笔记的 `highlight`、`quote`、`highlight_text`、`highlightText` 为 `source_excerpt`，`note_markdown`、`noteMarkdown`、`comment`、`note`、`text`、`body`、`content`、`summary` 为 `user_note`。无报告目标的外部或独立笔记全部使用 `user_note`。嵌套正文的保留标签不能覆盖字段分类。笔记仍属于独立的 `notes:...` 来源，但同时受目标报告的删除与摘录到期策略约束；显式 `study_id` 与任意声明冲突时拒绝构建，省略参数时保留各笔记自身 study。所有定位别名忽略 `None`，非空冲突、畸形 ID 或 target 均失败关闭；摘录还要求目标报告在授权 source 集合内。报告 JSON 内的保留标签不可信，全部报告内容强制为 `source_excerpt`。节点及树 metadata 递归冻结为只读映射/元组，索引 JSON 边界才转回普通容器。输入上限为 64 层、20,000 节点、16 MiB，并拒绝孤立 Unicode surrogate。
 
-`LocalFTS5Index.remove_source` 在同一事务内删除 `retrieval_nodes` 行并执行 `INSERT INTO retrieval_fts(retrieval_fts) VALUES('rebuild')`，清除 `retrieval_fts_data` 影子块中的删除词条。SQLite **3.42.0** 回归验证同时检查影子块、FTS5 `integrity-check`、与外部内容表的一致性，以及关闭后重新打开索引的结果；保留来源仍可检索。
+`LocalFTS5Index` 初始化显式设置并读回验证 `PRAGMA secure_delete = ON`；`remove_source` 在同一事务内删除 `retrieval_nodes` 行并执行 `INSERT INTO retrieval_fts(retrieval_fts) VALUES('rebuild')`，清除 `retrieval_fts_data` 影子块中的删除词条。SQLite **3.42.0** 回归验证同时检查影子块、FTS5 `integrity-check`、与外部内容表的一致性，以及关闭后重新打开索引的结果，并检查整个 `serialize()` SQLite 镜像不再包含删除的敏感文本字节；保留来源仍可检索。
+
+HTTP 请求显式发送 `Accept-Encoding: identity`；非空且非 identity 的 Content-Encoding 在读取前拒绝。同步/异步都只消费 raw wire 流，先核对大小再扩展缓冲区。httpx/httpcore 的发射日志与未来子 logger 在任何 handler 之前被替换为无内容事件，DEBUG 不能输出原始头或正文。`total_timeout` 限制整个请求等待；异步使用任务 deadline，同步使用有界等待并通知工作线程停止，其阻塞 I/O 的资源清理由受限 I/O timeout 和下一次 raw read 完成。同步 `threading.Event` 与异步 `asyncio.Event` 均支持取消。熔断器的并发调用使用 `acquire()` generation token，旧代成功、失败、取消不能改变新探针；`allow_request()` 兼容接口按 task/thread 保存 generation；跨 task/thread 完成请求时必须显式传递 `acquire()` token。
 
 ## 4. Step 3A：真实 report.json 压测矩阵
 
 ### 4.1 语料规模
 
-下表直接转录 `corpus_stats`；tokens 为树构建器估算值，不是供应商 tokenizer 的精确计数。JSON 保存了语料别名和统计，未保存完整输入路径、冻结正文及输入文件摘要，因此不能用当前工作区某个报告路径冒充采集时快照。
+下表直接转录 `corpus_stats`；tokens 为树构建器估算值，不是供应商 tokenizer 的精确计数。公开语料的来源路径/标识补全如下；历史 JSON 只保存了别名及统计，未保存冻结正文与输入文件摘要。路径定位不等于内容摘要校验，也不能用当前文件的重新构建结果替换历史实测数字。
+
+| 语料别名 | 公开来源路径 / 导出标识 |
+| --- | --- |
+| aclgraph-v7 | `v7-export-016d7eb3-ysy_fp_q/report.json`（独立公开导出标识，未作为输入快照提交到本工作树） |
+| topic-aclgraph | `public/word-reports/topic-reports/aclgraph/6dd5554a521e6faeb3477353dd6258a54089733402109dec9c3555eb67ba1d66/report.json` |
+| daily-2026-11-26 | `public/word-reports/2026-11-26/c26613d67c825470d65ba07a533739ccf5e75ba3d347a43a05eb715d854b5605/report.json` |
+
+`src/pages/aclgraph-dynamic-report.json` 是第 6 节离线保留契约的独立输入，不能代替 `v7-export-016d7eb3-ysy_fp_q/report.json` 来声称重放了相同的 30 题基准。
 
 | 语料别名 | bytes | L1 | L2 | L3 leaves | leaf tokens | unresolved source IDs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -219,6 +231,8 @@ FTS5 臂是有意不配置模型客户端的基线，30 次均为 `fts5_fallback
 
 ### 5.2 八个细分类别
 
+完整脱敏 taxonomy 共 **30 题、8 类**：`exact_term` 6 题（原术语精确检索）、`synonym_paraphrase` 6 题（同义改写）、`cross_section` 4 题（跨章节证据）、`multi_report` 4 题（跨报告联合证据）、`multi_turn_t1` 2 题（多轮起始问题）、`multi_turn_followup` 2 题（依赖前轮的追问）、`false_lead` 3 题（误导前提）、`no_answer` 3 题（语料中无答案）。前七类合计 27 道有答案题；原始题面和 gold 未随脱敏记录保存，不能据此编造题面或声称已重放原始查询。
+
 有答案行使用 **Hit@1 命中数 / R@5 命中数**，各分母均为该行题数；无答案行单独列误检数。
 
 | 类别 | 题数 | Pure FTS5 | Pure Tree | Hybrid |
@@ -255,7 +269,7 @@ FTS5 臂是有意不配置模型客户端的基线，30 次均为 `fts5_fallback
 
 **仍存的 Hit@1 失败**：Q17 是 Hybrid 相对纯树的排序回退：纯树首位为具体分类 `/taxonomy/2`，Hybrid 首位变成总体摘要 `/abstract`，说明高相关概述可能压过被标注的具体证据；这是基于源节点位置的解释，不能在缺少题面/gold 的情况下断言模型具体误解。Q21 是三臂共有的首位失败，Tree 和 Hybrid 选择同一 PR 节点，且高分仍未对应 gold；`hit5=true` 说明它属于排序问题。两题都不能用 R@5=100% 掩盖。Q17 的双报告覆盖也未解决，Hybrid 跨报告完整性仍只有 3/4。
 
-**无答案边界**：Q25–Q27 每题仍有 `hit_count=5`；纯树首位分数分别为 `0.10/0.37/0.06`，Hybrid 为 `0.08/0.33/0.07`。JSON 没有保存 `no_answer_fp` 的完整判定规则/阈值，不能将该标记等同于校准误差评估或正式拒答机制。生产消费方需要显式处理低置信候选，扩展评测也应冻结此规则。
+**无答案边界**：Q25–Q27 每题仍有 `hit_count=5`；纯树首位分数分别为 `0.10/0.37/0.06`，Hybrid 为 `0.08/0.33/0.07`。本次补全冻结的 `no_answer_fp` rubric：对有二元相关性分数的 DecisionRAG Tree / Hybrid 臂，返回候选满足 **`binary_score >= 0.5`** 即计为误检（边界 0.5 包含在内）；对未校准的纯 FTS5 臂，**any returned hit**（任意返回命中）即计为误检，不将 BM25 当作概率。没有命中时为 0；DecisionRAG 候选全部低于 0.5 时也为 0，即使仍返回五条。该规则仅用于无答案评测，不是引擎的生产拒答门槛，也不构成模型概率校准的验证。历史记录未保存完整 top-5，无法仅由现存首位分数独立重算每个候选的判定；原始 `no_answer_fp` 实测值保持原样。
 
 ### 5.4 安全访问、30 天冷归档、删除与严格 ZDR 降级
 
@@ -275,17 +289,23 @@ FTS5 臂是有意不配置模型客户端的基线，30 次均为 `fts5_fallback
 
 ## 6. 验证与复现命令
 
-在仓库根目录执行，Python 环境为 `/root/codex-workspaces/.venv-backend`。禁用 Python 字节码、pytest 缓存和 Ruff 缓存；不需要密钥或网络。
+在 `/root/codex-workspaces/wt-p2a-jev` 根目录执行，使用 **Python 3.12.13 + SQLite 3.42.0**，Python 环境为 `/root/codex-workspaces/.venv-backend`。禁用 Python 字节码、pytest 缓存和 Ruff 缓存；不需要密钥或网络。
 
 ```bash
+cd /root/codex-workspaces/wt-p2a-jev
 export PYTHONDONTWRITEBYTECODE=1
 export PYTEST_ADDOPTS='-p no:cacheprovider'
+/root/codex-workspaces/.venv-backend/bin/python -c 'import sys, sqlite3; print(sys.version); print(sqlite3.sqlite_version)'
 /root/codex-workspaces/.venv-backend/bin/pytest server/tests/test_decision_rag_and_systemone.py
 RUFF_NO_CACHE=true /root/codex-workspaces/.venv-backend/bin/ruff check server/src/research_workbench/retrieval server/tests/test_decision_rag_and_systemone.py
 RUFF_NO_CACHE=true /root/codex-workspaces/.venv-backend/bin/ruff format --check server/src/research_workbench/retrieval server/tests/test_decision_rag_and_systemone.py
 ```
 
-验证结果（2026-12-01）：**pytest 539 passed，0 failed；Ruff check：All checks passed；Ruff format：5 files already formatted**，三个检查命令退出码均为 `0`。回归覆盖蛇形/驼峰字段、空白及双正文、SQLite 行与 JSON 定位元数据、全部笔记字段及嵌套保留标签、独立的到期时间和 `summary_only` 策略、两种检索路径下的报告删除与外部笔记保留，以及 FTS5 影子块清理和完整性检查。
+验证结果（2026-12-01）：**pytest 749 passed，0 failed，0 warnings；Ruff check：All checks passed；Ruff format：5 files already formatted**，三个检查命令退出码均为 `0`。回归覆盖蛇形/驼峰字段、空白及双正文、SQLite 行与 JSON 定位元数据、全部笔记字段及嵌套保留标签、独立的到期时间和 `summary_only` 策略、两种检索路径下的报告删除与外部笔记保留，以及 FTS5 影子块清理和完整性检查。
+
+复现步骤：先核对上述运行时版本，执行完整离线测试及两个 Ruff 检查；再用 `pytest server/tests/test_decision_rag_and_systemone.py -k 'h1 or h2 or h3 or h4 or h5 or h6 or m1 or m2 or m3 or m4 or m5 or m6 or m7 or m8 or m9'` 定位本次全部审计回归。测试仅使用合成凭据、MockTransport 或真实 httpcore 加内存 NetworkBackend，socket/DNS 守卫禁止实网。最后执行 `git diff --name-only`，结果必须仅包含四个 retrieval 模块、本测试文件及本报告。
+
+原始 30 题实网评测的重放需要三份冻结语料、原题面/gold、同一模型与配置及授权网络环境；当前脱敏材料不足以独立重新计算全部历史指标。因此本次只复现离线协议/安全契约，不重跑付费请求，不修改上面的任何已核验经验指标。未来重新采样应使用第 4.1 节路径标识，记录文件摘要，按第 5.2 节 taxonomy 配题，并按第 5.3 节阈值分臂计算误检。
 
 以下命令独立复现 5c 的报告到期与主动删除契约，SQLite 仅使用内存：
 

@@ -1,6 +1,6 @@
 """Offline contracts for SystemOne, deterministic trees, and local DecisionRAG.
 
-All HTTP goes through MockTransport. Socket/DNS guards fail closed, clocks are
+All HTTP uses MockTransport or an in-memory httpcore network backend. Socket/DNS guards fail closed, clocks are
 injected, and concurrency is coordinated with events rather than elapsed time.
 Async scenarios use asyncio.run so no optional pytest plugin is required.
 """
@@ -8,6 +8,7 @@ Async scenarios use asyncio.run so no optional pytest plugin is required.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import math
@@ -15,13 +16,16 @@ import re
 import socket
 import sqlite3
 import threading
+import time
+import tracemalloc
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 
+import httpcore
 import httpx
 import pytest
 
@@ -54,8 +58,12 @@ from research_workbench.retrieval.systemone_client import (
     validate_model,
 )
 from research_workbench.retrieval.tree_builder import (
+    MAX_INPUT_BYTES,
+    MAX_JSON_DEPTH,
+    MAX_TREE_NODES,
     TOKENIZER_VERSION,
     KBTree,
+    _json_value,
     build_notes_tree,
     build_report_tree,
     build_routing_summary,
@@ -169,7 +177,7 @@ def wire_response(body=None, *, status=200, headers=None, raw=None):
         raw = json.dumps(FROZEN_NOUL if body is None else body, ensure_ascii=False).encode()
     return httpx.Response(
         status,
-        content=raw,
+        stream=httpx.ByteStream(raw),
         headers={"content-type": "application/json", **(headers or {})},
     )
 
@@ -680,7 +688,7 @@ def test_transport_delivery_taxonomy_and_no_automatic_retry(
         invoke_client(client_kind, handler)
     assert caught.value.code == code
     assert caught.value.delivery_state == delivery
-    assert caught.value.retryable is True
+    assert caught.value.retryable is (delivery == "not_sent")
     assert caught.value.http_status is None
     assert [payload["model"] for payload in calls] == ["jev-1.14"]
 
@@ -1189,7 +1197,7 @@ def test_real_repository_reports_are_deterministic_and_source_addressable(relati
             }
     if "incorporatedEvidence" in document:
         assert (
-            first.at_level(1)[0].metadata["incorporatedEvidence"]
+            _json_value(first.at_level(1)[0].metadata["incorporatedEvidence"])
             == document["incorporatedEvidence"]
         )
     assert not any(node.source_path.startswith("/incorporatedEvidence") for node in first.nodes)
@@ -1225,7 +1233,10 @@ def test_full_deep_research_schema_preserves_sources_gaps_metadata_and_budgets(f
     document = tree.at_level(1)[0]
     assert document.metadata["coverage"] == full_report["coverage"]
     assert document.metadata["review"] == full_report["review"]
-    assert document.metadata["incorporatedEvidence"] == full_report["incorporatedEvidence"]
+    assert (
+        _json_value(document.metadata["incorporatedEvidence"])
+        == full_report["incorporatedEvidence"]
+    )
     assert document.metadata["unresolved_source_ids"] == tree.metadata["unresolved_source_ids"]
     fields = {node.metadata["report_field"] for node in tree.at_level(2)}
     assert fields == {
@@ -1260,7 +1271,7 @@ def test_full_deep_research_schema_preserves_sources_gaps_metadata_and_budgets(f
     assert any(node.source_path == "/pullRequests/entry~142~0main" for node in leaves)
     rich = next(node for node in leaves if node.body == "A linked label")
     assert rich.source_path == "/sections/0/paragraphs/1"
-    assert rich.metadata["links"] == ["https://reference.invalid/only-a-label"]
+    assert rich.metadata["links"] == ("https://reference.invalid/only-a-label",)
     gaps = [node for node in tree.at_level(2) if node.node_kind == "gap"]
     assert len(gaps) == 1
     assert gaps[0].source_path == "/gaps"
@@ -1608,6 +1619,10 @@ def test_note_field_retention_depends_on_report_target_and_ignores_overrides(rep
             for key in (*excerpt_fields, *user_fields)
         },
     }
+    if report_id is not None and (not isinstance(report_id, str) or not report_id):
+        with pytest.raises(ValueError):
+            build_notes_tree([note])
+        return
     tree = build_notes_tree([note])
     leaves = tree.at_level(3)
     assert len(leaves) == len(excerpt_fields) + len(user_fields)
@@ -2742,7 +2757,7 @@ def test_thirty_day_cutoff_summary_only_and_blocked_retention_across_both_backen
         ]
     )
     leaves = tree.at_level(3)
-    assert [n.retention_class for n in leaves] == ["source_excerpt", "user_summary", "user_note"]
+    assert [n.retention_class for n in leaves] == ["source_excerpt"] * 3
     key = leaves[0].source_key
     published = datetime(2026, 11, 1, tzinfo=timezone.utc)
     cutoff = published + timedelta(days=30)
@@ -2769,18 +2784,16 @@ def test_thirty_day_cutoff_summary_only_and_blocked_retention_across_both_backen
                 clock.now = cutoff.timestamp()
                 before = len(oracle.payloads)
                 expired = await engine.retrieve("needle")
-                assert {h.node_id for h in expired.hits} == {n.node_id for n in leaves[1:]}
+                assert {h.node_id for h in expired.hits} == set()
                 assert excerpt not in json.dumps(oracle.payloads[before:])
-                assert engine.notepad.pages  # Retained user content keeps the page useful.
+                assert engine.notepad.pages == ()  # Report JSON cannot self-exempt from expiry.
                 clock.advance(1)
-                assert {h.node_id for h in (await engine.retrieve("needle")).hits} == {
-                    n.node_id for n in leaves[1:]
-                }
+                assert {h.node_id for h in (await engine.retrieve("needle")).hits} == set()
                 engine.policy = replace(policy, lifecycle={key: "summary_only"})
                 # summary_only also denies excerpts before the timestamp expires.
                 clock.now = published.timestamp()
                 summary = await engine.retrieve("needle")
-                assert {h.node_id for h in summary.hits} == {n.node_id for n in leaves[1:]}
+                assert {h.node_id for h in summary.hits} == set()
                 engine.policy = replace(policy, lifecycle={key: "blocked"})
                 blocked = await engine.retrieve("needle")
                 assert blocked.hits == ()
@@ -2868,3 +2881,812 @@ def test_revocation_while_batches_wait_for_semaphore_prevents_later_outbound_con
     asyncio.run(run())
     assert len(oracle.payloads) == 1
     assert len(oracle.payloads[0]["questions"]) == 1
+
+
+@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
+@pytest.mark.parametrize("expiry", ("summary_only", "thirty_days"))
+def test_h1_complete_states_and_hit_titles_exclude_deleted_and_expired_text(clock, backend, expiry):
+    forbidden = (
+        "DELETED_NOTE_TITLE_8491",
+        "EXPIRED_QUOTE_8492",
+        "EXPIRED_PROBLEM_8493",
+        "EXPIRED_REPORT_TITLE_8494",
+        "EMPTY_SECTION_TITLE_8495",
+    )
+    notes = build_notes_tree(
+        [
+            {"title": forbidden[0], "report_id": "deleted", "note_markdown": "needle deleted note"},
+            {
+                "report_id": "expired",
+                "problem": forbidden[1],
+                "highlight_text": forbidden[1],
+                "note_markdown": "needle retained commentary",
+            },
+            {"title": "Public note", "note_markdown": "needle public commentary"},
+        ]
+    )
+    expired = build_report_tree(
+        {"title": forbidden[3], "sections": [{"problem": forbidden[2]}]}, report_id="expired"
+    )
+    mixed = make_tree(
+        [("Public page", ["needle public content"]), (forbidden[4], ["needle removed content"])],
+        report_id="mixed",
+    )
+    other = make_tree([("Other public page", ["needle public content"])], report_id="other")
+    tree = merge_trees([notes, expired, mixed, other], space_id="audit", space_title="Audit")
+    # No protected body is ever promoted into structural metadata or a retained note title.
+    assert expired.at_level(2)[0].title == "Section 1"
+    assert forbidden[0] not in notes.at_level(1)[0].routing_summary
+    assert all(n.title == "Note" for n in notes.at_level(3) if n.source_path.startswith("/1/"))
+    cutoff = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(days=30)
+    clock.now = cutoff.timestamp()
+    policy = SourceAccessPolicy(
+        lifecycle={
+            "report:deleted": "deleted",
+            **({"report:expired": "summary_only"} if expiry == "summary_only" else {}),
+        },
+        readable_until={"report:expired": cutoff} if expiry == "thirty_days" else {},
+        tombstones=frozenset({mixed.at_level(3)[1].node_id}),
+        clock=clock,
+    )
+    oracle = DecisionOracle()
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(oracle)
+        ) as client:
+            async with make_engine(
+                tree,
+                client if backend == "decision_rag" else None,
+                clock,
+                policy=policy,
+                choice_top_m=0,
+            ) as engine:
+                engine.notepad.update(notes.at_level(3)[0], tree, SourceAccessPolicy())
+                result = await engine.retrieve("needle")
+                assert any(h.node.body == "needle retained commentary" for h in result.hits)
+                assert all(engine._allowed(n) is False for n in expired.nodes if n.level)
+                assert not engine._allowed(mixed.at_level(2)[1])
+                return result
+
+    result = asyncio.run(run())
+    surfaces = [p["state"] for p in oracle.payloads]
+    surfaces.extend(f"{h.node.title}\n{h.node.routing_summary}\n{h.node.body}" for h in result.hits)
+    for marker in forbidden:
+        assert all(marker.encode() not in surface.encode() for surface in surfaces)
+    if backend == "decision_rag":
+        assert oracle.payloads
+        assert any(mixed.at_level(1)[0].node_id in p["questions"] for p in oracle.payloads)
+        assert any(
+            n.node_id in p["questions"] for n in notes.at_level(2)[1:] for p in oracle.payloads
+        )
+
+
+@pytest.mark.parametrize("outer,inner", (("report_id", "reportId"), ("reportId", "report_id")))
+def test_h2_null_report_alias_does_not_downgrade_linked_excerpt(outer, inner):
+    tree = build_notes_tree(
+        [
+            {
+                outer: None,
+                "target": {inner: "r"},
+                "highlight_text": "protected excerpt",
+                "note_markdown": "commentary",
+            }
+        ]
+    )
+    quote, note = tree.at_level(3)
+    assert quote.metadata["target_report_id"] == "r"
+    assert (quote.retention_class, note.retention_class) == ("source_excerpt", "user_note")
+    for policy in (
+        SourceAccessPolicy(tombstones=frozenset({"report:r"})),
+        SourceAccessPolicy(lifecycle={"report:r": "deleted"}),
+    ):
+        assert not policy.allows(quote) and not policy.allows(note)
+    for policy in (
+        SourceAccessPolicy(lifecycle={"report:r": "summary_only"}),
+        SourceAccessPolicy(readable_until={"report:r": 30 * 86400}, clock=lambda: 30 * 86400),
+    ):
+        assert not policy.allows(quote) and policy.allows(note)
+
+
+@pytest.mark.parametrize(
+    "key,alias",
+    (
+        ("report_id", "reportId"),
+        ("section_id", "sectionId"),
+        ("anchor", "anchor"),
+        ("study_id", "studyId"),
+        ("project_id", "projectId"),
+    ),
+)
+def test_h2_all_identity_aliases_ignore_null_and_reject_conflicts(key, alias):
+    note = {key: None, "target": {alias: "valid"}, "note_markdown": "commentary"}
+    node = build_notes_tree([note]).at_level(3)[0]
+    metadata_key = {
+        "report_id": "target_report_id",
+        "section_id": "target_section_id",
+        "anchor": "target_anchor",
+    }.get(key, key)
+    assert node.metadata[metadata_key] == "valid"
+    note[key] = "conflict"
+    with pytest.raises(ValueError, match="conflicting"):
+        build_notes_tree([note])
+
+
+@pytest.mark.parametrize(
+    "key",
+    (
+        "report_id",
+        "reportId",
+        "section_id",
+        "sectionId",
+        "anchor",
+        "study_id",
+        "studyId",
+        "project_id",
+        "projectId",
+    ),
+)
+@pytest.mark.parametrize("value", ("", "  ", 123, True, [], {}, "r\n1", "r\x001"))
+def test_h2_invalid_nonnull_identity_fails_closed(key, value):
+    for note in ({key: value}, {"target": {key: value}}):
+        with pytest.raises(ValueError):
+            build_notes_tree([{**note, "highlight_text": "must not become user content"}])
+
+
+@pytest.mark.parametrize("target", ("{broken", "null", "[]", "123", '"text"', [], 123, True))
+def test_h2_invalid_target_json_or_type_fails_closed(target):
+    with pytest.raises(ValueError):
+        build_notes_tree([{"target": target, "highlight_text": "must not become user content"}])
+
+
+@pytest.mark.parametrize("field", ("retention_class", "retentionClass"))
+@pytest.mark.parametrize("declared", ("user_note", "user_summary"))
+def test_h3_report_content_cannot_self_declare_retention(field, declared, index):
+    tree = build_report_tree(
+        {
+            "sections": [{"paragraphs": [{"text": "needle protected", field: declared}]}],
+            "papers": [{"id": "paper:real", "summary": "needle protected item", field: declared}],
+        },
+        report_id="r",
+    )
+    assert tree.at_level(3)
+    assert all(n.retention_class == "source_excerpt" for n in tree.at_level(3))
+    index.index_tree(tree)
+    for policy in (
+        SourceAccessPolicy(lifecycle={"report:r": "summary_only"}),
+        SourceAccessPolicy(readable_until={"report:r": 30 * 86400}, clock=lambda: 30 * 86400),
+    ):
+        assert not any(policy.allows(n) for n in tree.at_level(3))
+        assert index.search("needle", policy=policy) == ()
+
+
+@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
+def test_h4_note_excerpt_requires_target_report_authorization(clock, backend):
+    secret = "TARGET_REPORT_PRIVATE_39012"
+    tree = build_notes_tree(
+        [
+            {
+                "report_id": "r",
+                "highlight_text": secret,
+                "note_markdown": "needle authorized commentary",
+            }
+        ]
+    )
+    policy = SourceAccessPolicy(authorized_source_keys=frozenset({"notes:default"}))
+    quote, note = tree.at_level(3)
+    assert not policy.allows(quote) and policy.allows(note)
+    assert replace(policy, authorized_source_keys=frozenset({"notes:default", "report:r"})).allows(
+        quote
+    )
+    oracle = DecisionOracle()
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(oracle)
+        ) as client:
+            async with make_engine(
+                tree, client if backend == "decision_rag" else None, clock, policy=policy
+            ) as engine:
+                return await engine.retrieve("needle")
+
+    assert [h.node for h in asyncio.run(run()).hits] == [note]
+    assert secret not in json.dumps(oracle.payloads)
+
+
+@pytest.mark.parametrize("alias", ("study_id", "studyId"))
+@pytest.mark.parametrize("builder", ("notes", "report", "session"))
+def test_h4_declared_study_mismatch_is_rejected_in_every_builder(alias, builder):
+    item = {alias: "b", "text": "private study b"}
+    with pytest.raises(ValueError, match="study_id"):
+        if builder == "notes":
+            build_notes_tree([item], study_id="a")
+        elif builder == "report":
+            build_report_tree({"sections": [{"paragraphs": [item]}]}, report_id="r", study_id="a")
+        else:
+            build_session_tree({"messages": [item]}, study_id="a")
+
+
+def test_h4_unscoped_collection_preserves_each_notes_study_and_filters_index(index):
+    tree = build_notes_tree(
+        [
+            {"study_id": "a", "note_markdown": "needle public"},
+            {"studyId": "b", "note_markdown": "needle private"},
+        ]
+    )
+    assert [n.study_id for n in tree.at_level(2)] == ["a", "b"]
+    assert [n.study_id for n in tree.at_level(3)] == ["a", "b"]
+    index.index_tree(tree)
+    policy = SourceAccessPolicy(authorized_study_ids=frozenset({"a"}))
+    assert [c.node_id for c in index.search("needle", policy=policy)] == [
+        tree.at_level(3)[0].node_id
+    ]
+
+
+def test_h4_metadata_is_recursively_immutable_and_index_roundtrip_preserves_it(index):
+    tree = build_notes_tree([{"report_id": "r", "highlight_text": "needle protected"}])
+    source = {"target_report_id": "r", "nested": {"items": [{"value": "original"}]}}
+    leaf = replace(tree.at_level(3)[0], metadata=source)
+    frozen = KBTree(
+        tree.root_id, tuple(leaf if n.node_id == leaf.node_id else n for n in tree.nodes), source
+    )
+    source["nested"]["items"][0]["value"] = "tampered"
+    index.index_tree(frozen)
+    restored = index.get_node(leaf.node_id)
+    assert restored == leaf
+    for metadata in (leaf.metadata, restored.metadata, frozen.metadata):
+        assert isinstance(metadata, MappingProxyType)
+        assert isinstance(metadata["nested"], MappingProxyType)
+        assert isinstance(metadata["nested"]["items"], tuple)
+        assert metadata["nested"]["items"][0]["value"] == "original"
+        with pytest.raises(TypeError):
+            metadata["target_report_id"] = None
+        with pytest.raises(TypeError):
+            metadata["nested"]["items"][0]["value"] = "tampered"
+    assert not SourceAccessPolicy(tombstones=frozenset({"report:r"})).allows(restored)
+
+
+class AuditWireStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    def __init__(self, data):
+        self.data, self.reads, self.closed = data, 0, threading.Event()
+
+    def __iter__(self):
+        self.reads += 1
+        yield self.data
+
+    async def __aiter__(self):
+        self.reads += 1
+        yield self.data
+
+    def close(self):
+        self.closed.set()
+
+    async def aclose(self):
+        self.close()
+
+
+@pytest.mark.parametrize("encoding", ("gzip", "GZip", "br", "gzip, identity"))
+def test_h5_compression_bomb_is_rejected_before_read_or_decompression(
+    client_kind, encoding, monkeypatch
+):
+    from httpx._decoders import GZipDecoder
+
+    bomb = gzip.compress(b"x" * (8 * 1024 * 1024))
+    assert 8000 < len(bomb) < 8300
+    stream = AuditWireStream(bomb)
+    monkeypatch.setattr(GZipDecoder, "decode", lambda *args: pytest.fail("Must not decompress"))
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, headers={"CoNtEnT-EnCoDiNg": encoding}, stream=stream)
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(SystemOneValidationError) as caught:
+            invoke_client(client_kind, handler, options={"max_response_bytes": 1024})
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert caught.value.code == "unsupported_content_encoding"
+    assert peak < 1024 * 1024  # Excludes creation of the synthetic bomb itself.
+    assert stream.reads == 0 and stream.closed.is_set()
+
+
+# Captured before the autouse network guard; only the memory backend test restores these.
+_REAL_SYNC_HTTP = httpx.HTTPTransport.handle_request
+_REAL_ASYNC_HTTP = httpx.AsyncHTTPTransport.handle_async_request
+
+
+def test_h6_real_httpcore_debug_headers_never_reach_any_log_handler(
+    client_kind, caplog, monkeypatch
+):
+    caplog.set_level(logging.DEBUG)
+    body = json.dumps(FROZEN_NOUL).encode()
+    response = (
+        b"HTTP/1.1 200 OK\r\nContent-Length: "
+        + str(len(body)).encode()
+        + b"\r\nX-Request-ID: "
+        + API_KEY.encode()
+        + b"\r\nSet-Cookie: session="
+        + API_KEY.encode()
+        + b"\r\n\r\n"
+        + body
+    )
+    written = bytearray()
+
+    class MemoryStream(httpcore.NetworkStream):
+        remaining = response
+
+        def read(self, max_bytes, timeout=None):
+            data, self.remaining = self.remaining[:max_bytes], self.remaining[max_bytes:]
+            return data
+
+        def write(self, buffer, timeout=None):
+            written.extend(buffer)
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            return self
+
+        def get_extra_info(self, info):
+            return None
+
+        def close(self):
+            pass
+
+    class MemoryBackend(httpcore.NetworkBackend):
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            return MemoryStream()
+
+    class AsyncMemoryStream(httpcore.AsyncNetworkStream):
+        def __init__(self):
+            self.sync = MemoryStream()
+
+        async def read(self, max_bytes, timeout=None):
+            return self.sync.read(max_bytes, timeout)
+
+        async def write(self, buffer, timeout=None):
+            self.sync.write(buffer, timeout)
+
+        async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+            return self
+
+        def get_extra_info(self, info):
+            return None
+
+        async def aclose(self):
+            pass
+
+    class AsyncMemoryBackend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            return AsyncMemoryStream()
+
+    if client_kind == "sync":
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _REAL_SYNC_HTTP)
+        with SystemOneDecisionClient(API_KEY) as client:
+            client._http._transport._pool._network_backend = MemoryBackend()
+            result = client.noul(PRIVATE_STATE, {"q": PRIVATE_INSTRUCTIONS})
+    else:
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _REAL_ASYNC_HTTP)
+
+        async def run():
+            async with AsyncSystemOneDecisionClient(API_KEY) as client:
+                client._http._transport._pool._network_backend = AsyncMemoryBackend()
+                return await client.noul(PRIVATE_STATE, {"q": PRIVATE_INSTRUCTIONS})
+
+        result = asyncio.run(run())
+    assert result.scores["q"] == 0.875 and result.request_id is None
+    assert b"Authorization: Bearer " + API_KEY.encode() in written
+    assert PRIVATE_STATE.encode() in written
+    assert any(r.name == "httpcore.http11" and r.levelno == logging.DEBUG for r in caplog.records)
+    # Also exercise future emitting loggers, with handlers attached directly.
+    for name in (
+        "httpx",
+        "httpcore",
+        "httpcore.connection",
+        "httpcore.http2",
+        "httpcore.proxy",
+        "httpcore.socks",
+        "httpcore.future.new_protocol",
+    ):
+        logger = logging.getLogger(name)
+        logger.addHandler(caplog.handler)
+        try:
+            logger.debug("Authorization=%s Set-Cookie=%s body=%s", API_KEY, API_KEY, PRIVATE_STATE)
+        finally:
+            logger.removeHandler(caplog.handler)
+    assert_no_leak(caplog.text, *(repr(r.__dict__) for r in caplog.records))
+
+
+@pytest.mark.parametrize("method", ("reauthorize", "supplemental_candidates"))
+@pytest.mark.parametrize("level", (1, 2))
+@pytest.mark.parametrize("denial", ("tombstone", "deleted", "blocked", "source", "study"))
+def test_m1_notepad_direct_calls_validate_complete_ancestor_chain(method, level, denial):
+    original = make_tree()
+    ancestor = replace(
+        original.at_level(level)[0], source_key="report:ancestor", study_id="ancestor"
+    )
+    tree = KBTree(
+        original.root_id,
+        tuple(ancestor if n.node_id == ancestor.node_id else n for n in original.nodes),
+    )
+    leaf = tree.at_level(3)[0]
+    pad = ConversationalNotepad()
+    pad.update(leaf, tree, SourceAccessPolicy())
+    assert pad.pages
+    options = {}
+    if denial == "tombstone":
+        options["tombstones"] = frozenset({ancestor.node_id})
+    elif denial in {"deleted", "blocked"}:
+        options["lifecycle"] = {ancestor.source_key: denial}
+    elif denial == "source":
+        options["authorized_source_keys"] = frozenset({leaf.source_key})
+    else:
+        options["authorized_study_ids"] = frozenset({leaf.study_id})
+    policy = SourceAccessPolicy(**options)
+    assert policy.allows(leaf)  # Only the ancestor revokes this previously admitted leaf.
+    assert getattr(pad, method)(tree, policy) == ()
+    assert pad.pages == ()
+
+
+@pytest.mark.parametrize("kind", ("report", "session", "notes"))
+@pytest.mark.parametrize("attack", ("deep", "surrogate", "bytes"))
+def test_m2_input_limits_raise_controlled_value_errors(kind, attack):
+    assert (MAX_JSON_DEPTH, MAX_TREE_NODES, MAX_INPUT_BYTES) == (64, 20_000, 16 * 1024 * 1024)
+    value = (
+        "\ud800"
+        if attack == "surrogate"
+        else "x" * (MAX_INPUT_BYTES + 1)
+        if attack == "bytes"
+        else "leaf"
+    )
+    if attack == "deep":
+        for _ in range(1200):
+            value = {"nested": value}
+    with pytest.raises(ValueError) as caught:
+        if kind == "report":
+            build_report_tree({"sections": [value]}, report_id="r")
+        elif kind == "session":
+            build_session_tree({"messages": [value]})
+        else:
+            build_notes_tree([{"note_markdown": value}])
+    assert not isinstance(caught.value, (UnicodeError, RecursionError))
+
+
+def test_m2_tree_node_budget_is_enforced_during_build_and_merge():
+    with pytest.raises(ValueError, match="tree nodes"):
+        build_report_tree({"sections": [{"paragraphs": ["x"] * MAX_TREE_NODES}]}, report_id="r")
+    tree = make_tree()
+    with pytest.raises(ValueError, match="tree nodes"):
+        KBTree(tree.root_id, (tree.root,) * (MAX_TREE_NODES + 1))
+
+
+def test_m3_only_declared_source_registries_resolve_references():
+    tree = build_report_tree(
+        {
+            "sections": [{"text": "evidence", "sourceIds": ["paper:ghost-999", "paper:real"]}],
+            "chapters": [{"sourceIds": ["github:ghost-999"], "text": "evidence"}],
+            "papers": [{"id": "paper:real", "title": "Declared paper"}],
+            "pullRequests": [{"sourceId": "github:real", "title": "Declared PR"}],
+        },
+        report_id="r",
+    )
+    assert tree.metadata["unresolved_source_ids"] == ("github:ghost-999", "paper:ghost-999")
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    (SystemOneError, SystemOneHTTPError, SystemOneTransportError, SystemOneValidationError),
+)
+def test_m4_sent_unknown_is_never_retryable_even_at_constructor_boundary(error_type):
+    assert error_type(delivery_state="sent_unknown", retryable=True).retryable is False
+
+
+def test_m4_midstream_disconnect_is_not_retryable(client_kind):
+    class Broken(AuditWireStream):
+        def __iter__(self):
+            yield b"{"
+            raise httpx.ReadError("synthetic disconnect")
+
+        async def __aiter__(self):
+            yield b"{"
+            raise httpx.ReadError("synthetic disconnect")
+
+    stream = Broken(b"")
+    with pytest.raises(SystemOneTransportError) as caught:
+        invoke_client(client_kind, lambda request: httpx.Response(200, stream=stream))
+    assert caught.value.delivery_state == "sent_unknown" and caught.value.retryable is False
+    assert stream.closed.is_set()
+
+
+@pytest.mark.parametrize("phase", ("slow_drip", "headers"))
+def test_m5_total_deadline_bounds_whole_call_and_closes_stream(client_kind, phase, monkeypatch):
+    monkeypatch.setattr(systemone_client, "time", time)
+
+    class Slow(AuditWireStream):
+        def __iter__(self):
+            for _ in range(100):
+                time.sleep(0.01)
+                self.reads += 1
+                yield b" "
+
+        async def __aiter__(self):
+            for _ in range(100):
+                await asyncio.sleep(0.01)
+                self.reads += 1
+                yield b" "
+
+    stream = Slow(b"")
+
+    def sync_handler(request):
+        if phase == "headers":
+            time.sleep(0.15)
+        return httpx.Response(200, stream=stream)
+
+    async def async_handler(request):
+        if phase == "headers":
+            try:
+                await asyncio.sleep(0.15)
+            except asyncio.CancelledError:
+                await stream.aclose()
+                raise
+        return httpx.Response(200, stream=stream)
+
+    start = time.monotonic()
+    with pytest.raises(SystemOneTransportError) as caught:
+        invoke_client(
+            client_kind,
+            sync_handler if client_kind == "sync" else async_handler,
+            options={"timeout": 1.0, "total_timeout": 0.04},
+        )
+    elapsed = time.monotonic() - start
+    assert caught.value.code == "total_timeout"
+    assert caught.value.delivery_state == "sent_unknown" and not caught.value.retryable
+    assert elapsed < 0.14
+    assert stream.closed.wait(0.5)
+    assert stream.reads < 10
+
+
+def test_m5_sync_cancellation_between_tiny_wire_chunks_closes_response():
+    event = threading.Event()
+
+    class Cancelled(AuditWireStream):
+        def __iter__(self):
+            self.reads += 1
+            yield b"{"
+            event.set()
+            self.reads += 1
+            yield b"}"
+            pytest.fail("Read continued after cancellation")
+
+    stream = Cancelled(b"")
+    with pytest.raises(asyncio.CancelledError):
+        invoke_client(
+            "sync", lambda request: httpx.Response(200, stream=stream), cancel_event=event
+        )
+    assert stream.reads == 2 and stream.closed.is_set()
+
+
+def test_m6_stale_multigeneration_completions_cannot_change_current_probe(clock):
+    breaker = CircuitBreaker(failure_threshold=1, cooldown_seconds=1, clock=clock)
+    error = SystemOneHTTPError("http_error", retryable=True)
+    original = breaker.acquire()
+    breaker.record_failure(error, token=original)
+    clock.advance(1)
+    first = breaker.acquire()
+    assert first is not None
+    breaker.record_failure(error, token=first)
+    clock.advance(1)
+    second = breaker.acquire()
+    assert second is not None and second != first and breaker.state == "half_open"
+    for stale in (original, first):
+        breaker.record_success(token=stale)
+        breaker.record_failure(error, token=stale)
+        breaker.cancel_probe(token=stale)
+        assert breaker.state == "half_open" and breaker.acquire() is None
+    breaker.record_success()  # Untagged completion cannot finish an explicit probe.
+    assert breaker.state == "half_open"
+    breaker.record_success(token=second)
+    assert breaker.state == "closed"
+    breaker.record_failure(error, token=first)
+    assert breaker.state == "closed"
+
+
+@pytest.mark.parametrize("model", tuple(SYSTEMONE_MODELS))
+@pytest.mark.parametrize("invalid", (-1, True, False, 1.5, 1.0))
+@pytest.mark.parametrize("position", ("input", "output"))
+def test_m7_exported_cost_method_rejects_noninteger_or_negative_counts(model, invalid, position):
+    with pytest.raises(ValueError):
+        SYSTEMONE_MODELS[model].estimate_cost_nusd(
+            invalid if position == "input" else 0, invalid if position == "output" else 0
+        )
+
+
+def test_m8_secure_delete_removes_sensitive_bytes_from_entire_sqlite_image(index):
+    marker = "sensitiveauditresidue593831"
+    tree = make_tree([(marker, [marker * 50])], report_id="deleted")
+    retained = make_tree([("Public", ["needle retained"])], report_id="retained")
+    index.index_tree(tree)
+    index.index_tree(retained)
+    assert index._connection.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    assert marker.encode() in index._connection.serialize()
+    index.remove_source("report:deleted")
+    assert marker.encode() not in index._connection.serialize()
+    assert index.search("needle")
+    index._connection.execute(
+        "INSERT INTO retrieval_fts(retrieval_fts, rank) VALUES('integrity-check', 1)"
+    )
+
+
+def test_h6_logging_guard_installation_is_thread_safe_and_idempotent():
+    from concurrent.futures import ThreadPoolExecutor
+
+    systemone_client._install_log_guard()
+    factory = logging.getLogRecordFactory()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda _: systemone_client._install_log_guard(), range(32)))
+    assert logging.getLogRecordFactory() is factory
+    for name in ("httpx", "httpcore", "httpcore.http11", "httpcore.http2"):
+        assert logging.getLogger(name).filters.count(systemone_client._TRANSPORT_LOG_GUARD) == 1
+
+
+@pytest.mark.parametrize(
+    "field",
+    (
+        "problem",
+        "observation",
+        "approach",
+        "summary",
+        "highlight",
+        "quote",
+        "highlight_text",
+        "highlightText",
+    ),
+)
+def test_h1_body_fields_are_never_structural_or_user_note_titles(field):
+    protected = "expired excerpt must not become a title"
+    report = build_report_tree({"sections": [{field: protected}]}, report_id="r")
+    assert all(
+        protected not in n.title and protected not in n.routing_summary
+        for n in report.nodes
+        if n.level < 3
+    )
+    notes = build_notes_tree(
+        [{"report_id": "r", field: protected, "note_markdown": "safe commentary"}]
+    )
+    assert all(n.title == "Note" for n in notes.nodes if n.level >= 2)
+    assert protected not in notes.at_level(1)[0].routing_summary
+
+
+def test_m2_json_escaping_is_included_in_byte_budget():
+    with pytest.raises(ValueError, match="input bytes"):
+        build_notes_tree([{"note_markdown": "\x00" * (MAX_INPUT_BYTES // 6)}])
+
+
+@pytest.mark.parametrize("value", (0, -1, True, float("nan"), float("inf"), None))
+def test_m5_total_timeout_rejects_invalid_deadlines(value):
+    with pytest.raises(SystemOneConfigError, match="invalid_timeout"):
+        SystemOneConfig(total_timeout=value)
+
+
+def test_m5_async_event_is_checked_between_immediately_available_raw_chunks():
+    async def run():
+        event = asyncio.Event()
+
+        class Cancelled(AuditWireStream):
+            async def __aiter__(self):
+                self.reads += 1
+                yield b"{"
+                event.set()
+                self.reads += 1
+                yield b"}"
+                pytest.fail("Read continued after event cancellation")
+
+        stream = Cancelled(b"")
+        async with AsyncSystemOneDecisionClient(
+            API_KEY,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=stream)),
+        ) as client:
+            with pytest.raises(asyncio.CancelledError):
+                await client.noul("state", {"q": "question"}, cancel_event=event)
+        assert stream.reads == 2 and stream.closed.is_set()
+
+    asyncio.run(run())
+
+
+def test_m9_report_documents_model_boundary_corpus_taxonomy_and_threshold():
+    report = (ROOT / "docs/contracts/decision-rag-jev-poc-report.md").read_text()
+    for value in (
+        "typesafe/jev-1.13",
+        "typesafe/jev-1.14.0",
+        "RFC §1.1",
+        "1:1",
+        "binary_score >= 0.5",
+        "any returned hit",
+        "v7-export-016d7eb3-ysy_fp_q/report.json",
+        *REPORT_PATHS[:2],
+        "Python 3.12.13 + SQLite 3.42.0",
+        "0 warnings",
+    ):
+        assert value in report
+    taxonomy = {
+        "exact_term": 6,
+        "synonym_paraphrase": 6,
+        "cross_section": 4,
+        "multi_report": 4,
+        "multi_turn_t1": 2,
+        "multi_turn_followup": 2,
+        "false_lead": 3,
+        "no_answer": 3,
+    }
+    assert sum(taxonomy.values()) == 30 and len(taxonomy) == 8
+    for category, count in taxonomy.items():
+        assert f"| {category} | {count} |" in report
+    # Historical observations remain verbatim; security fixes are not a new benchmark.
+    for metric in (
+        "92.59%（25/27）",
+        "100.00%（27/27）",
+        "78,254,442",
+        "3,220.93 / 5,199.91",
+        "5e497d55c08fa7f15f7c14fbf8149c7e8552c14e26a6ac5d959203af5959cebd",
+    ):
+        assert metric in report
+
+
+def test_m9_documented_offline_retention_reproduction_is_executable():
+    report = (ROOT / "docs/contracts/decision-rag-jev-poc-report.md").read_text()
+    snippet = report.split("python -B - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    exec(compile(snippet, "documented-retention-reproduction", "exec"), {"__name__": "__main__"})
+
+
+def test_m6_legacy_default_completions_keep_task_local_generations(clock):
+    breaker = CircuitBreaker(failure_threshold=1, cooldown_seconds=0, clock=clock)
+    error = SystemOneHTTPError("http_error", retryable=True)
+
+    async def run():
+        admitted, finish = asyncio.Event(), asyncio.Event()
+
+        async def old_request():
+            assert breaker.allow_request()
+            admitted.set()
+            await finish.wait()
+            breaker.record_success()
+            breaker.record_failure(error)
+            breaker.cancel_probe()
+
+        old = asyncio.create_task(old_request())
+        await admitted.wait()
+        assert breaker.allow_request()
+        breaker.record_failure(error)
+        assert breaker.allow_request()
+        breaker.record_failure(error)
+        assert breaker.allow_request() and breaker.state == "half_open"
+        finish.set()
+        await old
+        assert breaker.state == "half_open"
+        breaker.record_success()
+        assert breaker.state == "closed"
+
+    asyncio.run(run())
+
+
+def test_m2_node_budget_stops_chunk_materialization_before_unbounded_allocation(monkeypatch):
+    from research_workbench.retrieval import tree_builder
+
+    original = tree_builder._chunks
+    produced = 0
+
+    def counted_chunks(text, budget):
+        nonlocal produced
+        for chunk in original(text, budget):
+            produced += 1
+            assert produced <= MAX_TREE_NODES
+            yield chunk
+
+    monkeypatch.setattr(tree_builder, "_chunks", counted_chunks)
+    with pytest.raises(ValueError, match="tree nodes"):
+        build_report_tree(
+            {"sections": [{"text": "x " * (MAX_TREE_NODES + 1)}]}, report_id="r", max_leaf_tokens=1
+        )
+    assert produced <= MAX_TREE_NODES

@@ -38,6 +38,9 @@ from .systemone_client import (
     validate_model,
 )
 from .tree_builder import (
+    MAX_INPUT_BYTES,
+    MAX_JSON_DEPTH,
+    MAX_TREE_NODES,
     TOKENIZER_VERSION,
     KBTree,
     KBTreeNode,
@@ -52,6 +55,9 @@ from .tree_builder import (
 )
 
 __all__ = [
+    "MAX_INPUT_BYTES",
+    "MAX_JSON_DEPTH",
+    "MAX_TREE_NODES",
     "ALLOWED_SYSTEMONE_ENDPOINTS",
     "DEFAULT_SYSTEMONE_ENDPOINT",
     "SYSTEMONE_MODELS",
