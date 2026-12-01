@@ -17,6 +17,10 @@ export type SpecDecEvidence = {
   fullTitle?: string;
   repository?: string;
   number?: number;
+  mergedAt?: string;
+  sourceRevision?: string;
+  platform?: { label: string; basis: string };
+  evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "已有解读摘要" }[];
 };
 
 export const specDecEvidence = {
@@ -112,9 +116,36 @@ export const specDecEvidence = {
     "method": "将全局前缀候选预算选择替换为 warmup 时 JIT 的单次 Triton kernel，使用相同 top-k 选择规则。",
     "outcome": "H200 作者报告 host 76–90→约15 μs，GPU 85–100→22–30 μs；Qwen3-4B DSpark K7 GSM8K c16 4783→6803 tok/s，与预编译方案6756近似。收益包含消除编译停顿，不能归为纯 kernel 加速。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 63421
+    "number": 63421,
+    "fullTitle": "[Spec Decode] Replace torch.compile'd AV draft-budget selection with a Triton kernel",
+    "mergedAt": "2026-10-26T21:25:24Z",
+    "sourceRevision": "d28c23065300ee5b45dc9504f28a12be222d36bf",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
+        "excerpt": "Replace adaptive verification's `torch.compile(dynamic=True)` draft-budget selection with a single-launch Triton kernel, JIT'd once in `warmup_kernels`. This removes the mid-serving compile stalls and cuts the host cost …",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
+        "excerpt": "**End to end, Qwen3-4B + `deepseek-ai/dspark_qwen3_4b_block7`.** Setup: 7 speculative tokens, probabilistic drafts, GSM8K 1-shot, 128 prompts, concurrency 16, 1×H200. All arms use the same build at `d561af5df`, run in al…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
+        "excerpt": "- **Why not keep the compile.** The op is about six tiny kernels and is bound by host launch overhead. Compiled it saves only ~0–20 µs over eager, and it still costs ~80 µs of host time on every binding step. It runs eag…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 H200、CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "paper:ForeSpark": {
     "kind": "paper",
@@ -187,9 +218,35 @@ export const specDecEvidence = {
     "method": "新增 opt-in narrow flag，以实际 K+1 行执行草稿，按宽度准备可用执行图。",
     "outcome": "单 H100 Qwen3-8B、MT-Bench greedy、c128：DFlash2 11331→13917 tok/s（+22.8%），最佳静态 K1 为14203；plain DFlash 接受长度1.67→1.62。额外图宽度与质量变化使该功能默认关闭。作者记录图数量53→207、捕获+2秒、显存1.49→1.50GiB；8个greedy prompts中7个逐字匹配。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 66612
+    "number": 66612,
+    "fullTitle": "[Spec Decode] Narrow the DFlash/DFlash2 draft block to the scheduled K under dynamic SD",
+    "sourceRevision": "18ab3ccddc254ea6b197a6baa9545f0cc558d3da",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
+        "excerpt": "Under a dynamic speculative-decoding schedule, the DFlash query pass always runs on `1 + num_speculative_tokens` positions per request, so a step that drafts K=1 still pays the K=7 drafter cost. This adds an opt-in `narr…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
+        "excerpt": "1x H100 80GB per server, `Qwen/Qwen3-8B`, K=7, schedule `[[1,24,7],[25,48,5],[49,96,3],[97,128,1]]`, `vllm bench serve` on `philschmid/mt-bench`, 512 output tokens, temperature 0, prefix caching off, `--max-num-seqs 128`…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
+        "excerpt": "**Tradeoffs.** Opt-in because the mask positions of a block attend to each other, so a shorter block can change the drafts: plain DFlash's acceptance length dropped 3% here while DFlash2's did not. Narrowing adds per-wid…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 H100、CUDA、B300；不构成 Ascend 支持证明。"
+    }
   },
   "vllm#68129": {
     "kind": "pr",
@@ -201,9 +258,36 @@ export const specDecEvidence = {
     "method": "扩大允许的均匀验证 query 长度至配置的 K+1，复用 paged decode 路径并添加回归测试。",
     "outcome": "4×GB300、TP4+EP、FP8 KV、MTP6、random 1024/512，c64 1155→1250 tok/s（+8.2%），c1 62→61。依赖 PrimTS SWA 及均匀布局，非一般 Attention 提速。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 68129
+    "number": 68129,
+    "fullTitle": "[Perf][Step5] Keep PrimTS SWA verify batches on the decode plan",
+    "mergedAt": "2026-11-19T04:08:47Z",
+    "sourceRevision": "e1d79317d4a0b869d90c3e8e7428b551dadac2ce",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
+        "excerpt": "Follow-up to #62550. PrimTS SWA attention now keeps speculative verify batches on its paged decode plan for every draft length, instead of only up to four query tokens.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
+        "excerpt": "Step5, TP4 + EP, PrimTS attention, FP8 KV, MTP `num_speculative_tokens=6`, `--block-size 64`, random 1024 in / 512 out, steady-state round. Both arms include #66951, which this configuration needs to start (see Details).",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
+        "excerpt": "`Step5PrimsTSSWA` picked the decode plan only for uniform batches with `qlen <= 4`, while PrimTS routing and Step5 prefill planning treat uniform batches up to `num_speculative_tokens + 1` as decode. On uniform batches, …",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB300、CUDA、H200；不构成 Ascend 支持证明。"
+    }
   },
   "vllm-ascend#23808": {
     "kind": "pr",
@@ -215,9 +299,29 @@ export const specDecEvidence = {
     "method": "MRV2 scheduler 根据运行请求数裁剪祖先闭合的树前缀；async 保留完整 proposal 以便下一轮增宽，均匀批匹配 ACLGraph。",
     "outcome": "提供可配置节点预算及 eager fallback；依赖 #23324，PR 测试栏尚未完成，暂无可核查性能收益。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 23808
+    "number": 23808,
+    "fullTitle": "[Feature][Spec Decode] Add adaptive tree node budgets on Ascend",
+    "sourceRevision": "decadb414354ac2f77d5a071c56354754ed4098b",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
+        "excerpt": "This PR builds on https://github.com/vllm-project/vllm-ascend/pull/23324  ，and adds an opt-in node budget schedule for DFlash2 Tree on Ascend Model Runner V2. The scheduler selects a per-request verification budget based…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Testing",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
+        "excerpt": "boundary conditions (e.g. empty input, single/zero element, min/max values,",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "paper:BatchSpec": {
     "kind": "paper",
@@ -277,9 +381,30 @@ export const specDecEvidence = {
     "method": "各 stage 按回传接受信息提交状态，并将目标 slot 与暂存行关联到对应 microbatch，避免使用另一轮 forward metadata。",
     "outcome": "GB300、GSM8K-200、GLM-5.3-Flash PP2×TP2+MTP，0.745→0.990，AL 3.51→3.39；PP4 从崩溃到0.990。修复的是状态一致性，不是性能提升；准确率检查不等同于分布证明。",
     "locator": "PR description · Motivation / Modifications / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "sgl-project/sglang",
-    "number": 40001
+    "number": 40001,
+    "fullTitle": "[Spec][PP] Fix hybrid recurrent-state commit and micro-batch pairing under PP x speculative decoding",
+    "mergedAt": "2026-09-30T20:05:40Z",
+    "sourceRevision": "78ca48b8908f027557591b118f49d9236a0b32b9",
+    "evidenceRefs": [
+      {
+        "section": "Motivation",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001",
+        "excerpt": "2. **With more than two stages the relayed accept result is paired with the wrong micro-batch.** The commit hook took its destination slots from the backend's active `forward_metadata`, which on a non-last stage still be…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Accuracy / validation (GB300, GSM8K 200 questions, `SGLANG_ENABLE_PP_SPEC=1`, EAGLE/MTP steps 3 topk 1)",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001",
+        "excerpt": "Tests: `test/registered/e2e/pp/test_pp_spec.py::TestPPSpecHybridConsistency` (Qwen3.5-4B with its own MTP head, `--language-only`, PP1 vs PP2 on GSM8K-256 with the shared 2% score and accept-length floors) replaces the e…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB300；不构成 Ascend 支持证明。"
+    }
   },
   "paper:ReplaySSM": {
     "kind": "paper",
@@ -313,9 +438,35 @@ export const specDecEvidence = {
     "method": "把上一轮已接受 token 的回放放到下一次 verify；采样后只记录 pending count，缓存块完成、请求退出/抢占时先 fold。",
     "outcome": "GLM-5.3-Flash TP4 MTP5 FP32 KDA state，c128 输出吞吐+5.4%；verify+commit batch1 0.97×，batch8–128 1.03–1.13×。需遵守 APC align、请求生命周期与 checkpoint 边界。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 66595
+    "number": 66595,
+    "fullTitle": "[KDA][Spec Decode] RecoverSSM: replay the accepted tokens in the next verify",
+    "sourceRevision": "cdced7fb9741c8eca9661c56883ea9828b90fcd3",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
+        "excerpt": "The Triton KDA RecoverSSM verify replays each request's accepted tokens of its last verify into its checkpoint, so the commit after sampling only records the count (deferred). The pending counts live in MRV2's `RecoverSS…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
+        "excerpt": "**End to end, GLM-5.3-Flash** on one GB200 node: TP4, MTP 5, FP32 KDA state, prefix caching, `--gpu-memory-utilization 0.85` (at the default the MTP drafter's indexer OOMs in CUDA graph capture, on main too). GLM's stock…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
+        "excerpt": "- **Verify.** `_kda_recoverssm_verify_kernel` (deferred) loads the request slot's `pending` count, replays those tokens from the slot's records into the checkpoint in place (the recurrence of the commit, no extra state t…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 GB200、CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "vllm-ascend#23335": {
     "kind": "pr",
@@ -327,9 +478,29 @@ export const specDecEvidence = {
     "method": "登记可直接消费设备长度的 backend/builder，producer/consumer 同步跳过；侧流 Plan/Compact/Commit，ready/done 与所有权 fence，兼容组共享 graph replay，启动前预算 graph 内存。",
     "outcome": "作者冻结 A5 集成、Qwen3.8 W4A8、P4+D4、TP2×DP2/EP4、C192：9440.956→10158.420 tok/s、TPOT17.032→15.712 ms（组合配置）。async/capture 默认关闭，colocated APC 异步不含在内，当前独立主线硬件 CI 待完成。PP=PCP=DCP=1；侧流与MTP区间重叠约99.83%不等于消除同等恢复成本。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 23335
+    "number": 23335,
+    "fullTitle": "[Performance] Optimize Qwen RecoverSSM scheduling and CPU synchronization",
+    "sourceRevision": "bc07b65265087a7be11ed3f8659788d955f7aca8",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
+        "excerpt": "Avoid the eligible Qwen4Exp RecoverSSM CPU length-snapshot wait and make",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Final A5 integration validation (2026-11-30)",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
+        "excerpt": "The clean combined source is `9b8d8855256183f88646949b48f44dbe49c043f2`",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "vllm-ascend#22548": {
     "kind": "pr",
