@@ -68,27 +68,56 @@ def require_archive_schema(database, *, website=False):
         return None
     if not path.is_file():
         raise ArchiveMigrationRequired("the website database must be a regular file")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
-        tables = {
-            row[0]
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        if "wb_research_meta" not in tables:
-            if any(name.startswith("wb_research_") for name in tables):
-                raise ArchiveMigrationRequired("research schema identity is missing")
-            return None
-        versions = [row[0] for row in connection.execute("SELECT version FROM wb_research_meta")]
-        if (
-            versions != [ARCHIVE_SCHEMA_VERSION]
-            or not CATALOG_TABLES <= tables
-            or website
-            and {name for name in tables if not name.startswith("sqlite_")}
-            not in (
-                EXPECTED_WEBSITE_TABLES,
-                EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
-            )
-        ):
-            raise ArchiveMigrationRequired("explicit offline archive migration is required")
+    verify_v4 = False
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+            tables = {
+                row[0]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            }
+            workbench_versions = []
+            if website and "wb_runtime_meta" in tables:
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(wb_runtime_meta)")
+                }
+                # Older table-only archive probes have no runtime key column.
+                if "key" in columns:
+                    workbench_versions = connection.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+                    ).fetchall()
+                if workbench_versions not in ([], [("4",)]):
+                    raise ArchiveMigrationRequired("unsupported workbench schema version")
+            if "wb_research_meta" not in tables:
+                if workbench_versions or any(name.startswith("wb_research_") for name in tables):
+                    raise ArchiveMigrationRequired("research schema identity is missing")
+                return None
+            versions = [
+                row[0] for row in connection.execute("SELECT version FROM wb_research_meta")
+            ]
+            if versions != [ARCHIVE_SCHEMA_VERSION] or not CATALOG_TABLES <= tables:
+                raise ArchiveMigrationRequired("explicit offline archive migration is required")
+            if website:
+                actual = {name for name in tables if not name.startswith("sqlite_")}
+                if workbench_versions == [("4",)]:
+                    # control_schema imports the v3 constants above.
+                    from .agent_storage.control_schema import EXPECTED_WEBSITE_V4_TABLES
+
+                    if actual != EXPECTED_WEBSITE_V4_TABLES:
+                        raise ArchiveMigrationRequired("unexpected v4 website table set")
+                    verify_v4 = True
+                elif actual not in (
+                    EXPECTED_WEBSITE_TABLES,
+                    EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+                ):
+                    raise ArchiveMigrationRequired("explicit offline archive migration is required")
+        if verify_v4:
+            from .agent_storage.control_schema import verify_control_plane_v4
+
+            verify_control_plane_v4(path)
+    except (sqlite3.Error, ValueError) as error:
+        if isinstance(error, ArchiveMigrationRequired):
+            raise
+        raise ArchiveMigrationRequired("explicit offline archive migration is required") from error
     return ARCHIVE_SCHEMA_VERSION
 
 
