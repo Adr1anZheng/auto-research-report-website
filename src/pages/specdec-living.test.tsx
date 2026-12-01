@@ -273,7 +273,7 @@ describe("SpecDec novice-to-research reading contract", () => {
             "paper:BanditSpec": "2505.15141v1",
             "paper:CAST": "2510.26577v1",
             "paper:DistillSpec": "2310.08461",
-            "paper:NanoSpec": "2605.26444v1",
+            "paper:NanoSpec": "2605.26444v2",
             "paper:SPEED-Bench": "2604.09557v2",
             "paper:ECHO": "2604.09603v1",
             "paper:MineDraft": "2603.18016v1",
@@ -303,6 +303,8 @@ describe("SpecDec novice-to-research reading contract", () => {
       } else {
         expect(card.repository).toBeTruthy();
         expect(card.evidenceRefs?.some(ref => ref.kind === "原文数据摘要")).toBe(true);
+        expect(card.evidenceRefs?.some(ref => ref.section.startsWith("关键实现 diff"))).toBe(true);
+        expect(card.sourceReview?.level).toContain("关键实现diff");
         expect(card.number).toBeGreaterThan(0);
         expect(card.status).toBeTruthy();
         expect(card.platform?.label).toBeTruthy();
