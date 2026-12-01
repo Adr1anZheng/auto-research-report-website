@@ -1,0 +1,263 @@
+# Phase 0 Contract Addendum：v5.0 Research Personal Agent
+
+冻结日期：2026-12-01。状态：Owner 已批准的架构决策与 Phase 2A 存储交付契约。
+
+本补充与 [Baseline & Convergence](baseline-and-convergence.md)、
+[域名、认证、RBAC 与隐私](domain-auth-rbac-privacy.md)、
+[Storage & Agent](storage-and-agent-contracts.md)、
+[统一认证与本地注册](unified-auth-local-register.md)共同生效。
+以下明确修订项优先；其余域名、准入、隐私、Archive v3 和 Engine 边界保持原契约。
+MUST/必须与 MUST NOT/禁止均为验收条件。本交付提供离线迁移和存储原语，
+不代表 HTTP、模型适配器、UI、调度器已经接入；不授权部署、线上迁移或更改生产服务。
+
+## 1. Owner Decision 1：DecisionRAG Engine & ZDR
+
+主 DecisionRAG Engine 冻结为 OpenCode Go `jev-1.14`，canonical ID
+`typesafe/jev-1.14.0`，端点
+`POST https://opencode.ai/inference/go/systemone/v1/systemone`。
+每次召回必须同时执行 owner 隔离的本地 SQLite FTS5（always-on parallel recall）；
+远端失败时本地召回继续提供 fallback。远端不是本地索引的唯一入口。
+
+Strict ZDR guardrail：每次发送前核验模型配置、provider、canonical ID、ZDR 属性与
+owner 授权。禁止因超时、限流或配额耗尽而静默回退到非 ZDR 的
+`gpt-6-luna-decision`。使用非 ZDR 需要独立、明确、可撤回且带版本的 owner 授权；
+缺失或未知隐私属性时 fail closed，不发送私人内容。模型降级不能改变内容归属或保留期。
+
+费用按 list-price usage accounting 记录，不能把套餐价、赠送额度或折扣当作零成本。
+每次调用保存 provider、model_id、canonical_id、usage_identity、price_version、
+input/output/cached tokens 和整数 cost_nusd；禁止保存 prompt/response 或原始 usage JSON。
+
+## 2. Owner Decision 2：Auto-Indexing ≠ Long-Term Memory
+
+Sessions、reports、notes 自动建立可检索 L0–L3 tree 与 FTS5 index；这是原始对象的
+owner-only 派生索引，不是将内容自动写入长期个人记忆的同意。
+L0 路由、L1 concise summary、L2 内容单元、L3 细节均必须保留来源与 retention_class。
+源对象的删除、截止日期、授权变化同步约束所有层级，不允许以索引副本延长访问。
+
+`agent_memories` 默认 `confirm_first`：`memory.proposed` → owner 明确确认 →
+原子提交 → `memory.updated`。proposed body 不进入 KB/FTS5；取消 turn 不自动确认。
+用户可 opt-in `auto_commit_with_undo`；会话必须快照非空 `consent_version`，
+每次自动提交核验当前模式与同意版本，记录该版本并提供原子 one-click undo。
+撤回同意后新提交恢复 confirm_first；任何后台任务都不能自行开启该模式。
+
+**明确修订 Storage & Agent §7 的 `memory.updated` 条件**：该事件仅在
+（a）owner 本次明确确认，或（b）owner 已主动选择且仍有效的
+`auto_commit_with_undo` + versioned consent 条件下，重验当前 owner/epoch 后，
+于 memory/KB nodes/FTS5/来源引用的同一事务提交成功后发出。
+Undo 原子清空 body，设 retracted/deleted_at，增加 version，清除全部关联节点、
+FTS postings 与来源引用，并增加 kb_generation/change_seq。不可只隐藏 UI。
+`turn.completed` 后仍禁止任何业务 SSE；之后的记忆操作属于新的授权请求。
+
+## 3. Owner Decision 3：30-Day Report Retention Exception
+
+原始报告的在线窗口仍为经核验 finishedAt 起 `30 * 86400` UTC 秒。
+`now >= user_readable_until` 时 owner GET/HEAD（含条件请求）仍返回
+`410 report_archived`。Admin 只允许既有明确、逐次审计的 read-only research routes；
+普通 owner route 无 Admin override，Admin 也没有私人 Agent/notes 访问入口。
+
+对过期报告派生 KB，允许保留且仅保留：
+
+| retention_class | 到期处理 |
+| --- | --- |
+| `source_excerpt` | 删除全部正文与可重建正文的 FTS5 postings；包括 highlights、逐字摘录及带报告来源的 memory |
+| `user_summary` | 只保留经过内容约束的简洁研究摘要，最多 `MAX_RETAINED_SUMMARY_CHARS = 1200` 字符；禁止用多节点分片伪装原文 |
+| `user_note` | 保留用户自行撰写的 note_markdown；不得把报告摘录错误标为用户笔记 |
+| `metadata` | 只保留 source identifier；不允许正文、HTML、附件或原文编码副本 |
+
+source 转为 `summary_only`；每次检索先检查 cutoff、source state 和 tombstones，
+不依赖 sweeper 的及时性。存活结果标 `source_archived=true`，不得提供原文下载。
+Cleaner 从保留的摘要/用户笔记/有界 title 重建 search_text，清空 highlight_text，
+取消 pending/running upsert ingest，增加 generation/change_seq。
+禁止通过 Agent 回答、notes、SSE replay、export、notepad、工具结果或 cold lazy-load
+绕过 cutoff。来源标注是强制数据流契约；派生文本必须携带全部 source IDs。
+
+主动 owner 删除与自然到期不同：立即对所有角色拒读，永久 tombstone，
+级联清理全部摘要/笔记/元数据节点、记忆正文、FTS、消息/事件/工具结果、notepad、
+待摄取任务及 cold archives。不得把 deleted 降级为 summary_only；晚到 ingest 不得复活。
+
+## 4. Owner Decision 4：Highlight Notes Integration
+
+三种认证面严格分离：
+
+| 调用者 | 冻结认证与接口 |
+| --- | --- |
+| 同源 Workbench UI | Session Cookie + CSRF + Origin；owner 由服务端会话推导 |
+| S2S | HMAC-SHA256 Batch Push：`POST /api/integrations/notes/v1/events:batch`；签名覆盖规范化方法、路径、原始 body digest、timestamp、nonce 和 Idempotency-Key；时间偏差 ±300s，Nonce 单次消费 |
+| 浏览器扩展/用户工具 | scoped User PAT：`wb_pat_<prefix>_<secret>`；只允许 `notes:read`/`notes:write`，绑定 owner_user_id + authz_version，Viewer 禁止通过 notes:write 创建/更新 |
+
+Control plane 仅存 secret_ref，不存集成密钥；PAT secret 只在签发响应出现一次，
+落库 SHA-256 hash，验证使用 constant-time comparison。撤销、停用、过期、epoch 变化
+立即拒绝；PAT 不授予 Agent、研究执行、管理员或跨 owner 权限。
+Nonce 原子插入、按 expires_at 清理；网络重试使用新 nonce 和原 Idempotency-Key。
+receipt 同 key/同 body 返回原结果，改 body 返回 409，只存固定结果码。
+
+Pull Sync：`GET /notes/export?since_cursor=...`，owner-scoped、单调 change_seq cursor，
+包含 version 与 tombstones，不能漏掉删除或返回已过期 highlights。
+身份映射只接受 `workbench_user_id`（UUID）、numeric `github_id`，或经验证的
+`external_binding`。禁止用可变 username/login/email 自动匹配或授权。
+每个 integration 的 external_user_id 与 owner_user_id 均唯一。
+
+Notes `visibility` 必为 private；highlight 或 note 至少一项非空。
+`version >= 1` 乐观并发：较旧 ignored_stale；同版本同内容 duplicate；
+同版本不同内容 version_conflict；delete 必须增加 version。
+未知 note 的 delete 也必须留 tombstone，阻止晚到 upsert。被永久删除的 note ID
+不能用于恢复；新笔记须新身份。过期报告禁止重导入非空 highlight_text，
+允许继续写 user-authored note_markdown；主动删除报告禁止任何派生笔记重建。
+
+## 5. Phase 0 §7.1 九项补充条款
+
+### 5.1 精确表集合与三个版本命名空间
+
+PR #108 baseline 是 `EXPECTED_WEBSITE_TABLES` **20 表**；
+pre-local-auth compatibility 为减去 `wb_auth_local_credentials` 的 **19 表**。
+这明确更新 Baseline §1 的旧“19 表”基线描述，不改变 Archive Schema 的含义。
+
+| 独立版本 | 权威标记 | v4 迁移后 |
+| --- | --- | --- |
+| Archive | `wb_research_meta.version` / `ARCHIVE_SCHEMA_VERSION` | 唯一行 3；原常量与 EXPECTED_WEBSITE_TABLES 不修改 |
+| Auth | `wb_auth_schema.version` / `AUTH_SCHEMA_VERSION` | 唯一行 3；支持真实 v1/v2/v3 升级 |
+| Workbench | `wb_runtime_meta(key='workbench_schema_version').value` | 字符串 `'4'` |
+
+禁止改写 `PRAGMA user_version`。新 Control-Plane v4 精确集合为 32 表：
+
+```text
+wb_runtime_meta
+wb_auth_schema wb_auth_members wb_auth_sessions wb_auth_oauth
+wb_auth_invitations wb_auth_notices wb_auth_audit wb_auth_local_credentials
+wb_research_meta wb_research_studies wb_research_jobs wb_research_keys
+wb_research_usage wb_research_tombstones wb_research_audit wb_research_deliveries
+wb_research_reports wb_research_artifacts wb_artifact_operations
+wb_agent_meta wb_project_settings wb_agent_usage_ledger wb_agent_calls
+wb_agent_stream_leases wb_agent_stream_attempts wb_agent_outbox
+wb_external_integrations wb_integration_bindings wb_notes_tokens
+wb_integration_nonces wb_integration_receipts
+```
+
+`EXPECTED_WEBSITE_V4_TABLES = EXPECTED_WEBSITE_TABLES | CONTROL_PLANE_V4_TABLES`。
+显式离线迁移：事务外 foreign_keys=OFF，BEGIN IMMEDIATE 后重验基线，
+逐条 execute DDL（禁止 executescript），迁移 auth 后添加角色/epoch/12 表，
+foreign_key_check 必须为空才提交；finally 恢复 foreign_keys=ON。
+缺 Archive marker、非 3、未知表、symlink 或坏 FK 一律整体回滚。
+有效 v4 重入仅 mode=ro 校验，数据库字节不变，不覆盖 viewer/maintainer 或已有 epoch。
+独立 verifier 必须 mode=ro 核验 32 表、三个版本、v4 auth 列及 FK。
+
+### 5.2 双层物理隔离与威胁边界
+
+`workbench.sqlite3` 仅存 Control plane：身份、配置、配额、状态、摘要 hash、
+固定错误码、集成/PAT 元数据；零 Agent/notes 私人正文。
+Data plane 固定为 `<data_dir>/private-agents/<strict_uuid>/agent_kb.sqlite3`。
+UUID 仅接受 canonical lowercase hyphenated 格式；拒绝路径片段、大小写别名、NUL。
+从根按组件 O_DIRECTORY|O_NOFOLLOW 打开；private dirs 0700、DB/sidecars 0600，
+拒绝 symlink、多硬链接、非普通文件及已有宽松权限。每次打开/checkout 重验 DB owner。
+32-connection LRU pool，单 owner checkout 排他、同线程可重入，in_use 永不驱逐；
+全部占用时有界等待，shutdown 等待使用者完成再关闭。
+
+应用 Admin 有 **ZERO path** 读取 private Agent/notes 内容；没有 admin bypass、
+wildcard owner listing 或跨用户搜索 API。基础设施 root/备份操作者不等于应用 Admin；
+POSIX 权限不是针对已控制同一 OS 账号攻击者的加密隔离。
+调用者仍须从已验证会话推导 owner，传入 UUID 本身不是授权。
+
+### 5.3 跨 DB 可恢复状态机与独立删除 journal
+
+两个 DB 不使用 ATTACH 假装分布式原子事务。Control reserve/intent → private turn
+→ provider attempt → private completion → Control settle；各阶段稳定 ID、幂等重放。
+崩溃保留 reserved/running 与未知调用，reconciler 对账后推进，不能二次发送或退款。
+generation fence 使删除前排队的 ingest 失效；写入事务内仍要复查 tombstones。
+
+每个 user dir 独立 `private-deletions.jsonl`，与 `research-deletions.jsonl` 完全分离。
+frame 为 privateJournalVersion=1、payload UTF-8 bytes、SHA-256、fact，fact 只含
+owner、kind、objectId、at；O_NOFOLLOW、0600、file lock、完整写入与 fsync。
+先持久 journal，再提交永久拒读 tombstone，之后可重试级联 purge。
+恢复旧 private DB 时必须先完整校验并 replay 最新独立 journal，增加 kb_generation，
+再开放 reader/ingest。坏 checksum/截断 tail 必须阻止恢复，禁止跳过坏行。
+报告删除 fact 重放同时重新清除其派生 notes/memories，不能复活 ghost nodes。
+
+### 5.4 Track 2 整数账务与 UTC 日界
+
+金额单位固定 `nano-USD`：`1 USD = 10^9 nUSD`，currency='USD'。
+usd_to_nusd 仅接受 Decimal/str/int；拒绝 float/bool、负数、NaN、非整 nUSD 精度及溢出。
+Track 2 acceptance-day 使用 UTC，与 Track 1 既有北京时间日界独立。
+所有六项限制必须显式配置：daily turn/token/cost、execution、stream、burst_60s。
+reserve 在一个短事务内核验 active/role/epoch、幂等 digest、日预算与执行槽。
+未结算使用 reserved 最大额，已结算使用 actual；跨午夜运行不转移 acceptance-day。
+Admin 自用同样限额，Viewer 不可新执行。usage 以 (provider,usage_identity) 去重，
+settle exactly-once，差异回调冲突。prepared/sent_unknown 未对账不得结算；
+已 started 或 sent_unknown 不能 release/refund。纯聚合运维统计禁止私人内容。
+Stream lease 单 turn 唯一，接管增加 fence；连接槽与执行槽分离，每次重连计 burst。
+
+### 5.5 Report-ready durable Outbox
+
+报告发布事务使用 `wb_agent_outbox` 持久记录 report_ready/event_key，
+消费者以 lease_token/lease_until claim，向 owner KB `kb_ingest_outbox` 幂等投递；
+private ingest 同时检查 source_version/kb_generation/tombstones/cutoff。
+成功 private commit 后 ACK Control outbox；重复投递不能重复节点或覆盖删除。
+indexing failure 只重试独立索引流程，绝不回滚已发布报告或阻塞 Engine ACK。
+Outbox 状态不得携带报告正文，业务 SSE 不得在 `turn.completed` 后追加索引事件。
+
+### 5.6 五级 RBAC 与单调 authz_version
+
+`anonymous` 仅表示未认证，不入成员表；持久角色仅 viewer/researcher/maintainer/admin。
+`wb_auth_members.role` CHECK 四值；初次加列时以 is_admin 回填 admin/researcher，
+重跑绝不覆盖显式角色。`authz_version >= 1`；旧 sessions 加列默认 **0**，
+与原 Auth v3 迁移的会话延续不同：进入 Control v4 必须重新认证签发当前 epoch。
+角色变更、disable/re-enable、全局撤销均事务内 SQL epoch+1、同步 is_admin、
+无内容审计。敏感请求拒绝 epoch 0/stale、disabled、revoked、expired。
+PAT 同样即时失效。恢复对账应用权威 epoch floor，禁止下降；恢复流程还必须
+恢复最新资格/撤销事实，不能仅靠 floor 重建角色或停用状态。
+
+### 5.7 >180-Day inactive session cold archive
+
+资格边界固定 `(now-last_active_at) >= 180*86400`，无 prepared/running turn，
+未删除且未归档。路径为 `<user_dir>/cold/sessions/<YYYY-MM>/<session_id>.jsonl.gz`。
+以确定性 JSONL + gzip(mtime=0) 写私有 staging，计算 SHA-256，fsync、原子 replace、
+fsync dir；BEGIN IMMEDIATE 重验资格和 change_seq 后提交 cold key/hash/archived_at。
+保留/建立 L1 session_summary 路由，删除 hot turns/messages/events/tool calls 与 L2/L3
+session detail；长期 memory 和独立用户 notes 保持各自生命周期。
+文件先于 DB pointer 发布，未引用文件不可读；中断造成 hash 不符时 fail closed，
+由离线恢复重放/重新归档，不允许忽略 hash 后继续读取。
+
+Lazy-load 验证 owner、相对 key allowlist、O_NOFOLLOW、regular/single-link/0600、
+压缩长度与 SHA。默认 compressed ≤16 MiB、decompressed ≤64 MiB、line ≤256 KiB，
+流式有界读取（不调用无界 gzip.decompress）。读取后再次核验 session、tombstones、
+来源 state 和 cutoff；删除/过期摘录必须 redacted，历史 payload 不携带授权权威。
+删除重写已封存 cold file，采用相同 staging/hash/fsync 流程更新引用。
+
+### 5.8 Background internalization 的授权与配额边界
+
+本地确定性 indexing 无需长期记忆同意，但仍受 owner、来源 cutoff、删除与配置约束。
+任何付费模型摘要/内化都是 Track 2 工作：当前 active、非 Viewer、有效 epoch、
+显式预算与 provider 隐私授权均不可省略。后台任务不能借自动索引获得长期记忆同意，
+不能把关闭 use_reports/use_notes 的来源带入模型上下文。
+use_global_memory 默认关闭，use_reports/use_notes/use_public_daily 默认打开，
+每个 study 配置用 (study_id,owner_user_id) FK 保证所有权。
+Agent 触发 Deep Research 必须另取 owner 明确确认并独立通过 Track 1，不能借后台任务绕限额。
+
+### 5.9 模型隐私属性与 unknown-send 保守对账
+
+模型注册项必须带 provider、model_id、canonical_id、endpoint、ZDR/retention 属性、
+授权版本及价格版本；未知隐私属性按不允许发送处理。allowlist 不等于用户同意。
+调用状态为 prepared → sent_unknown → completed；可证明未开始才 not_started。
+网络超时、进程退出、provider 缺少 usage 都不是未发送证据。重启保留 reservation，
+通过同一个 provider usage_identity 对账，禁止换 call ID 重发或静默切换非 ZDR provider。
+只有 definitive usage/未开始证据才结算或释放；所有对账日志只有固定状态码与数值。
+
+## 6. Phase 2A 数据面实现约定与验收
+
+Data-plane schema v1 的业务表为 agent_kb_meta、agent_sessions、agent_turns、
+agent_messages、agent_turn_events、agent_tool_calls、agent_memories、kb_sources、
+kb_nodes、highlight_notes、agent_source_refs、kb_ingest_outbox、kb_tombstones、
+note_sync_cursors、note_write_receipts，以及 external-content FTS5 `kb_nodes_fts`
+及 SQLite 自动管理的 shadow tables。三条 INSERT/UPDATE/DELETE triggers 同步 FTS；
+unicode61 配合确定性 CJK bigrams/unigrams 与英文技术 tokens，所有 MATCH token 引号化。
+events payload UTF-8 ≤60000 bytes，turn.completed 唯一 partial index，终事件后拒写。
+
+Source IDs、node IDs 与关联 refs 均不可通过 upsert 换 owner/来源；notes 分别索引
+highlight=source_excerpt 与 note_markdown=user_note。摘要是否简洁、是否确为用户撰写
+由上游 provenance/内容生成契约保证，不能仅凭客户端声明 retention_class 授权。
+Control store、private store 是可信服务器内部原语，不得直接暴露原始 connection API 给 HTTP。
+
+验收使用真实 v1/PR #103 v2/PR #108 v3 fixtures，逐表保全、FK、user_version、
+byte-identical no-op；并发 epoch/reserve/connection pool；SQLite FTS5 双语 trigger；
+memory consent/undo；notes version/tombstones；30d cutoff 与主动删除全链路；
+180d archive、hash tampering、gzip bomb、有界读取及 backup+journal replay。
+原 20 表与旧服务实现文件不在本交付修改范围，HTTP/调度接入必须作为后续独立交付验收。
