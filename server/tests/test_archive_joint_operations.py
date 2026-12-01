@@ -64,7 +64,7 @@ def old_site(root):
         conn.execute("INSERT INTO wb_auth_schema VALUES(1)")
         for user, github, admin in (("A", 201, 0), ("B", 202, 0), ("M", 101, 1)):
             conn.execute(
-                "INSERT INTO wb_auth_members VALUES(?,?,?,?, 'active',50,10,?,NULL)",
+                "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) VALUES(?,?,?,?, 'active',50,10,?,NULL)",
                 (user, github, "controlled-" + user.lower(), admin, info["now"]),
             )
             token = tokens[user] = secrets.token_urlsafe(32)

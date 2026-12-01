@@ -17,18 +17,23 @@ def _reader(database):
         yield conn
 
 
-def _member_logins(conn, user_ids):
+def _member_logins(conn, user_ids, *, username=False):
     identities = list(dict.fromkeys(value for value in user_ids if value is not None))
     names = {}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_auth_members)")}
+    field = "username" if username and "username" in columns else "github_login"
+    projection = field
+    if not username and "auth_provider" in columns:
+        projection = "CASE WHEN auth_provider='local' THEN NULL ELSE github_login END"
     # Stay below SQLite's parameter limit even for an existing unpaged usage response.
     for start in range(0, len(identities), 400):
         batch = identities[start : start + 400]
         placeholders = ",".join("?" for _ in batch)
         for row in conn.execute(
-            f"SELECT user_id,github_login FROM wb_auth_members WHERE user_id IN ({placeholders})",
+            f"SELECT user_id,{projection} AS name FROM wb_auth_members WHERE user_id IN ({placeholders})",
             batch,
         ):
-            names[row["user_id"]] = row["github_login"] or None
+            names[row["user_id"]] = row["name"] or None
     return names
 
 
@@ -37,9 +42,17 @@ def with_member_logins(database, payload, row_key):
     items = payload[row_key]
     with _reader(database) as conn:
         names = _member_logins(conn, (item.get("userId") for item in items))
+        usernames = _member_logins(conn, (item.get("userId") for item in items), username=True)
     return {
         **payload,
-        row_key: [{**item, "githubLogin": names.get(item.get("userId"))} for item in items],
+        row_key: [
+            {
+                **item,
+                "githubLogin": names.get(item.get("userId")),
+                "username": usernames.get(item.get("userId")),
+            }
+            for item in items
+        ],
     }
 
 
@@ -101,14 +114,14 @@ def audit_page(
                 SELECT *,CASE WHEN actorKind='system' OR (
                     actorKind IS NULL AND (
                         (source='auth' AND userId IS NULL AND action IN (
-                            'administrator.bootstrap','local_admin.provision',
+                            'administrator.bootstrap','local_admin.provision','local_admin.bootstrap',
                             'local_admin.rotate_password','local_admin.disable')) OR
                         (source='research' AND action IN ('job.complete','job.fail'))
                     )) THEN 1 ELSE 0 END AS is_system,
                     CASE WHEN action='job.fail' OR result IN
                         ('failed','oauth_failed','github_unavailable') THEN 'failed'
                     WHEN result IN ('denied','member_not_allowed','member_disabled',
-                        'invalid_credentials','rate_limited','local_disabled','admin_required') THEN 'denied'
+                        'invalid_credentials','account_locked','rate_limited','local_disabled','admin_required') THEN 'denied'
                     WHEN result='unchanged' THEN 'unchanged'
                     WHEN result IN ('ok','accepted','success','saved','complete') THEN 'success'
                     ELSE 'unknown' END AS result_group
@@ -122,7 +135,14 @@ def audit_page(
         """
         conditions, values = [], [*auth_values, *research_values]
 
+        member_columns = {row[1] for row in conn.execute("PRAGMA table_info(wb_auth_members)")}
+
         def identity_filter(column, identity):
+            predicate = "github_login=? COLLATE NOCASE"
+            parameters = [identity]
+            if "username" in member_columns:
+                predicate += " OR username=? COLLATE NOCASE"
+                parameters.append(identity)
             # Resolve once in this snapshot; COUNT does not need per-event member joins.
             ids = list(
                 dict.fromkeys(
@@ -131,8 +151,8 @@ def audit_page(
                         *(
                             row[0]
                             for row in conn.execute(
-                                "SELECT user_id FROM wb_auth_members WHERE github_login=? COLLATE NOCASE",
-                                (identity,),
+                                "SELECT user_id FROM wb_auth_members WHERE " + predicate,
+                                parameters,
                             )
                         ),
                     ]
@@ -164,6 +184,11 @@ def audit_page(
         names = _member_logins(
             conn, (row[column] for row in rows for column in ("actor_id", "target_id"))
         )
+        usernames = _member_logins(
+            conn,
+            (row[column] for row in rows for column in ("actor_id", "target_id")),
+            username=True,
+        )
         events = []
         for row in rows:
             events.append(
@@ -184,6 +209,8 @@ def audit_page(
                     "targetUserId": row["target_id"],
                     "actorGithubLogin": names.get(row["actor_id"]),
                     "targetGithubLogin": names.get(row["target_id"]),
+                    "actorUsername": usernames.get(row["actor_id"]),
+                    "targetUsername": usernames.get(row["target_id"]),
                     "format": row["artifactFormat"],
                 }
             )

@@ -100,13 +100,21 @@ class RequestBoundary:
         started = False
         canonical_path = canonicalize_request_path(scope)
         scope = {**scope, CANONICAL_PATH_KEY: canonical_path}
+        normalized_path = (canonical_path or "").rstrip("/")
+        auth_or_api = bool(canonical_path) and (
+            normalized_path in {"/auth", "/api"} or normalized_path.startswith(("/auth/", "/api/"))
+        )
+        local_auth = normalized_path in {"/auth/local/register", "/auth/local/login"}
 
         async def safe_send(message):
             nonlocal started
             marker = message.pop(STATIC_CACHE_MARKER_KEY, None)
             if message["type"] == "http.response.start":
                 started = True
-                headers, vary_cookie = _merge_vary(message.get("headers", []))
+                headers = list(message.get("headers", []))
+                if auth_or_api:
+                    headers.append((b"vary", b"Cookie"))
+                headers, vary_cookie = _merge_vary(headers)
                 cookies = any(k.lower() == b"set-cookie" for k, _ in headers)
                 trusted = (
                     isinstance(marker, StaticCacheMarker)
@@ -187,24 +195,31 @@ class RequestBoundary:
             ):
                 await reject(400, "invalid_length", "请求长度无效。")
                 return
-            if lengths and int(lengths[0].lstrip(b"0") or b"0") > MAX_BODY_BYTES:
-                await reject(413, "request_too_large", "请求内容过长。")
+            max_bytes = 4096 if local_auth else MAX_BODY_BYTES
+            max_seconds = 5 if local_auth else MAX_BODY_SECONDS
+            size_code = "input_too_large" if local_auth else "request_too_large"
+            if lengths and int(lengths[0].lstrip(b"0") or b"0") > max_bytes:
+                await reject(413, size_code, "请求内容过长。")
                 return
             body = bytearray()
             try:
-                async with asyncio.timeout(MAX_BODY_SECONDS):
+                async with asyncio.timeout(max_seconds):
                     while True:
                         part = await receive()
                         if part["type"] == "http.disconnect":
                             return
                         body.extend(part.get("body", b""))
-                        if len(body) > MAX_BODY_BYTES:
-                            await reject(413, "request_too_large", "请求内容过长。")
+                        if len(body) > max_bytes:
+                            await reject(413, size_code, "请求内容过长。")
                             return
                         if not part.get("more_body", False):
                             break
             except TimeoutError:
-                await reject(408, "request_timeout", "提交请求超时，请检查提交结果。")
+                await reject(
+                    408,
+                    "input_timeout" if local_auth else "request_timeout",
+                    "提交超时，请重试。" if local_auth else "提交请求超时，请检查提交结果。",
+                )
                 return
             delivered = False
 

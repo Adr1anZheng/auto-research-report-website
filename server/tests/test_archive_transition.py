@@ -33,6 +33,7 @@ def source(tmp_path):
         for name in [
             "wb_auth_schema",
             "wb_auth_members",
+            "wb_auth_local_credentials",
             "wb_auth_sessions",
             "wb_auth_oauth",
             "wb_auth_invitations",
