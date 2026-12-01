@@ -1,0 +1,2450 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "info": {
+    "title": "Research Personal Agent v5.0 — Notes integration (Phase 2A)",
+    "version": "1.0.0",
+    "description": "Private notes contract. All local mock credentials are PUBLIC TEST-ONLY fixtures. No production storage or services are used by the mock.\n\nHMAC canonical string is UTF-8, joined by LF with NO trailing newline:\nWB-NOTES-V1\n<integration-id>\n<timestamp>\n<nonce>\n<UPPERCASE_METHOD>\n<exact-path-and-query>\n<idempotency-key>\n<sha256(raw-body-bytes)>\nNever reserialize JSON before hashing. Reject CR/LF in every canonical field. Signature format: sha256=<64 lowercase hex characters>.\n\nVerification order: bounded body, duplicate security header/content-type/required-header checks; enabled integration and constant-time HMAC; ±300-second timestamp; atomic nonce insert; rate limit; parse and envelope/event-size checks; strict identity and explicit binding; active owner, role, source and project checks; full schema and semantic validation of every event; keyed raw-body idempotency; report ownership, optimistic concurrency, then lifecycle checks for actual upserts.\n\nStrict identity kinds: workbench_user_id UUID, immutable github_id integer, or explicit external_binding. Mutable github_login, username and email are rejected. All events are private. Dates must be RFC 3339, createdAt <= updatedAt and deletedAt >= createdAt. Position selectors require end > start; selector types cannot repeat. External URLs require http(s), no embedded credentials, and canonical arXiv IDs cannot have vN suffixes. Upserts require non-whitespace highlight or note text. Missing/cross-owner resources produce safe 404 responses. Every error has exactly error.code, error.message, error.requestId; messages contain no request bodies or secrets.\n\nRetry a signed write with a fresh timestamp and nonce and the same idempotency key and raw bytes. Nonce replay is checked before idempotency. Body digest storage uses keyed HMAC-SHA256. Deletions retain only minimum identity/version/timestamp tombstones and erase prior plaintext export snapshots. The mock stores data only in memory and serializes all post-body validation and commits within one JavaScript turn.\n\nLocal mock debug endpoints (documented with x-mock-only; not provider API): GET /healthz, GET /mock/state (sanitized IDs/counts only), POST /mock/reset (empty body). Defaults to 127.0.0.1:18795; non-loopback listening requires explicit opt-in. Test fixtures are defined by createDefaultFixtures() in mock_server.mjs.\nUnknown or repeated query parameters are rejected with 400 invalid_request. Duplicate security headers, including Cookie, are rejected. GET and DELETE bodies must be empty; their streamed byte ceiling still applies. All responses include Cache-Control: no-store and Vary: Cookie, Authorization. This document uses the JSON subset of YAML 1.2 so built-in JSON parsers can validate it without dependencies."
+  },
+  "servers": [
+    {
+      "url": "https://workbench.sage.org.ai",
+      "description": "Production workbench contract address"
+    },
+    {
+      "url": "http://127.0.0.1:18795",
+      "description": "TEST-ONLY local mock"
+    }
+  ],
+  "paths": {
+    "/api/integrations/notes/v1/events:batch": {
+      "post": {
+        "operationId": "pushNoteEvents",
+        "summary": "Push a single owner’s private note events",
+        "tags": [
+          "Integration"
+        ],
+        "description": "Maximum raw batch: 1 MiB (1048576 bytes); maximum UTF-8 JSON serialized event: 128 KiB (131072 bytes); 1..100 events; exactly one identity/owner per batch. Identity must have an explicit integration binding. All events are validated before note mutations. Viewer owners can delete but cannot upsert. Integration sourceApp and project ownership are enforced. Missing/cross-owner reports reject the entire batch with 404. Deleted/archived source failures and version conflicts are per-item results within HTTP 200. Lower versions are ignored; equal versions require identical semantic content and operation; higher versions replace the note. Deletes write tombstones even for unknown notes. Archived reports accept only empty highlightText with non-empty noteMarkdown. A same-key/same-raw-body retry returns the original response; different raw bytes conflict. Retry with a fresh timestamp and nonce.",
+        "security": [
+          {
+            "IntegrationId": [],
+            "IntegrationSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/Timestamp"
+          },
+          {
+            "$ref": "#/components/parameters/Nonce"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchPushRequest"
+              },
+              "examples": {
+                "internalReport": {
+                  "value": {
+                    "schemaVersion": 1,
+                    "identity": {
+                      "kind": "workbench_user_id",
+                      "value": "11111111-1111-4111-8111-111111111111"
+                    },
+                    "events": [
+                      {
+                        "externalNoteId": "note-2026-001",
+                        "sourceApp": "notes-app",
+                        "version": 1,
+                        "operation": "upsert",
+                        "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        "target": {
+                          "reportId": "dddddddd-dddd-4ddd-8ddd-111111111111",
+                          "reportVersion": "rep-v1",
+                          "sectionId": "methods",
+                          "anchor": "retrieval-evaluation"
+                        },
+                        "highlightText": "Evaluate retrieval quality before generation.",
+                        "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                        "tags": [
+                          "retrieval",
+                          "evaluation"
+                        ],
+                        "color": "yellow",
+                        "visibility": "private",
+                        "createdAt": "2026-12-01T09:00:00Z",
+                        "updatedAt": "2026-12-01T09:00:00Z"
+                      }
+                    ]
+                  }
+                },
+                "dailyReport": {
+                  "value": {
+                    "schemaVersion": 1,
+                    "identity": {
+                      "kind": "workbench_user_id",
+                      "value": "11111111-1111-4111-8111-111111111111"
+                    },
+                    "events": [
+                      {
+                        "externalNoteId": "daily-note-001",
+                        "sourceApp": "notes-app",
+                        "version": 1,
+                        "operation": "upsert",
+                        "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        "target": {
+                          "dailyReportId": "daily-2026-12-01",
+                          "anchor": "paper-01"
+                        },
+                        "highlightText": "Evaluate retrieval quality before generation.",
+                        "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                        "tags": [
+                          "retrieval",
+                          "evaluation"
+                        ],
+                        "color": "yellow",
+                        "visibility": "private",
+                        "createdAt": "2026-12-01T09:00:00Z",
+                        "updatedAt": "2026-12-01T09:00:00Z"
+                      }
+                    ]
+                  }
+                },
+                "externalArxiv": {
+                  "value": {
+                    "schemaVersion": 1,
+                    "identity": {
+                      "kind": "external_binding",
+                      "provider": "notes-app",
+                      "external_user_id": "ext-user-10001"
+                    },
+                    "events": [
+                      {
+                        "externalNoteId": "arxiv-note-001",
+                        "sourceApp": "notes-app",
+                        "version": 1,
+                        "operation": "upsert",
+                        "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                        "target": {
+                          "url": "https://arxiv.org/abs/2401.12345",
+                          "canonicalArxivId": "2401.12345",
+                          "title": "Retrieval evaluation notes",
+                          "selectors": [
+                            {
+                              "type": "TextQuoteSelector",
+                              "exact": "retrieval quality",
+                              "prefix": "Evaluate ",
+                              "suffix": " before generation."
+                            },
+                            {
+                              "type": "TextPositionSelector",
+                              "start": 9,
+                              "end": 26
+                            }
+                          ]
+                        },
+                        "highlightText": "Evaluate retrieval quality before generation.",
+                        "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                        "tags": [
+                          "retrieval",
+                          "evaluation"
+                        ],
+                        "color": "yellow",
+                        "visibility": "private",
+                        "createdAt": "2026-12-01T09:00:00Z",
+                        "updatedAt": "2026-12-01T09:00:00Z"
+                      }
+                    ]
+                  }
+                },
+                "deleteTombstone": {
+                  "value": {
+                    "schemaVersion": 1,
+                    "identity": {
+                      "kind": "github_id",
+                      "value": 10001
+                    },
+                    "events": [
+                      {
+                        "externalNoteId": "note-2026-001",
+                        "sourceApp": "notes-app",
+                        "visibility": "private",
+                        "createdAt": "2026-12-01T09:00:00Z",
+                        "version": 2,
+                        "operation": "delete",
+                        "updatedAt": "2026-12-01T10:00:00Z",
+                        "deletedAt": "2026-12-01T10:00:00Z"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchPushResponse"
+                },
+                "example": {
+                  "requestId": "99999999-9999-4999-8999-999999999999",
+                  "results": [
+                    {
+                      "externalNoteId": "note-2026-001",
+                      "sourceApp": "notes-app",
+                      "version": 1,
+                      "status": "applied",
+                      "noteId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                      "indexState": "pending",
+                      "currentVersion": 1
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request, identity_unbound."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_signature, timestamp_out_of_window."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "not_found."
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "replay_detected, idempotency_conflict."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-max-body-bytes": 1048576,
+        "x-max-event-bytes": 131072,
+        "x-error-codes": {
+          "400": [
+            "invalid_request",
+            "identity_unbound"
+          ],
+          "401": [
+            "invalid_signature",
+            "timestamp_out_of_window"
+          ],
+          "403": [
+            "forbidden"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "409": [
+            "replay_detected",
+            "idempotency_conflict"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "422": [
+            "validation_failed"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-query-parameters": []
+      }
+    },
+    "/api/notes/v1/items": {
+      "get": {
+        "operationId": "listPrivateNotes",
+        "summary": "List only the authenticated owner’s notes",
+        "tags": [
+          "Private notes"
+        ],
+        "description": "Requires PAT scope notes:read or an active Workbench session. Owner-scoped pagination. Tombstones are excluded by default. Returns Cache-Control: no-store and Vary: Cookie, Authorization. Never reveals another owner’s notes. PAT and session cookie cannot be supplied together. Missing or foreign project/report filters return 404 not_found; invalid or foreign list cursors return 400 invalid_request.",
+        "security": [
+          {
+            "UserPAT": []
+          },
+          {
+            "WorkbenchSession": []
+          }
+        ],
+        "x-required-pat-scopes": [
+          "notes:read"
+        ],
+        "parameters": [
+          {
+            "name": "sourceApp",
+            "in": "query",
+            "required": false,
+            "description": "Optional source namespace.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+            }
+          },
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "description": "Optional project UUID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "reportId",
+            "in": "query",
+            "required": false,
+            "description": "Optional internal report UUID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "includeTombstones",
+            "in": "query",
+            "required": false,
+            "description": "Include minimal deletion tombstones.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Page size.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque owner/filter-bound continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoteListResponse"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "externalNoteId": "note-2026-001",
+                      "sourceApp": "notes-app",
+                      "version": 1,
+                      "operation": "upsert",
+                      "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                      "target": {
+                        "reportId": "dddddddd-dddd-4ddd-8ddd-111111111111",
+                        "reportVersion": "rep-v1",
+                        "sectionId": "methods",
+                        "anchor": "retrieval-evaluation"
+                      },
+                      "highlightText": "Evaluate retrieval quality before generation.",
+                      "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                      "tags": [
+                        "retrieval",
+                        "evaluation"
+                      ],
+                      "color": "yellow",
+                      "visibility": "private",
+                      "createdAt": "2026-12-01T09:00:00Z",
+                      "updatedAt": "2026-12-01T09:00:00Z",
+                      "noteId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                      "indexState": "pending"
+                    }
+                  ],
+                  "nextCursor": null,
+                  "hasMore": false
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "unauthenticated, authz_stale."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden, scope_denied."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "not_found."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "401": [
+            "unauthenticated",
+            "authz_stale"
+          ],
+          "403": [
+            "forbidden",
+            "scope_denied"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "422": [
+            "validation_failed"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": [
+          "sourceApp",
+          "projectId",
+          "reportId",
+          "includeTombstones",
+          "limit",
+          "cursor"
+        ]
+      }
+    },
+    "/api/notes/v1/items/{external_note_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ExternalNoteId"
+        },
+        {
+          "$ref": "#/components/parameters/RequiredSourceApp"
+        }
+      ],
+      "get": {
+        "operationId": "getPrivateNote",
+        "summary": "Get an owned active note",
+        "tags": [
+          "Private notes"
+        ],
+        "description": "Requires PAT scope notes:read or an active Workbench session. Unknown, deleted, and other-owner notes return the same safe 404. Responses use Cache-Control: no-store and Vary: Cookie, Authorization.",
+        "security": [
+          {
+            "UserPAT": []
+          },
+          {
+            "WorkbenchSession": []
+          }
+        ],
+        "x-required-pat-scopes": [
+          "notes:read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredPrivateNote"
+                },
+                "example": {
+                  "externalNoteId": "note-2026-001",
+                  "sourceApp": "notes-app",
+                  "version": 1,
+                  "operation": "upsert",
+                  "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                  "target": {
+                    "reportId": "dddddddd-dddd-4ddd-8ddd-111111111111",
+                    "reportVersion": "rep-v1",
+                    "sectionId": "methods",
+                    "anchor": "retrieval-evaluation"
+                  },
+                  "highlightText": "Evaluate retrieval quality before generation.",
+                  "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                  "tags": [
+                    "retrieval",
+                    "evaluation"
+                  ],
+                  "color": "yellow",
+                  "visibility": "private",
+                  "createdAt": "2026-12-01T09:00:00Z",
+                  "updatedAt": "2026-12-01T09:00:00Z",
+                  "noteId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  "indexState": "pending"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "unauthenticated, authz_stale."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden, scope_denied."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "not_found."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "401": [
+            "unauthenticated",
+            "authz_stale"
+          ],
+          "403": [
+            "forbidden",
+            "scope_denied"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": [
+          "sourceApp"
+        ]
+      },
+      "put": {
+        "operationId": "upsertPrivateNote",
+        "summary": "Create or replace an owned private note",
+        "tags": [
+          "Private notes"
+        ],
+        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewer role cannot upsert, even with notes:write. Idempotency-Key is required. Body externalNoteId/sourceApp must match path/query. Maximum raw body is 128 KiB. Validate the complete event and project/report ownership, then return stale/duplicate/conflict outcomes before applying source lifecycle checks to actual new upserts. Archived sources require highlightText=\"\" and non-empty noteMarkdown. A higher version may replace a note tombstone, but cannot resurrect a permanently deleted report.",
+        "security": [
+          {
+            "UserPAT": []
+          },
+          {
+            "WorkbenchSession": [],
+            "CSRF": [],
+            "ExactOrigin": []
+          }
+        ],
+        "x-required-pat-scopes": [
+          "notes:write"
+        ],
+        "x-max-body-bytes": 131072,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "./note-event.schema.json"
+                  },
+                  {
+                    "properties": {
+                      "operation": {
+                        "const": "upsert"
+                      }
+                    }
+                  }
+                ]
+              },
+              "examples": {
+                "internalReport": {
+                  "value": {
+                    "externalNoteId": "note-2026-001",
+                    "sourceApp": "notes-app",
+                    "version": 1,
+                    "operation": "upsert",
+                    "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "target": {
+                      "reportId": "dddddddd-dddd-4ddd-8ddd-111111111111",
+                      "reportVersion": "rep-v1",
+                      "sectionId": "methods",
+                      "anchor": "retrieval-evaluation"
+                    },
+                    "highlightText": "Evaluate retrieval quality before generation.",
+                    "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                    "tags": [
+                      "retrieval",
+                      "evaluation"
+                    ],
+                    "color": "yellow",
+                    "visibility": "private",
+                    "createdAt": "2026-12-01T09:00:00Z",
+                    "updatedAt": "2026-12-01T09:00:00Z"
+                  }
+                },
+                "externalArxiv": {
+                  "value": {
+                    "externalNoteId": "arxiv-note-001",
+                    "sourceApp": "notes-app",
+                    "version": 1,
+                    "operation": "upsert",
+                    "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "target": {
+                      "url": "https://arxiv.org/abs/2401.12345",
+                      "canonicalArxivId": "2401.12345",
+                      "title": "Retrieval evaluation notes",
+                      "selectors": [
+                        {
+                          "type": "TextQuoteSelector",
+                          "exact": "retrieval quality",
+                          "prefix": "Evaluate ",
+                          "suffix": " before generation."
+                        },
+                        {
+                          "type": "TextPositionSelector",
+                          "start": 9,
+                          "end": 26
+                        }
+                      ]
+                    },
+                    "highlightText": "Evaluate retrieval quality before generation.",
+                    "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                    "tags": [
+                      "retrieval",
+                      "evaluation"
+                    ],
+                    "color": "yellow",
+                    "visibility": "private",
+                    "createdAt": "2026-12-01T09:00:00Z",
+                    "updatedAt": "2026-12-01T09:00:00Z"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SingleNoteWriteResponse"
+                    },
+                    {
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "applied",
+                            "duplicate",
+                            "ignored_stale"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "example": {
+                  "requestId": "99999999-9999-4999-8999-999999999999",
+                  "externalNoteId": "note-2026-001",
+                  "sourceApp": "notes-app",
+                  "version": 1,
+                  "status": "applied",
+                  "noteId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  "indexState": "pending",
+                  "currentVersion": 1
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "unauthenticated, authz_stale."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden, scope_denied, origin_rejected, csrf_invalid."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "not_found."
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "idempotency_conflict, version_conflict."
+          },
+          "410": {
+            "$ref": "#/components/responses/Error",
+            "description": "source_deleted, report_archived."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "401": [
+            "unauthenticated",
+            "authz_stale"
+          ],
+          "403": [
+            "forbidden",
+            "scope_denied",
+            "origin_rejected",
+            "csrf_invalid"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "409": [
+            "idempotency_conflict",
+            "version_conflict"
+          ],
+          "410": [
+            "source_deleted",
+            "report_archived"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "422": [
+            "validation_failed"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-query-parameters": [
+          "sourceApp"
+        ]
+      },
+      "delete": {
+        "operationId": "deletePrivateNote",
+        "summary": "Delete content and retain a version tombstone",
+        "tags": [
+          "Private notes"
+        ],
+        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewers may delete their own notes. Idempotency-Key and positive safe integer X-Note-Version are required; no request body. Server stamps deletedAt. Unknown notes also receive tombstones. A same-version existing deletion is duplicate; a same-version upsert conflicts. Lower versions are ignored. All prior plaintext snapshots are purged on deletion.",
+        "security": [
+          {
+            "UserPAT": []
+          },
+          {
+            "WorkbenchSession": [],
+            "CSRF": [],
+            "ExactOrigin": []
+          }
+        ],
+        "x-required-pat-scopes": [
+          "notes:write"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/NoteVersion"
+          },
+          {
+            "$ref": "#/components/parameters/Origin"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SingleNoteWriteResponse"
+                    },
+                    {
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "deleted",
+                            "duplicate",
+                            "ignored_stale"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "example": {
+                  "requestId": "99999999-9999-4999-8999-999999999999",
+                  "externalNoteId": "note-2026-001",
+                  "sourceApp": "notes-app",
+                  "version": 2,
+                  "status": "deleted",
+                  "noteId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                  "indexState": "deleted",
+                  "currentVersion": 2
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "unauthenticated, authz_stale."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden, scope_denied, origin_rejected, csrf_invalid."
+          },
+          "404": {
+            "$ref": "#/components/responses/Error",
+            "description": "not_found."
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "idempotency_conflict, version_conflict."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "401": [
+            "unauthenticated",
+            "authz_stale"
+          ],
+          "403": [
+            "forbidden",
+            "scope_denied",
+            "origin_rejected",
+            "csrf_invalid"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "409": [
+            "idempotency_conflict",
+            "version_conflict"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "422": [
+            "validation_failed"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": [
+          "sourceApp"
+        ]
+      }
+    },
+    "/notes/export": {
+      "get": {
+        "operationId": "exportNotesPullSync",
+        "summary": "Provider Pull Sync compensation export",
+        "tags": [
+          "Provider Pull Sync"
+        ],
+        "description": "This route is exposed by the external notes provider. Its base URL is registered in integration configuration and NEVER taken from an untrusted webhook payload. The server entries here describe the workbench contract and local mock, not an instruction to fetch arbitrary URLs. Use IntegrationId + IntegrationSignature with X-Timestamp and X-Nonce; canonical method GET, exact path AND query, SHA-256 of an empty body, and an empty idempotency line if Idempotency-Key is omitted. This contract implements S2S HMAC only. Pagination returns upserts and delete tombstones. nextCursor is always a non-empty checkpoint, including when hasMore=false to retain a checkpoint for later polling. Unknown, expired, reset-invalidated or tampered cursors return 410 cursor_expired, including the local expired_cursor fixture. Cursors are opaque, signed, integration-bound and expire after 24 hours in the mock. Previously deleted note plaintext is removed from older export snapshots; sequence gaps are expected.",
+        "security": [
+          {
+            "IntegrationId": [],
+            "IntegrationSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Timestamp"
+          },
+          {
+            "$ref": "#/components/parameters/Nonce"
+          },
+          {
+            "$ref": "#/components/parameters/PullIdempotencyKey"
+          },
+          {
+            "name": "since_cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque integration-bound checkpoint; omit for initial export.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum events per page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullExportResponse"
+                },
+                "example": {
+                  "events": [
+                    {
+                      "externalNoteId": "arxiv-note-001",
+                      "sourceApp": "notes-app",
+                      "version": 1,
+                      "operation": "upsert",
+                      "projectId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                      "target": {
+                        "url": "https://arxiv.org/abs/2401.12345",
+                        "canonicalArxivId": "2401.12345",
+                        "title": "Retrieval evaluation notes",
+                        "selectors": [
+                          {
+                            "type": "TextQuoteSelector",
+                            "exact": "retrieval quality",
+                            "prefix": "Evaluate ",
+                            "suffix": " before generation."
+                          },
+                          {
+                            "type": "TextPositionSelector",
+                            "start": 9,
+                            "end": 26
+                          }
+                        ]
+                      },
+                      "highlightText": "Evaluate retrieval quality before generation.",
+                      "noteMarkdown": "Compare this method with our baseline. 研究笔记。",
+                      "tags": [
+                        "retrieval",
+                        "evaluation"
+                      ],
+                      "color": "yellow",
+                      "visibility": "private",
+                      "createdAt": "2026-12-01T09:00:00Z",
+                      "updatedAt": "2026-12-01T09:00:00Z"
+                    },
+                    {
+                      "externalNoteId": "note-2026-001",
+                      "sourceApp": "notes-app",
+                      "visibility": "private",
+                      "createdAt": "2026-12-01T09:00:00Z",
+                      "version": 2,
+                      "operation": "delete",
+                      "updatedAt": "2026-12-01T10:00:00Z",
+                      "deletedAt": "2026-12-01T10:00:00Z"
+                    }
+                  ],
+                  "nextCursor": "opaque-mock-checkpoint",
+                  "hasMore": false
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "401": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_signature, timestamp_out_of_window."
+          },
+          "409": {
+            "$ref": "#/components/responses/Error",
+            "description": "replay_detected."
+          },
+          "410": {
+            "$ref": "#/components/responses/Error",
+            "description": "cursor_expired."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
+          },
+          "429": {
+            "$ref": "#/components/responses/Error",
+            "description": "rate_limited."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-hmac-required-headers": [
+          "X-Integration-Id",
+          "X-Signature-256",
+          "X-Timestamp",
+          "X-Nonce"
+        ],
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "401": [
+            "invalid_signature",
+            "timestamp_out_of_window"
+          ],
+          "409": [
+            "replay_detected"
+          ],
+          "410": [
+            "cursor_expired"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "422": [
+            "validation_failed"
+          ],
+          "429": [
+            "rate_limited"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 1048576,
+        "x-query-parameters": [
+          "since_cursor",
+          "limit"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "mockHealth",
+        "summary": "TEST-ONLY local mock diagnostic",
+        "x-mock-only": true,
+        "security": [],
+        "description": "Local mock only; empty request body. Never expose to production networks. Reset clears in-memory data but retains fixture configuration.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "service",
+                    "schemaVersion",
+                    "host",
+                    "port",
+                    "uptimeMs"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "ok"
+                    },
+                    "service": {
+                      "const": "workbench-notes-mock"
+                    },
+                    "schemaVersion": {
+                      "const": 1
+                    },
+                    "host": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "uptimeMs": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": []
+      }
+    },
+    "/mock/state": {
+      "get": {
+        "operationId": "mockState",
+        "summary": "TEST-ONLY local mock diagnostic",
+        "x-mock-only": true,
+        "security": [],
+        "description": "Local mock only; empty request body. Never expose to production networks. Reset clears in-memory data but retains fixture configuration.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "testOnly",
+                    "activeNotes",
+                    "tombstones",
+                    "counts",
+                    "pullCursorHead",
+                    "fixtureIds"
+                  ],
+                  "properties": {
+                    "testOnly": {
+                      "const": true
+                    },
+                    "activeNotes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "noteId",
+                          "ownerUserId",
+                          "externalNoteId",
+                          "sourceApp",
+                          "version",
+                          "indexState"
+                        ],
+                        "properties": {
+                          "noteId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "ownerUserId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "externalNoteId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "sourceApp": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "indexState": {
+                            "enum": [
+                              "pending",
+                              "deleted"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "tombstones": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "noteId",
+                          "ownerUserId",
+                          "externalNoteId",
+                          "sourceApp",
+                          "version",
+                          "indexState"
+                        ],
+                        "properties": {
+                          "noteId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "ownerUserId": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "externalNoteId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200
+                          },
+                          "sourceApp": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "indexState": {
+                            "enum": [
+                              "pending",
+                              "deleted"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "counts": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "activeNotes",
+                        "tombstones",
+                        "exportEvents",
+                        "nonces",
+                        "idempotencyKeys"
+                      ],
+                      "properties": {
+                        "activeNotes": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "tombstones": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "exportEvents": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "nonces": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "idempotencyKeys": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    },
+                    "pullCursorHead": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "fixtureIds": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "userIds",
+                        "integrationIds",
+                        "reportIds",
+                        "projectIds"
+                      ],
+                      "properties": {
+                        "userIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "integrationIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "reportIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "projectIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": []
+      }
+    },
+    "/mock/reset": {
+      "post": {
+        "operationId": "mockReset",
+        "summary": "TEST-ONLY local mock diagnostic",
+        "x-mock-only": true,
+        "security": [],
+        "description": "Local mock only; empty request body. Never expose to production networks. Reset clears in-memory data but retains fixture configuration.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "status",
+                    "schemaVersion"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "ok"
+                    },
+                    "schemaVersion": {
+                      "const": 1
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Responses are never stored."
+              },
+              "Vary": {
+                "schema": {
+                  "const": "Cookie, Authorization"
+                },
+                "description": "Authentication varies by cookie or authorization header."
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error",
+            "description": "invalid_request."
+          },
+          "413": {
+            "$ref": "#/components/responses/Error",
+            "description": "payload_too_large."
+          },
+          "503": {
+            "$ref": "#/components/responses/Error",
+            "description": "storage_unavailable."
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_request"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "503": [
+            "storage_unavailable"
+          ]
+        },
+        "x-max-body-bytes": 131072,
+        "x-query-parameters": []
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "IntegrationId": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Integration-Id",
+        "description": "Registered enabled integration ID; used together with IntegrationSignature."
+      },
+      "IntegrationSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Signature-256",
+        "description": "sha256= followed by 64 lowercase hexadecimal HMAC-SHA256 characters. See the canonical signing string in info.description."
+      },
+      "UserPAT": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "wb_pat",
+        "description": "wb_pat_<prefix>_<secret>. Required scopes: notes:read on GET; notes:write on PUT/DELETE. Stored as SHA-256(secret) indexed by prefix. Revoked/expired credentials fail; authzVersion must match the active user. Security arrays are empty for this HTTP bearer scheme; operation x-required-pat-scopes documents the enforced scopes."
+      },
+      "WorkbenchSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-workbench_session",
+        "description": "Active same-origin session with current authzVersion. Never combine with Authorization. Writes additionally require CSRF and ExactOrigin."
+      },
+      "CSRF": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "description": "Constant-time checked session CSRF token; required on session PUT/DELETE."
+      },
+      "ExactOrigin": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Origin",
+        "description": "Exact session-write origin allowlist: https://workbench.sage.org.ai, http://127.0.0.1:18795, http://localhost:18795; mock also adds its actual bound loopback origin, including an ephemeral port. No wildcard matching."
+      }
+    },
+    "parameters": {
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Required for writes. Retries use the same key and exact body bytes, but a fresh HMAC timestamp and nonce. Same key with different content returns 409 idempotency_conflict.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[!-~]+$"
+        },
+        "example": "wb_test_idempotency_note_001"
+      },
+      "PullIdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": false,
+        "description": "Optional on pull reads. Omission (or an empty value) contributes an empty line to the canonical string.",
+        "schema": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[!-~]*$"
+        }
+      },
+      "Timestamp": {
+        "name": "X-Timestamp",
+        "in": "header",
+        "required": true,
+        "description": "Integer Unix seconds in ASCII decimal; accepted clock skew is ±300 seconds. HMAC is verified before the time window. Non-negative safe integer (0..9007199254740991), at most 16 digits; floats, booleans and exponent notation are invalid.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "maxLength": 16
+        },
+        "example": "1796115600"
+      },
+      "Nonce": {
+        "name": "X-Nonce",
+        "in": "header",
+        "required": true,
+        "description": "At least 128 bits of randomness. Printable non-whitespace ASCII. Reuse within the replay window returns 409 replay_detected.",
+        "schema": {
+          "type": "string",
+          "minLength": 22,
+          "maxLength": 200,
+          "pattern": "^[!-~]{22,200}$"
+        },
+        "example": "wb_test_nonce_0123456789abcdef"
+      },
+      "ExternalNoteId": {
+        "name": "external_note_id",
+        "in": "path",
+        "required": true,
+        "description": "URL-encoded external note ID; must equal the PUT body externalNoteId.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "example": "note-2026-001"
+      },
+      "RequiredSourceApp": {
+        "name": "sourceApp",
+        "in": "query",
+        "required": true,
+        "description": "Source namespace; must equal the PUT body sourceApp.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+        },
+        "example": "notes-app"
+      },
+      "NoteVersion": {
+        "name": "X-Note-Version",
+        "in": "header",
+        "required": true,
+        "description": "Positive safe integer version of the deletion, not the prior version. Required even for an unknown note.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "example": 2
+      },
+      "Origin": {
+        "name": "Origin",
+        "in": "header",
+        "required": false,
+        "description": "Required only for session-authenticated PUT/DELETE. Exact configured origin match, including scheme and port; no wildcard, suffix matching, or trailing slash. PAT requests do not require Origin.",
+        "schema": {
+          "type": "string",
+          "format": "uri"
+        },
+        "example": "http://127.0.0.1:18795"
+      }
+    },
+    "schemas": {
+      "PrivateNoteEvent": {
+        "$ref": "./note-event.schema.json"
+      },
+      "Identity": {
+        "$ref": "./note-event.schema.json#/$defs/Identity"
+      },
+      "BatchPushRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "identity",
+          "events"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": 1
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "./note-event.schema.json"
+            }
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "invalid_request",
+          "identity_unbound",
+          "unauthenticated",
+          "invalid_signature",
+          "timestamp_out_of_window",
+          "authz_stale",
+          "forbidden",
+          "scope_denied",
+          "origin_rejected",
+          "csrf_invalid",
+          "not_found",
+          "replay_detected",
+          "idempotency_conflict",
+          "version_conflict",
+          "source_deleted",
+          "report_archived",
+          "cursor_expired",
+          "payload_too_large",
+          "validation_failed",
+          "rate_limited",
+          "storage_unavailable"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message",
+              "requestId"
+            ],
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              "message": {
+                "type": "string"
+              },
+              "requestId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        }
+      },
+      "BatchEventResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "externalNoteId",
+          "sourceApp",
+          "version",
+          "status",
+          "noteId",
+          "indexState"
+        ],
+        "properties": {
+          "externalNoteId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sourceApp": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "deleted",
+              "duplicate",
+              "ignored_stale",
+              "version_conflict",
+              "source_deleted",
+              "report_archived"
+            ]
+          },
+          "noteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "indexState": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "indexed",
+              "deleted",
+              "not_indexed"
+            ]
+          },
+          "currentVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "errorCode": {
+            "$ref": "#/components/schemas/ErrorCode"
+          }
+        }
+      },
+      "BatchPushResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "results"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "results": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/BatchEventResult"
+            }
+          }
+        }
+      },
+      "SingleNoteWriteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requestId",
+          "externalNoteId",
+          "sourceApp",
+          "version",
+          "status",
+          "noteId",
+          "indexState"
+        ],
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "externalNoteId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sourceApp": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "deleted",
+              "duplicate",
+              "ignored_stale"
+            ]
+          },
+          "noteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "indexState": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "indexed",
+              "deleted",
+              "not_indexed"
+            ]
+          },
+          "currentVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "StoredPrivateNote": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "externalNoteId",
+          "sourceApp",
+          "version",
+          "operation",
+          "visibility",
+          "createdAt",
+          "updatedAt",
+          "noteId",
+          "indexState"
+        ],
+        "properties": {
+          "externalNoteId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "sourceApp": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}(?![\\s\\S])"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "operation": {
+            "enum": [
+              "upsert",
+              "delete"
+            ]
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target": {
+            "$ref": "./note-event.schema.json#/$defs/Target"
+          },
+          "highlightText": {
+            "type": "string",
+            "maxLength": 20000
+          },
+          "noteMarkdown": {
+            "type": "string",
+            "maxLength": 50000
+          },
+          "tags": {
+            "type": "array",
+            "maxItems": 32,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "color": {
+            "enum": [
+              "yellow",
+              "green",
+              "blue",
+              "pink",
+              "purple",
+              "none"
+            ]
+          },
+          "visibility": {
+            "const": "private"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deletedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "noteId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "indexState": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "indexed",
+              "deleted"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "upsert"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "target",
+                "highlightText",
+                "noteMarkdown",
+                "tags",
+                "color"
+              ],
+              "properties": {
+                "deletedAt": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "delete"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "deletedAt"
+              ],
+              "properties": {
+                "deletedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "NoteListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor",
+          "hasMore"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoredPrivateNote"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PullExportResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "nextCursor",
+          "hasMore"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "./note-event.schema.json"
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Safe error envelope. HTTP/code mapping: 400: invalid_request, identity_unbound; 401: unauthenticated, invalid_signature, timestamp_out_of_window, authz_stale; 403: forbidden, scope_denied, origin_rejected, csrf_invalid; 404: not_found; 409: replay_detected, idempotency_conflict, version_conflict; 410: source_deleted, report_archived, cursor_expired; 413: payload_too_large; 422: validation_failed; 429: rate_limited; 503: storage_unavailable.",
+        "headers": {
+          "Retry-After": {
+            "description": "Present for 429; retry delay in seconds.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "60"
+          },
+          "Cache-Control": {
+            "schema": {
+              "const": "no-store"
+            },
+            "description": "Responses are never stored."
+          },
+          "Vary": {
+            "schema": {
+              "const": "Cookie, Authorization"
+            },
+            "description": "Authentication varies by cookie or authorization header."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "invalid_request": {
+                "value": {
+                  "error": {
+                    "code": "invalid_request",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "identity_unbound": {
+                "value": {
+                  "error": {
+                    "code": "identity_unbound",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "unauthenticated": {
+                "value": {
+                  "error": {
+                    "code": "unauthenticated",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "invalid_signature": {
+                "value": {
+                  "error": {
+                    "code": "invalid_signature",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "timestamp_out_of_window": {
+                "value": {
+                  "error": {
+                    "code": "timestamp_out_of_window",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "authz_stale": {
+                "value": {
+                  "error": {
+                    "code": "authz_stale",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "forbidden": {
+                "value": {
+                  "error": {
+                    "code": "forbidden",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "scope_denied": {
+                "value": {
+                  "error": {
+                    "code": "scope_denied",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "origin_rejected": {
+                "value": {
+                  "error": {
+                    "code": "origin_rejected",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "csrf_invalid": {
+                "value": {
+                  "error": {
+                    "code": "csrf_invalid",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "not_found": {
+                "value": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "replay_detected": {
+                "value": {
+                  "error": {
+                    "code": "replay_detected",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "idempotency_conflict": {
+                "value": {
+                  "error": {
+                    "code": "idempotency_conflict",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "version_conflict": {
+                "value": {
+                  "error": {
+                    "code": "version_conflict",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "source_deleted": {
+                "value": {
+                  "error": {
+                    "code": "source_deleted",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "report_archived": {
+                "value": {
+                  "error": {
+                    "code": "report_archived",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "cursor_expired": {
+                "value": {
+                  "error": {
+                    "code": "cursor_expired",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "payload_too_large": {
+                "value": {
+                  "error": {
+                    "code": "payload_too_large",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "validation_failed": {
+                "value": {
+                  "error": {
+                    "code": "validation_failed",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "rate_limited": {
+                "value": {
+                  "error": {
+                    "code": "rate_limited",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              },
+              "storage_unavailable": {
+                "value": {
+                  "error": {
+                    "code": "storage_unavailable",
+                    "message": "Request does not satisfy the notes contract.",
+                    "requestId": "99999999-9999-4999-8999-999999999999"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
