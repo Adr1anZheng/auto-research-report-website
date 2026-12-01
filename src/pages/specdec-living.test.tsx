@@ -253,12 +253,21 @@ describe("SpecDec novice-to-research reading contract", () => {
       for (const ref of card.evidenceRefs ?? []) {
         expect(ref.section).toBeTruthy();
         expect(ref.excerpt).toBeTruthy();
-        expect(ref.sourceUrl).toBe(card.href);
+        expect(ref.sourceUrl).toMatch(/^https:\/\//);
+        expect(new URL(ref.sourceUrl).hostname).toBe(new URL(card.href).hostname);
       }
       if (card.kind === "paper") {
         expect(card.readDepth).toBeTruthy();
         expect(card.authors?.length).toBeGreaterThan(0);
         expect(card.venue).toBeTruthy();
+        expect(card.paperDetail?.scenario).toBeTruthy();
+        expect(card.paperDetail?.impact).toBeTruthy();
+        expect(card.paperDetail?.engineering).toBeTruthy();
+        expect(card.paperDetail?.designs.length).toBeGreaterThan(0);
+        for (const design of card.paperDetail?.designs ?? []) {
+          expect(design.title).toBeTruthy();
+          expect(design.mechanism).toBeTruthy();
+        }
       } else {
         expect(card.repository).toBeTruthy();
         expect(card.number).toBeGreaterThan(0);
@@ -288,6 +297,16 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(detail).toContain("Ascend 适用性依据");
     expect(detail).toContain("证据出处");
     expect(detail).toContain("原文数据摘要");
+    const paperDetail = render("/topics/speculative-decoding?view=analysis&problem=history&card=paper%3AWindowed-MTP");
+    expect(paperDetail).toContain("工程适用性");
+    expect(paperDetail).toContain("核心设计");
+    expect(paperDetail).toContain("21.9–30.6%");
+    expect(paperDetail).toContain("ring buffer 尚未上游");
+    expect(paperDetail).toContain("https://arxiv.org/html/2607.21535v2");
+    expect(paperDetail).toContain("原文复核");
+    const block = render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
+    expect(block).toContain("1.66%/+4.24%/+6.07%");
+    expect(block).toContain("温度0退化为逐token验证");
     expect(findSpecDecEntry("state-commit", "vllm-ascend#23193")?.card.status).toBe("已合并");
     expect(filterSpecDecProblems("pr", "Narrow the DFlash/DFlash2 draft block").flatMap(row => row.evidence).some(card => card.id === "vllm#66612")).toBe(true);
   });
