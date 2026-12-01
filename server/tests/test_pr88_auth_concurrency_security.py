@@ -431,7 +431,9 @@ def test_indexes_real_audit_plans_and_exact_table_contract(auth, monkeypatch):
             "wb_auth_" + name
             for name in (
                 "schema",
+                "local_credentials",
                 "members",
+                "local_credentials",
                 "sessions",
                 "oauth",
                 "invitations",

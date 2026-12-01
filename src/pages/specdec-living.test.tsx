@@ -6,7 +6,7 @@ import reviewedSurvey from "../../topics/speculative-decoding/survey.json";
 import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
 import TopicResearchReport from "./TopicResearchReport";
 import { validatedSurvey, readingSurvey } from "./topic-survey";
-import { specDecProblems, specDecBaselineSources } from "./specdec-analysis";
+import { specDecProblems, specDecBaselineSources, specDecRelevance } from "./specdec-analysis";
 import { specDecEvidence } from "./specdec-evidence";
 import { filterSpecDecProblems, findSpecDecEntry } from "./SpecDecAnalysis";
 
@@ -91,11 +91,11 @@ describe("SpecDec novice-to-research reading contract", () => {
       expect(analysis).toContain('id="sd-problem-'+id+'"');
     }
     expect(analysis).toContain("背景（痛点与场景）");
-    expect(analysis).toContain("相关工作与现有局限");
+    expect(analysis).toContain("现有工作与进展");
     expect(analysis).toContain("研究机会");
     const detail = render("/topics/speculative-decoding?view=analysis&problem=critical-path&card=vllm-ascend%2323657");
     expect(detail).toContain("优化方法");
-    expect(detail).toContain("收益与边界");
+    expect(detail).toContain("效果与边界");
     expect(detail).toContain("188.62");
     expect(detail).toContain('class="sd-evidence-dialog"');
     const evict = render("/topics/speculative-decoding?view=analysis&problem=distributed&card=paper%3AEVICT");
@@ -238,4 +238,141 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(validatedSurvey(stale)).toBeUndefined();
     expect(readingSurvey(stale)?.routes[0].id).toBe("route-0");
   });
+  it("preserves canonical cards and presents guideline-required metadata", () => {
+    const all = specDecProblems.flatMap(problem => problem.evidence);
+    const unique = new Map(all.map(card => [card.id, card]));
+    expect(specDecProblems.length).toBeGreaterThan(0);
+    expect(unique.size).toBe(Object.keys(specDecEvidence).length);
+    expect(new Set(specDecProblems.map(problem => problem.id)).size).toBe(specDecProblems.length);
+    for (const problem of specDecProblems) {
+      expect(new Set(problem.evidence.map(card => card.id)).size).toBe(problem.evidence.length);
+    }
+    for (const card of unique.values()) {
+      expect(card.fullTitle).toBeTruthy();
+      expect(card.review?.result).toBeTruthy();
+      expect(card.review?.conditions).toBeTruthy();
+      expect(card.review?.limits).toBeTruthy();
+      expect(card.evidenceRefs?.length).toBeGreaterThan(0);
+      for (const ref of card.evidenceRefs ?? []) {
+        expect(ref.section).toBeTruthy();
+        expect(ref.excerpt).toBeTruthy();
+        expect(ref.sourceUrl).toMatch(/^https:\/\//);
+        const originalHost = new URL(card.href).hostname;
+        const sourceHost = new URL(ref.sourceUrl).hostname;
+        if (ref.kind === "原文摘要镜像") {
+          const originalId = card.href.match(/\/abs\/([^/]+)$/)?.[1];
+          expect(originalId).toBeTruthy();
+          expect(new URL(ref.sourceUrl).pathname).toBe("/abs/" + originalId);
+          expect(["searcharxiv.org", "arxiv.cnoctave.top"]).toContain(sourceHost);
+        } else if (card.kind === "paper" && sourceHost === "arxiv.org" && originalHost !== sourceHost) {
+          const preprints: Record<string, string> = {
+            "paper:AdaServe": "2501.12162",
+            "paper:EAGLE-3": "2503.01840v1",
+            "paper:MagicDec": "2408.11049v3",
+            "paper:LongSpec": "2502.17421v1",
+            "paper:BanditSpec": "2505.15141v1",
+            "paper:CAST": "2510.26577v1",
+            "paper:DistillSpec": "2310.08461",
+            "paper:NanoSpec": "2605.26444v2",
+            "paper:SPEED-Bench": "2604.09557v2",
+            "paper:ECHO": "2604.09603v1",
+            "paper:MineDraft": "2603.18016v1",
+            "paper:Saguaro": "2603.03251v1",
+          };
+          const id = preprints[card.id!];
+          expect(id).toBeTruthy();
+          expect(["/abs/" + id, "/html/" + id]).toContain(new URL(ref.sourceUrl).pathname);
+        } else {
+          expect(sourceHost).toBe(originalHost);
+        }
+      }
+      if (card.kind === "paper") {
+        expect(card.readDepth).toBeTruthy();
+        expect(card.sourceReview?.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+        expect(card.sourceReview?.level).toBeTruthy();
+        expect(card.authors?.length).toBeGreaterThan(0);
+        expect(card.venue).toBeTruthy();
+        expect(card.paperDetail?.scenario).toBeTruthy();
+        expect(card.paperDetail?.impact).toBeTruthy();
+        expect(card.paperDetail?.engineering).toBeTruthy();
+        expect(card.paperDetail?.designs.length).toBeGreaterThan(0);
+        for (const design of card.paperDetail?.designs ?? []) {
+          expect(design.title).toBeTruthy();
+          expect(design.mechanism).toBeTruthy();
+        }
+      } else {
+        expect(card.repository).toBeTruthy();
+        expect(card.evidenceRefs?.some(ref => ref.kind === "原文数据摘要")).toBe(true);
+        expect(card.evidenceRefs?.some(ref => ref.section.startsWith("关键实现 diff"))).toBe(true);
+        expect(card.sourceReview?.level).toContain("关键实现diff");
+        expect(card.number).toBeGreaterThan(0);
+        expect(card.status).toBeTruthy();
+        expect(card.platform?.label).toBeTruthy();
+        expect(card.platform?.basis).toBeTruthy();
+        expect(card.checkedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      }
+    }
+    const shared = new Set(all.filter((card, i) => all.findIndex(other => other.id === card.id) !== i).map(card => card.id));
+    for (const problem of specDecProblems) {
+      for (const card of problem.evidence) {
+        if (shared.has(card.id)) expect(specDecRelevance[problem.id]?.[card.id!]).toBeTruthy();
+      }
+    }
+    const guide = render("/topics/speculative-decoding");
+    expect(guide).toContain("导引");
+    const analysis = render("/topics/speculative-decoding?view=analysis");
+    expect(analysis).toContain("推测采样的输出正确性与生成约束");
+    expect(analysis).toContain("标准线性精确推测采样已有成熟解决方法");
+    expect(analysis).toContain("Ascend A2 · 910B3");
+    expect(analysis).toContain("论文机制与实验");
+    const detail = render("/topics/speculative-decoding?view=analysis&problem=state-commit&card=vllm-ascend%2322548");
+    expect(detail).toContain("173.15");
+    expect(detail).toContain("2474.65");
+    expect(detail).toContain("实验条件");
+    expect(detail).toContain("Ascend 适用性依据");
+    expect(detail).toContain("证据出处");
+    expect(detail).toContain("原文数据摘要");
+    const paperDetail = render("/topics/speculative-decoding?view=analysis&problem=history&card=paper%3AWindowed-MTP");
+    expect(paperDetail).toContain("工程适用性");
+    expect(paperDetail).toContain("核心设计");
+    expect(paperDetail).toContain("21.9–30.6%");
+    expect(paperDetail).toContain("ring buffer 尚未上游");
+    expect(paperDetail).toContain("https://arxiv.org/html/2607.21535v2");
+    expect(paperDetail).toContain("原文复核");
+    const block = render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
+    expect(block).toContain("1.66%/+4.24%/+6.07%");
+    expect(block).toContain("温度0退化为逐token验证");
+    const rollout = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3AEfficientRollout");
+    expect(rollout).toContain("24.2%");
+    expect(rollout).toContain("15.6%");
+    expect(rollout).toContain("NeurIPS 2026");
+    const tune = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
+    expect(tune).toContain("正式 v2 全文");
+    expect(tune).toContain("https://arxiv.org/html/2610.38968v2");
+    expect(tune).toContain("1.3–1.9×");
+    expect(tune).not.toContain("原文摘要镜像");
+    const tree = render("/topics/speculative-decoding?view=analysis&problem=tree-verification&card=paper%3AD3Tree");
+    expect(tree).toContain("https://arxiv.org/html/2611.11371v1");
+    expect(tree).toContain("1.81×");
+    expect(tree).not.toContain("原文摘要镜像");
+    const expert = findSpecDecEntry("physical-budget", "paper:Expert Bytes / Best Draft Length")?.card;
+    expect(expert?.sourceReview?.level).toContain("Table 4");
+    expect(expert?.review?.limits).toContain("22.5%");
+    const hybrid = findSpecDecEntry("sampling-correctness", "paper:HybridSpec");
+    expect(hybrid?.problem.id).toBe("sampling-correctness");
+    expect(hybrid?.card.review?.limits).toContain("point-mass");
+    expect(findSpecDecEntry("sampling-correctness", "paper:D-cut")?.problem.id).toBe("sampling-correctness");
+    const fork = findSpecDecEntry("tree-verification", "paper:DForkTree")?.card;
+    expect(fork?.href).toBe("https://arxiv.org/abs/2611.12356v2");
+    expect(fork?.authors).toContain("Tianxiang Zhao");
+    expect(fork?.review?.result).toContain("置信区间含零");
+    expect(fork?.evidenceRefs?.every(ref => ref.sourceUrl === "https://arxiv.org/html/2611.12356v2")).toBe(true);
+    expect(filterSpecDecProblems("pr", "vllm#61589").flatMap(row => row.evidence).every(card => card.id === "vllm#61589")).toBe(true);
+    const lookahead = findSpecDecEntry("history", "vllm#61589")?.card;
+    expect(lookahead?.review?.result).toContain("9.09→12.43");
+    expect(findSpecDecEntry("distributed", "vllm#62769")?.card.review?.result).toContain("64–68μs");
+    expect(findSpecDecEntry("state-commit", "vllm-ascend#23193")?.card.status).toBe("已合并");
+    expect(filterSpecDecProblems("pr", "Narrow the DFlash/DFlash2 draft block").flatMap(row => row.evidence).some(card => card.id === "vllm#66612")).toBe(true);
+  });
+
 });

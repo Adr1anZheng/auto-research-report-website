@@ -23,11 +23,34 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .config import WorkbenchConfig, authentication_config
+from .report_release import LiveReportsManager
 from .runtime import InstanceLock
-from .security import RequestBoundary, error_response
+from .security import RequestBoundary, StaticCacheToken, error_response
 from .web import WorkbenchStaticFiles
 
 LOG = logging.getLogger(__name__)
+
+
+class _BoundaryFastAPI(FastAPI):
+    def __init__(self, *, boundary_config, static_token, **kwargs):
+        super().__init__(**kwargs)
+        self._boundary_config = boundary_config
+        self._static_token = static_token
+
+    def build_middleware_stack(self):
+        # ServerErrorMiddleware must send its 500 through the same final boundary.
+        return RequestBoundary(
+            super().build_middleware_stack(),
+            config=self._boundary_config,
+            static_token=self._static_token,
+        )
+
+
+async def _live_reports_loop(manager, interval):
+    while True:
+        await asyncio.sleep(interval)
+        if manager.needs_reload():
+            await asyncio.to_thread(manager.reload_if_changed)
 
 
 def _prepare_directory(config):
@@ -175,6 +198,7 @@ def create_app(
     engine_client=None,
     dispatcher_factory=None,
     clock=time,
+    live_reports_poll_interval=1.0,
 ):
     """Constructor injection is for controlled tests; no fake-identity environment mode exists."""
     from .auth import AuthSecurityMiddleware, require_admin
@@ -185,10 +209,19 @@ def create_app(
         raise ValueError(
             "auth must use the configured workbench origin and real session implementation"
         )
-    static = WorkbenchStaticFiles(config.web_dir) if config.web_dir is not None else None
+    if live_reports_poll_interval <= 0:
+        raise ValueError("live reports polling interval must be positive")
+    static_token = StaticCacheToken()
+    live_reports = None
+    static = (
+        WorkbenchStaticFiles(config.web_dir, cache_token=static_token)
+        if config.web_dir is not None
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(application):
+        nonlocal live_reports
         with InstanceLock(config.data_dir):
             _prepare_directory(config)
             auth, store, worker, research = _services(
@@ -221,9 +254,24 @@ def create_app(
             maintenance_task = asyncio.create_task(
                 _maintenance_loop(application, config, store, clock)
             )
+            reports_task = None
             try:
+                if config.reports_dir is not None:
+                    live_reports = LiveReportsManager(config.reports_dir)
+                    if static is not None:
+                        static.live_reports = live_reports
+                    await asyncio.to_thread(live_reports.reload_if_changed)
+                    reports_task = asyncio.create_task(
+                        _live_reports_loop(live_reports, live_reports_poll_interval)
+                    )
                 yield
             finally:
+                if reports_task is not None:
+                    reports_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await reports_task
+                if live_reports is not None:
+                    await asyncio.to_thread(live_reports.close)
                 maintenance_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await maintenance_task
@@ -231,7 +279,9 @@ def create_app(
                 application.state.workbench_auth = None
                 application.state.research_worker = None
 
-    application = FastAPI(
+    application = _BoundaryFastAPI(
+        boundary_config=config,
+        static_token=static_token,
         title="Private research workbench",
         version="4.0",
         docs_url=None,
@@ -265,7 +315,10 @@ def create_app(
 
     @application.get("/healthz")
     async def health():
-        return {"status": "ok", "service": "private-research-workbench"}
+        result = {"status": "ok", "service": "private-research-workbench"}
+        if live_reports is not None:
+            result["liveReports"] = live_reports.summary()
+        return result
 
     @application.get("/readyz")
     async def ready():
@@ -292,8 +345,7 @@ def create_app(
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         return {"status": "ready", "service": "private-research-workbench"}
 
-    @application.middleware("http")
-    async def generation_readiness(request, call_next):
+    async def generation_readiness(request):
         path = request.url.path.rstrip("/")
         if (
             (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
@@ -315,7 +367,18 @@ def create_app(
             or not _generation_storage_ready(config)
         ):
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
-        return await call_next(request)
+        return None
+
+    class GenerationReadinessMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                response = await generation_readiness(Request(scope))
+                if response is not None:
+                    return await response(scope, receive, send)
+            await self.app(scope, receive, send)
 
     @application.get("/api/admin/audit")
     def audit(
@@ -355,6 +418,6 @@ def create_app(
         return RedirectResponse("/#/research", status_code=303)
 
     application.add_middleware(AuthSecurityMiddleware, config=auth_config)
-    application.add_middleware(RequestBoundary, config=config)
+    application.add_middleware(GenerationReadinessMiddleware)
     base_routes = list(application.router.routes)
     return application

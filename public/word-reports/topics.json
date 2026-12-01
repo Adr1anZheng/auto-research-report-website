@@ -2997,26 +2997,68 @@
     {
       "counts": {
         "byLabel": {
-          "methods": 77,
-          "verification": 35,
+          "verification": 37,
+          "methods": 78,
           "runtime": 33
         },
         "byRepository": {
-          "vllm": 95,
-          "vllm-ascend": 50
+          "vllm-ascend": 53,
+          "vllm": 95
         },
         "manualExcluded": 0,
         "manualIncluded": 8,
-        "total": 145
+        "total": 148
       },
       "coverage": {
-        "days": 36,
+        "days": 40,
         "firstDay": "2026-10-22",
-        "lastDay": "2026-11-26",
-        "prs": 925
+        "lastDay": "2026-11-30",
+        "prs": 945
       },
       "description": "跟踪草稿模型、候选 token 生成与验证，以及推测解码的运行时适配。",
       "entries": [
+        {
+          "day": "2026-11-30",
+          "label": "verification",
+          "method": "rule",
+          "number": "A10",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "A5验证将FP32衰减和归一化键各写入BF16记录，新增一次舍入；提交读取已接受前缀并转FP32更新状态。仅所有层都有衰减记录时省原始门存储，A3保留原始记录与逐块提交。",
+          "title": "复用KDA验证的BF16衰减与归一化键记录以缩短提交耗时",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/22516",
+          "version": "37811da0baacf6c0f9fa992393903ea3ec23a582035e84311ea403d7a0b81658",
+          "workId": "github:vllm-project/vllm-ascend#22516"
+        },
+        {
+          "day": "2026-11-30",
+          "label": "verification",
+          "method": "rule",
+          "number": "A11",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "在模型执行器V2的DSpark验证步，为每个合格MoE层建共享专家池；保护行贡献前k专家，后缀行贡献可配置候选，以减少权重换入。默认关闭，须显式设置保护位置数和后缀候选数；含预填充或路由不兼容时保留原生路径。",
+          "title": "限制验证步激活专家数以减少权重换入停顿",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/21680",
+          "version": "37811da0baacf6c0f9fa992393903ea3ec23a582035e84311ea403d7a0b81658",
+          "workId": "github:vllm-project/vllm-ascend#21680"
+        },
+        {
+          "day": "2026-11-30",
+          "label": "methods",
+          "method": "rule",
+          "number": "A12",
+          "reason": "原日报推测解码章节候选（待一手核验）",
+          "repository": "vllm-ascend",
+          "stage": "speculative",
+          "summary": "映射存在时保留声明路径；仅目标启用旋转却缺条目时回退约定文件，可获隐藏维度时读取文件头校验矩阵形状并去重告警。缺文件或校验失败则告警、跳过对齐；调用方可关闭回退，恢复旧行为。",
+          "title": "回退解析QuaRot旋转矩阵以恢复草稿权重对齐",
+          "url": "https://github.com/vllm-project/vllm-ascend/pull/23439",
+          "version": "37811da0baacf6c0f9fa992393903ea3ec23a582035e84311ea403d7a0b81658",
+          "workId": "github:vllm-project/vllm-ascend#23439"
+        },
         {
           "day": "2026-11-24",
           "label": "methods",

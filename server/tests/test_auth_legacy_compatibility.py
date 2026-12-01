@@ -132,10 +132,26 @@ def test_initialization_keeps_every_old_row_table_and_user_version(legacy):
     database = legacy[0]
     before = rows(database)
     installed(legacy)
-    assert rows(database) == before
+    after = rows(database)
+    assert after.pop("wb_auth_local_credentials") == []
+    assert after.pop("wb_auth_schema") == [(3,)]
+    before.pop("wb_auth_schema")
+    old_members = before.pop("wb_auth_members")
+    after.pop("wb_auth_members")
+    assert after == before
     with sqlite3.connect(database) as connection:
+        assert (
+            connection.execute(
+                "SELECT user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at FROM wb_auth_members ORDER BY rowid"
+            ).fetchall()
+            == old_members
+        )
+        assert connection.execute(
+            "SELECT auth_provider,username,display_name FROM wb_auth_members ORDER BY rowid"
+        ).fetchall() == [("github", row[2], row[2]) for row in old_members]
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("PRAGMA user_version").fetchone() == (42,)
-        assert connection.execute("SELECT version FROM wb_auth_schema").fetchall() == [(1,)]
+        assert connection.execute("SELECT version FROM wb_auth_schema").fetchall() == [(3,)]
 
 
 @pytest.mark.parametrize("token_name", ["alice_one", "alice_two"])

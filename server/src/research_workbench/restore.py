@@ -20,6 +20,9 @@ from .runtime import InstanceLock
 TRANSIENT_TABLES = ("wb_auth_sessions", "wb_auth_oauth", "wb_auth_invitations", "wb_auth_notices")
 MEMBER_COLUMNS = (
     "user_id",
+    "auth_provider",
+    "username",
+    "display_name",
     "github_id",
     "github_login",
     "is_admin",
@@ -240,6 +243,8 @@ def stage_restore(
             restored,
         ):
             source.backup(restored)
+        # Upgrade only the disposable destination before reconciling current identities.
+        AuthStore(destination, clock=clock).initialize()
         with (
             read_only_database(current) as latest,
             closing(sqlite3.connect(destination)) as restored,
@@ -253,12 +258,33 @@ def stage_restore(
                     "remote execution mappings changed; reconcile before restore promotion"
                 )
             members = _rows(latest, "wb_auth_members")
+            credentials = (
+                _rows(latest, "wb_auth_local_credentials")
+                if latest.execute("PRAGMA table_info(wb_auth_local_credentials)").fetchone()
+                else []
+            )
+            credential_names = {row["user_id"]: row["username"] for row in credentials}
+            for row in members:
+                row.setdefault("auth_provider", row.get("auth_kind", "github"))
+                name = row["github_login"]
+                if row["auth_provider"] == "local":
+                    name = credential_names.get(row["user_id"], name)
+                    row.update(github_id=None, github_login="")
+                row.setdefault("username", name)
+                row.setdefault("display_name", name)
             old_members = _rows(restored, "wb_auth_members")
             by_user = {row["user_id"]: row for row in members}
-            by_github = {row["github_id"]: row for row in members}
+            by_github = {row["github_id"]: row for row in members if row["github_id"] is not None}
             for row in old_members:
                 known = by_user.get(row["user_id"])
-                if known and known["github_id"] != row["github_id"]:
+                if known and (
+                    known["github_id"] != row["github_id"]
+                    or known["auth_provider"] != row["auth_provider"]
+                    or (
+                        row["auth_provider"] == "local"
+                        and known["username"].lower() != row["username"].lower()
+                    )
+                ):
                     raise ValueError("stable identity mismatch in restore state")
                 github = by_github.get(row["github_id"])
                 if github and github["user_id"] != row["user_id"]:
@@ -287,6 +313,20 @@ def stage_restore(
                 else:
                     restored.execute(
                         f"INSERT INTO wb_auth_members ({columns}) VALUES ({placeholders})", values
+                    )
+            # Never resurrect a password, old lockout state or a removed credential.
+            # Latest credentials are authoritative; absent old users stay disabled.
+            restored.execute("DELETE FROM wb_auth_local_credentials")
+            if latest.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_auth_local_credentials'"
+            ).fetchone():
+                for credential in credentials:
+                    credential.setdefault("failed_attempts", 0)
+                    credential.setdefault("locked_until", None)
+                    columns = ",".join(credential)
+                    restored.execute(
+                        f"INSERT INTO wb_auth_local_credentials ({columns}) VALUES ({','.join('?' for _ in credential)})",
+                        list(credential.values()),
                     )
             for table in TRANSIENT_TABLES:
                 restored.execute(f"DELETE FROM {table}")

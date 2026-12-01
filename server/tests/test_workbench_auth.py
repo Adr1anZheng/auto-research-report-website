@@ -768,12 +768,12 @@ def test_future_auth_schema_is_rejected_before_any_database_changes(tmp_path):
     path = tmp_path / "future.sqlite3"
     with sqlite3.connect(path) as connection:
         connection.execute("CREATE TABLE wb_auth_schema(version INTEGER PRIMARY KEY)")
-        connection.execute("INSERT INTO wb_auth_schema VALUES (2)")
+        connection.execute("INSERT INTO wb_auth_schema VALUES (4)")
     store = AuthStore(path)
     with pytest.raises(ValueError):
         store.initialize()
     with store.connection() as connection:
-        assert connection.execute("SELECT version FROM wb_auth_schema").fetchall() == [(2,)]
+        assert connection.execute("SELECT version FROM wb_auth_schema").fetchall() == [(4,)]
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall() == [("wb_auth_schema",)]
@@ -824,8 +824,12 @@ def test_member_list_pagination_has_no_private_columns(setup):
     second = admin.get("/api/admin/members?limit=1&offset=1").json()
     assert first["members"][0]["user_id"] != second["members"][0]["user_id"]
     allowed = {
+        "auth_provider",
+        "username",
+        "display_name",
         "user_id",
         "github_id",
+        "auth_kind",
         "github_login",
         "is_admin",
         "status",

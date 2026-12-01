@@ -17,6 +17,7 @@ export function DirectionPie({
   focus: DirectionKey | null;
   onFocus: (key: DirectionKey | null) => void;
 }) {
+  const selected = stats.directions.find((direction) => direction.key === focus);
   let offset = 0;
   const slices = stats.directions
     .filter((d) => d.count > 0)
@@ -40,6 +41,7 @@ export function DirectionPie({
             <svg
               viewBox="0 0 160 160"
               role="img"
+              focusable="false"
               aria-label={slices
                 .map(
                   (s) =>
@@ -69,8 +71,7 @@ export function DirectionPie({
                   strokeDashoffset={-s.offset}
                   transform="rotate(-90 80 80)"
                   opacity={focus && focus !== s.key ? 0.4 : 1}
-                  onClick={() => onFocus(focus === s.key ? null : s.key)}
-                  style={{ cursor: "pointer" }}
+                  data-direction={s.key}
                 >
                   <title>
                     {s.label}：{s.count} 个（{percent(s.share)}）
@@ -78,14 +79,15 @@ export function DirectionPie({
                 </circle>
               ))}
             </svg>
-            <div className="donut-label">
-              <strong>{stats.total}</strong>
-              <span>累计真实 PR</span>
+            <div className="donut-label" role="status">
+              <strong>{selected ? percent(selected.share) : stats.total}</strong>
+              <span>{selected ? `${selected.count} / ${stats.total} 个 PR` : "累计真实 PR"}</span>
             </div>
           </div>
           <div className="direction-pie-legend">
             {slices.map((s) => (
               <button
+                type="button"
                 key={s.key}
                 className={focus === s.key ? "selected" : ""}
                 aria-pressed={focus === s.key}
@@ -109,7 +111,7 @@ export function DirectionPie({
         <div className="chart-no-data">所选范围暂无真实 PR。</div>
       )}
       <p className="chart-footnote">
-        点击方向查看对应
+        点击右侧图例查看对应
         PR；待审核记录包含在内，待分类和分类不一致也保留在分母中。
       </p>
     </section>

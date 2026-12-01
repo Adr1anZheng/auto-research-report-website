@@ -27,6 +27,7 @@ EXPECTED_WEBSITE_TABLES = CATALOG_TABLES | frozenset(
         "wb_auth_invitations",
         "wb_auth_notices",
         "wb_auth_audit",
+        "wb_auth_local_credentials",
         "wb_research_meta",
         "wb_research_studies",
         "wb_research_jobs",
@@ -37,6 +38,17 @@ EXPECTED_WEBSITE_TABLES = CATALOG_TABLES | frozenset(
         "wb_research_deliveries",
     }
 )
+WORKSPACE_TABLES = frozenset(
+    {
+        "wb_workspace_meta",
+        "wb_research_independent_roots",
+        "wb_research_conversations",
+        "wb_research_conversation_jobs",
+    }
+)
+LEGACY_WEBSITE_TABLES = EXPECTED_WEBSITE_TABLES
+EXPECTED_WEBSITE_TABLES = EXPECTED_WEBSITE_TABLES | WORKSPACE_TABLES
+OPTIONAL_PRE_LOCAL_AUTH_TABLES = frozenset({"wb_auth_local_credentials"})
 OWNER_ARCHIVES = "/api/research/archives"
 ADMIN_RECORDS = "/api/admin/research/records"
 ADMIN_REPORTS = "/api/admin/research/reports"
@@ -81,7 +93,12 @@ def require_archive_schema(database, *, website=False):
             or not CATALOG_TABLES <= tables
             or website
             and {name for name in tables if not name.startswith("sqlite_")}
-            != EXPECTED_WEBSITE_TABLES
+            not in (
+                EXPECTED_WEBSITE_TABLES,
+                EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+                LEGACY_WEBSITE_TABLES,
+                LEGACY_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+            )
         ):
             raise ArchiveMigrationRequired("explicit offline archive migration is required")
     return ARCHIVE_SCHEMA_VERSION

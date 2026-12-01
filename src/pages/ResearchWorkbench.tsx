@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Github, ShieldCheck } from "lucide-react";
 import { Notice } from "./workbench-ui";
 import { useWorkbenchSession } from "./WorkbenchSession";
-import { adminLocation, archivesLocation, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
+import { adminLocation, archivesLocation, safeResearchContext, safeNextPath, loginRouteFor, registerRouteFor, githubLoginHref } from "./workbench-navigation";
 import type { Session, WorkbenchApi } from "./workbench-api";
 import WorkbenchWorkspace from "./WorkbenchWorkspace";
 import WorkbenchAdmin from "./WorkbenchAdmin";
@@ -15,16 +15,16 @@ export default function ResearchWorkbench() {
   const admin = location.pathname === adminLocation, archives = location.pathname === archivesLocation;
   if (!state) return <div className="workbench"><Notice>正在确认登录状态…</Notice></div>;
   const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch, rememberResearch } = state;
-  const returnTo = siteLoginReturn(location.pathname, location.search);
+  const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
     <header><span className="wb-eyebrow"><ShieldCheck size={16} />个人研究工作台</span><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
       <p>{admin ? "请先登录，只有管理员可以访问管理后台。" : "在一项研究中持续生成报告，旧报告和生成记录分别保留。"}</p></header>
     {checking ? <Notice>正在确认登录状态…</Notice> : <>
       {message && <Notice>{message}</Notice>}
       {logoutRetry !== null ? <button className="wb-primary" onClick={() => void logout(logoutRetry)}>重试退出</button>
-        : <a className="wb-button wb-primary" href={`/auth/github/login?${new URLSearchParams({ return_to: returnTo })}`}><Github size={18} />使用 GitHub 登录</a>}
+        : <div className="wb-actions"><Link className="wb-button wb-primary" to={loginRouteFor(location.pathname, location.search)}>前往登录</Link><Link className="wb-button" to={registerRouteFor(safeNext)}>注册新账号</Link><a className="wb-button" href={githubLoginHref(safeNext)}><Github size={17} aria-hidden="true" />使用 GitHub 账号登录</a></div>}
       {checkError && <Notice error><p>{checkError}</p><button disabled={validating} onClick={() => void checkSession()}>{validating ? "正在检查…" : "重试"}</button></Notice>}
-      <p className="wb-muted">研究查询须由管理员开通，访客无权限使用。</p>
+      <p className="wb-muted">开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。</p>
       {admin && <Link className="wb-button" to="/research">返回我的研究</Link>}
     </>}
   </section>;
@@ -57,7 +57,7 @@ function SignedWorkbench({ api, session, available, research, openResearch, onAr
   const search = admin || archives ? context.path.slice(context.path.indexOf("?") < 0 ? context.path.length : context.path.indexOf("?")) : location.search;
   return <>
     {(visitedResearch || (!admin && !archives)) && <div hidden={admin || archives} data-workbench-view="research">
-      <WorkbenchWorkspace api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />
+      <WorkbenchWorkspace ownerId={session.member.user_id} api={api} available={available} researchSearch={search} onNavigate={openResearch} onArchives={onArchives} deletedReports={deletedReports} onReportDeleted={id => setDeletedReports(old => new Set([...old, id]))} />
     </div>}
     {archives && <header className="wb-top wb-admin-heading"><div><span className="wb-eyebrow">个人研究工作台</span><h1>已归档报告</h1></div><Link className="wb-button" to={context.path} state={{ researchRestore: context }}>返回我的研究</Link></header>}
     {(visitedArchives || archives) && <div hidden={!archives} data-workbench-view="archives"><WorkbenchArchives api={api} available={available && archives} onDeleteConfirmed={id => setDeletedReports(old => new Set([...old, id]))} /></div>}

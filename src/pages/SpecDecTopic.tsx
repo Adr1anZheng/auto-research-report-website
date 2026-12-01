@@ -13,7 +13,7 @@ import { specDecEvidence } from "./specdec-evidence";
 const title = "Speculative Decoding";
 const path = "/topics/speculative-decoding";
 const sections = [
-  { id: "guide", label: "机制模型", search: "" },
+  { id: "guide", label: "导引", search: "" },
   { id: "analysis", label: "专题剖析", search: "view=analysis" },
 ] as const;
 
@@ -21,9 +21,9 @@ export function SpecDecTopicCard({ topic }: { topic: Topic }) {
   return (
     <TopicDirectoryCard
       title={title}
-      description="从推测解码机制与真实运行时出发，剖析动态预算、合法状态、长历史、多卡 Serving、候选几何及草稿协同设计。"
+      description="从导引理解推测解码与真实运行时，再按技术问题梳理已有方法、工程进展及适用边界。"
       path={path}
-      summary={`${specDecProblems.length} 个研究问题 · ${Object.values(specDecEvidence).filter(card=>card.kind==="pr").length} 条精读 PR`}
+      summary={`${specDecProblems.length} 个技术问题 · ${Object.values(specDecEvidence).filter(card=>card.kind==="pr").length} 条工程 PR`}
       detail={`${Object.values(specDecEvidence).filter(card=>card.kind==="paper").length} 篇论文 · ${topic.entries.length} 条历史社区 PR 线索`}
       repositories={topic.counts.byRepository}
       sections={sections}

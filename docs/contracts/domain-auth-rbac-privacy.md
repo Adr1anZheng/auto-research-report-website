@@ -9,8 +9,8 @@ Personal Agent 是 Phase 2 接口，不代表当前服务已支持。
 
 | 面 | 固定入口与构建 | 允许职责 / 禁止事项 |
 | --- | --- | --- |
-| Public static site | `https://lab.sage.org.ai/auto-research-report-website/`；纯 GitHub Pages；`VITE_WORKBENCH_MODE=public` | 公共日报/专题/MOD；只通过 `VITE_WORKBENCH_ORIGIN` 链接到固定工作台；零 secret、零工作台 Cookie/会话调用、零 tunnel discovery |
-| Private workbench | 独立固定 HTTPS 子域，例如 `https://workbench.sage.org.ai/`（示例，实际值由部署配置冻结） | Named Cloudflare Tunnel -> Website loopback；同源 SPA、GitHub OAuth callback、浏览器 API、未来 Personal Agent SSE |
+| Public archive mirror | `https://lab.sage.org.ai/auto-research-report-website/`；GitHub Pages 公开档案镜像；`VITE_WORKBENCH_MODE=public` | 公共日报/专题/MOD；只通过 `VITE_WORKBENCH_ORIGIN` 链接到固定工作台；零 secret、零工作台 Cookie/会话调用、零 tunnel discovery |
+| Main site / workbench | [https://workbench.sage.org.ai/](https://workbench.sage.org.ai/)；当前主站与研究工作台，使用根路径 `/` | Named Cloudflare Tunnel -> Website loopback；同源 SPA、GitHub OAuth callback、浏览器 API、未来 Personal Agent SSE |
 | Internal engine | 本仓库 `engine/src/research_execution` 的独立 loopback listener；不在 tunnel ingress 中 | 只接收 Website 的 Internal Execution Protocol v1；零浏览器认证/CORS/直接访问 |
 
 私人 SPA 必须来自已校验 `workbench-release.json` 的独立构建：

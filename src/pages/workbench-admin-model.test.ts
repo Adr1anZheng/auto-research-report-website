@@ -1,6 +1,52 @@
 import { describe, expect, it } from "vitest";
-import { auditAction, auditActor, auditResult, auditTarget, beijingDay, durationText, identityText, queueOrder } from "./workbench-admin-model";
+import { auditActions, auditAction, auditActor, auditResult, auditTarget, auditFilterValues, emptyAuditFilters, beijingDay, durationText, identityText, queueOrder, systemEvent } from "./workbench-admin-model";
 describe("management semantics", () => {
+  it("preserves local identity and local authentication audit semantics", () => {
+    expect(identityText("local-id", null, "Alice.dev_1")).toBe("Alice.dev_1");
+    expect(identityText(undefined, null, "Alice.dev_1")).toBe("未记录");
+    expect(identityText("gh-id", "octocat", "Alice")).toBe("@octocat");
+    const event = { action: "auth.local.login", actorUserId: "local-id", actorGithubLogin: null, actorUsername: "Alice.dev_1", targetUserId: "other", targetGithubLogin: null, targetUsername: "Bob.dev_2", result: "ok" };
+    expect(auditActor(event)).toBe("Alice.dev_1"); expect(auditTarget(event).member).toBe("Bob.dev_2"); expect(auditResult(event)).toBe("已登录");
+    for (const result of ["invalid_credentials", "account_locked", "username_taken", "rate_limited"]) expect(auditResult({ ...event, result })).not.toBe("结果未识别");
+    expect(auditFilterValues({ ...emptyAuditFilters, actor: "Alice.dev_1", target: "Bob.dev_2" })).toMatchObject({ actor: "Alice.dev_1", target: "Bob.dev_2" });
+    expect(() => auditFilterValues({ ...emptyAuditFilters, actor: "bad/name" })).toThrow("请输入有效的用户名或成员编号，执行人也可填系统。");
+  });
+  it.each([
+    ["local_admin.provision", "创建本地管理员", "已完成"],
+    ["local_admin.bootstrap", "初始化本地管理员", "已完成"],
+    ["local_admin.rotate_password", "轮换本地管理员密码", "已完成"],
+    ["local_admin.disable", "停用本地管理员", "已完成"],
+    ["auth.local.register", "本地账号注册", "已注册"],
+    ["auth.local.login", "本地账号登录", "已登录"],
+    ["local.login", "本地管理员登录（历史）", "已登录"],
+    ["login", "账号登录", "已登录"],
+  ])("maps backend action %s and its successful results exactly", (action, label, result) => {
+    expect(auditAction({ action })).toBe(label);
+    expect(auditFilterValues({ ...emptyAuditFilters, action }).action).toBe(action);
+    for (const success of ["ok", "accepted", "success", "saved", "complete"]) expect(auditResult({ action, result: success })).toBe(result);
+  });
+  it("gives all local and CLI audit actions distinct option labels", () => {
+    const actions = ["auth.local.register", "auth.local.login", "local.login", "local_admin.provision", "local_admin.bootstrap", "local_admin.rotate_password", "local_admin.disable"];
+    const labels = actions.map(action => auditActions[action]);
+    expect(new Set(labels).size).toBe(actions.length);
+    for (const label of labels) expect(Object.values(auditActions).filter(value => value === label)).toHaveLength(1);
+  });
+  it.each([["local_disabled", "本地账号已停用"], ["admin_required", "需要管理员权限"]])("maps rejected local authentication result %s", (result, label) => {
+    for (const action of ["auth.local.login", "local.login"]) expect(auditResult({ action, result })).toBe(label);
+  });
+  it.each(["auth.local.admin_bootstrap", "local.register"])("excludes nonexistent audit filter alias %s", action => {
+    expect(auditActions).not.toHaveProperty(action);
+    expect(Object.keys(auditActions)).not.toContain(action);
+    expect(auditAction({ action })).toBe("未识别的操作");
+    expect(() => auditFilterValues({ ...emptyAuditFilters, action })).toThrow("请选择有效的操作类型。");
+  });
+  it.each(["administrator.bootstrap", "local_admin.provision", "local_admin.bootstrap", "local_admin.rotate_password", "local_admin.disable", "job.complete", "job.fail"])("recognizes system action %s while respecting explicit actors", action => {
+    expect(systemEvent({ action })).toBe(true); expect(auditActor({ action })).toBe("系统");
+    expect(systemEvent({ action, actorType: "member" })).toBe(false);
+    expect(systemEvent({ action, actorType: "unknown" })).toBe(false);
+    expect(systemEvent({ action: "auth.local.login", actorType: "system" })).toBe(true);
+    expect(systemEvent({ action: "auth.local.register" })).toBe(false);
+  });
   it("uses the Beijing acceptance day across the UTC midnight boundary", () => {
     expect(beijingDay(Date.parse("2026-11-28T15:59:59Z"))).toBe("2026-11-28");
     expect(beijingDay(Date.parse("2026-11-28T16:00:00Z"))).toBe("2026-11-29");

@@ -74,6 +74,19 @@ svg {
   flex-shrink: 0;
 }
 
+/* Pointer focus must not draw the browser's rectangular SVG bounding box. */
+svg:focus:not(:focus-visible),
+svg *:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Keyboard fallback; interactive charts can highlight their own shapes instead. */
+svg:focus-visible,
+svg *:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 3px;
+}
+
 p {
   line-height: 1.78;
 }

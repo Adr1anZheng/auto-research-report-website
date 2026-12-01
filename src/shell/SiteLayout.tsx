@@ -16,10 +16,19 @@ import {
 } from "lucide-react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
+import { workbenchEntry } from "../pages/workbench-api";
 import CommandSearchModal from "./CommandSearchModal";
 import ResearchAssistant from "./ResearchAssistant";
 import "./shell.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
+
+function getPublicMirrorOrigin(): { href: string; host: string } | undefined {
+  if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return undefined;
+  const entry = workbenchEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
+  if (!entry) return undefined;
+  const url = new URL(entry);
+  return { href: `${url.origin}/`, host: url.host };
+}
 
 function getInitialTheme(): "light" | "dark" {
   if (typeof document === "undefined") return "light";
@@ -54,6 +63,7 @@ export default function SiteLayout({
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
+  const mirrorOrigin = getPublicMirrorOrigin();
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -110,6 +120,16 @@ export default function SiteLayout({
       >
         跳到正文
       </a>
+
+      {mirrorOrigin && (
+        <div className="site-mirror-banner" role="note" aria-label="公开档案镜像提示">
+          <div className="site-mirror-banner-inner">
+            此页为公开档案镜像。最新日报与研究工作台请访问{" "}
+            <a className="site-mirror-link" href={mirrorOrigin.href} target="_blank" rel="noopener noreferrer">{mirrorOrigin.host}<ArrowUpRight size={13} aria-hidden /></a>
+            。
+          </div>
+        </div>
+      )}
 
       <header className="site-header">
         <div className="site-header-inner">
@@ -321,7 +341,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden || privateResearch} />
+      <ResearchAssistant hidden={assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
     </div>
   );
 }

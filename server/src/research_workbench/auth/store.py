@@ -3,6 +3,7 @@
 import secrets
 import sqlite3
 from contextlib import contextmanager
+from math import ceil
 from pathlib import Path
 from time import time
 from uuid import uuid4
@@ -10,13 +11,18 @@ from uuid import uuid4
 from .models import AuthError, CurrentMember
 from .security import fingerprint
 
+AUTH_SCHEMA_VERSION = 3
+
 MEMBER_COLUMNS = (
-    "user_id, github_id, github_login, is_admin, status, daily_generation_limit, active_job_limit"
+    "user_id, github_id, github_login, is_admin, status, daily_generation_limit, active_job_limit, "
+    "auth_provider, username, display_name"
 )
 
 
 def _member(row):
-    return CurrentMember(*row[:3], bool(row[3]), *row[4:7])
+    return CurrentMember(
+        row[0], row[1], row[2] if row[7] == "github" else None, bool(row[3]), *row[4:10]
+    )
 
 
 class AuthStore:
@@ -51,29 +57,102 @@ class AuthStore:
     def initialize(self):
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as connection:
-            existing_schema = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_auth_schema'"
-            ).fetchone()
-            if existing_schema and connection.execute(
-                "SELECT version FROM wb_auth_schema ORDER BY version"
-            ).fetchall() != [(1,)]:
-                raise ValueError("unsupported auth schema version")
+
+            def version():
+                exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_auth_schema'"
+                ).fetchone()
+                versions = (
+                    connection.execute(
+                        "SELECT version FROM wb_auth_schema ORDER BY version"
+                    ).fetchall()
+                    if exists
+                    else None
+                )
+                if versions not in (None, [(1,)], [(2,)], [(3,)]):
+                    raise ValueError("unsupported auth schema version")
+                return versions
+
+            if version() == [(3,)]:
+                return  # An initialized v3 database is a persistent no-op.
             if connection.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                 connection.execute("PRAGMA journal_mode=WAL")
-            connection.executescript("""
-                BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS wb_auth_schema (version INTEGER PRIMARY KEY);
-                INSERT OR IGNORE INTO wb_auth_schema VALUES (1);
-                CREATE TABLE IF NOT EXISTS wb_auth_members (
+            # SQLite requires this outside the transaction. Never rename the old parent:
+            # child FK definitions must keep referring to wb_auth_members throughout.
+            connection.execute("PRAGMA foreign_keys=OFF")
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                previous = version()  # Re-check after acquiring the writer lock.
+                if previous == [(3,)]:
+                    connection.rollback()
+                    return
+                if previous in ([(1,)], [(2,)]):
+                    connection.execute("""CREATE TABLE wb_auth_members_v3 (
                     user_id TEXT PRIMARY KEY,
-                    github_id INTEGER NOT NULL UNIQUE CHECK(github_id > 0),
-                    github_login TEXT NOT NULL,
+                    auth_provider TEXT NOT NULL DEFAULT 'github' CHECK(auth_provider IN ('github','local')),
+                    github_id INTEGER CHECK(github_id IS NULL OR github_id > 0),
+                    github_login TEXT NOT NULL DEFAULT '',
+                    username TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
                     is_admin INTEGER NOT NULL CHECK(is_admin IN (0,1)),
                     status TEXT NOT NULL CHECK(status IN ('active','disabled')),
                     daily_generation_limit INTEGER NOT NULL CHECK(daily_generation_limit BETWEEN 0 AND 100000),
                     active_job_limit INTEGER NOT NULL CHECK(active_job_limit BETWEEN 1 AND 100),
                     created_at REAL NOT NULL,
-                    last_login_at REAL
+                    last_login_at REAL,
+                    CHECK((auth_provider='github' AND github_id IS NOT NULL AND github_id > 0) OR
+                          (auth_provider='local' AND github_id IS NULL))
+                )""")
+                    if previous == [(1,)]:
+                        projection = (
+                            "user_id,'github',github_id,github_login,github_login,github_login"
+                        )
+                    else:
+                        local_name = "COALESCE((SELECT c.username FROM wb_auth_local_credentials c WHERE c.user_id=m.user_id),m.github_login)"
+                        name = (
+                            f"CASE WHEN auth_kind='local' THEN {local_name} ELSE github_login END"
+                        )
+                        projection = (
+                            "user_id,auth_kind,CASE WHEN auth_kind='local' THEN NULL ELSE github_id END,"
+                            "CASE WHEN auth_kind='local' THEN '' ELSE github_login END,"
+                            f"{name},{name}"
+                        )
+                    connection.execute(
+                        "INSERT INTO wb_auth_members_v3 "
+                        "(user_id,auth_provider,github_id,github_login,username,display_name,"
+                        "is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) "
+                        f"SELECT {projection},is_admin,status,daily_generation_limit,active_job_limit,"
+                        "created_at,last_login_at FROM wb_auth_members m"
+                    )
+                    if previous == [(2,)]:
+                        connection.execute(
+                            "ALTER TABLE wb_auth_local_credentials ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts >= 0)"
+                        )
+                        connection.execute(
+                            "ALTER TABLE wb_auth_local_credentials ADD COLUMN locked_until REAL"
+                        )
+                    connection.execute("DROP TABLE wb_auth_members")
+                    connection.execute("ALTER TABLE wb_auth_members_v3 RENAME TO wb_auth_members")
+                    connection.execute("UPDATE wb_auth_schema SET version=3")
+                schema = """
+
+                CREATE TABLE IF NOT EXISTS wb_auth_schema (version INTEGER PRIMARY KEY);
+                INSERT OR IGNORE INTO wb_auth_schema VALUES (3);
+                CREATE TABLE IF NOT EXISTS wb_auth_members (
+                    user_id TEXT PRIMARY KEY,
+                    auth_provider TEXT NOT NULL DEFAULT 'github' CHECK(auth_provider IN ('github','local')),
+                    github_id INTEGER CHECK(github_id IS NULL OR github_id > 0),
+                    github_login TEXT NOT NULL DEFAULT '',
+                    username TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    is_admin INTEGER NOT NULL CHECK(is_admin IN (0,1)),
+                    status TEXT NOT NULL CHECK(status IN ('active','disabled')),
+                    daily_generation_limit INTEGER NOT NULL CHECK(daily_generation_limit BETWEEN 0 AND 100000),
+                    active_job_limit INTEGER NOT NULL CHECK(active_job_limit BETWEEN 1 AND 100),
+                    created_at REAL NOT NULL,
+                    last_login_at REAL,
+                    CHECK((auth_provider='github' AND github_id IS NOT NULL AND github_id > 0) OR
+                          (auth_provider='local' AND github_id IS NULL))
                 );
                 CREATE TABLE IF NOT EXISTS wb_auth_sessions (
                     token_hash TEXT PRIMARY KEY,
@@ -117,12 +196,35 @@ class AuthStore:
                 CREATE INDEX IF NOT EXISTS wb_auth_members_login_nocase ON wb_auth_members(github_login COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS wb_auth_audit_created_event ON wb_auth_audit(created_at DESC, event_id);
                 CREATE INDEX IF NOT EXISTS wb_auth_audit_action_created ON wb_auth_audit(action, created_at DESC, event_id);
-                COMMIT;
-            """)
-            if connection.execute(
-                "SELECT version FROM wb_auth_schema ORDER BY version"
-            ).fetchall() != [(1,)]:
-                raise ValueError("unsupported auth schema version")
+
+
+                CREATE UNIQUE INDEX IF NOT EXISTS wb_auth_members_github_id_unique ON wb_auth_members(github_id) WHERE github_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS wb_auth_members_username_nocase ON wb_auth_members(username COLLATE NOCASE);
+                CREATE TABLE IF NOT EXISTS wb_auth_local_credentials (
+                    user_id TEXT PRIMARY KEY REFERENCES wb_auth_members(user_id) ON DELETE CASCADE,
+                    username TEXT NOT NULL,
+                    username_norm TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    password_rotated_at REAL NOT NULL,
+                    disabled_at REAL,
+                    failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK(failed_attempts >= 0),
+                    locked_until REAL
+                );
+                """
+                # executescript would implicitly commit the migration before its FK check.
+                for statement in schema.split(";"):
+                    if statement.strip():
+                        connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchall():
+                    raise ValueError("auth migration foreign key check failed")
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+            finally:
+                connection.execute("PRAGMA foreign_keys=ON")
 
     def _audit(self, connection, actor, action, target=None, result="success"):
         connection.execute(
@@ -136,7 +238,7 @@ class AuthStore:
             raise AuthError(503, "auth_unavailable", "登录服务尚未配置完成，请联系管理员。")
         with self.transaction() as connection:
             admins = connection.execute(
-                "SELECT github_id FROM wb_auth_members WHERE is_admin=1"
+                "SELECT github_id FROM wb_auth_members WHERE is_admin=1 AND github_id IS NOT NULL"
             ).fetchall()
             if admins:
                 if (config.bootstrap_github_id,) not in admins:
@@ -152,7 +254,7 @@ class AuthStore:
                 raise ValueError("bootstrap administrator conflicts with an existing member")
             user_id = str(uuid4())
             connection.execute(
-                "INSERT INTO wb_auth_members VALUES (?,?,?,1,'active',?,?,?,NULL)",
+                "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) VALUES (?,?,?,1,'active',?,?,?,NULL)",
                 (
                     user_id,
                     config.bootstrap_github_id,
@@ -245,8 +347,14 @@ class AuthStore:
                 )
             else:
                 connection.execute(
-                    "UPDATE wb_auth_members SET github_login=?,last_login_at=? WHERE user_id=?",
-                    (identity.github_login, now, row[0]),
+                    "UPDATE wb_auth_members SET github_login=?,username=?,display_name=?,last_login_at=? WHERE user_id=?",
+                    (
+                        identity.github_login,
+                        identity.github_login,
+                        identity.github_login,
+                        now,
+                        row[0],
+                    ),
                 )
                 connection.execute("DELETE FROM wb_auth_sessions WHERE expires_at<=?", (now,))
                 connection.execute(
@@ -265,6 +373,156 @@ class AuthStore:
                         fingerprint(previous_token),
                     ),
                 )
+        if error is not None:
+            raise error
+        return token
+
+    def _insert_session(self, connection, user_id, absolute_seconds, previous_token=None):
+        token, now = secrets.token_urlsafe(32), self.clock()
+        connection.execute("DELETE FROM wb_auth_sessions WHERE expires_at<=?", (now,))
+        connection.execute(
+            "INSERT INTO wb_auth_sessions VALUES (?,?,?,?,?,NULL,NULL)",
+            (fingerprint(token), user_id, now, now, now + absolute_seconds),
+        )
+        if previous_token:
+            self._replace_session(connection, previous_token, "session_replaced")
+        return token
+
+    def create_session_for_user(self, user_id, absolute_seconds):
+        """Internal offline permission probe; never an HTTP credential bypass."""
+        with self.transaction() as connection:
+            self.require_active_member(user_id, connection=connection)
+            connection.execute(
+                "UPDATE wb_auth_members SET last_login_at=? WHERE user_id=?",
+                (self.clock(), user_id),
+            )
+            return self._insert_session(connection, user_id, absolute_seconds)
+
+    @staticmethod
+    def _local_credential(connection, username_norm):
+        columns = ",".join("m." + name.strip() for name in MEMBER_COLUMNS.split(","))
+        return connection.execute(
+            f"SELECT {columns},c.password_hash,c.disabled_at FROM wb_auth_local_credentials c "
+            "JOIN wb_auth_members m USING(user_id) WHERE c.username_norm=?",
+            (username_norm,),
+        ).fetchone()
+
+    def _replace_session(self, connection, token, reason):
+        connection.execute(
+            "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason=? "
+            "WHERE token_hash=? AND revoked_at IS NULL",
+            (self.clock(), reason, fingerprint(token)),
+        )
+
+    def register_local(self, username, password_hash, display_name, config, *, previous_token=None):
+        try:
+            with self.transaction() as connection:
+                if connection.execute(
+                    "SELECT 1 FROM wb_auth_local_credentials WHERE username_norm=?",
+                    (username.strip().casefold(),),
+                ).fetchone():
+                    raise AuthError(409, "username_taken", "该用户名已被注册，请更换其他用户名。")
+                user_id, now = str(uuid4()), self.clock()
+                connection.execute(
+                    "INSERT INTO wb_auth_members "
+                    "(user_id,auth_provider,github_id,github_login,username,display_name,is_admin,status,"
+                    "daily_generation_limit,active_job_limit,created_at,last_login_at) "
+                    "VALUES (?,'local',NULL,'',?,?,0,'active',?,?,?,?)",
+                    (
+                        user_id,
+                        username,
+                        display_name,
+                        config.default_daily_generation_limit,
+                        config.default_active_job_limit,
+                        now,
+                        now,
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO wb_auth_local_credentials VALUES (?,?,?,?,?,?,?,NULL,0,NULL)",
+                    (user_id, username, username.strip().casefold(), password_hash, now, now, now),
+                )
+                token = self._insert_session(
+                    connection, user_id, config.session_absolute_seconds, previous_token
+                )
+                self._audit(connection, user_id, "auth.local.register", user_id)
+        except sqlite3.IntegrityError as error:
+            if "wb_auth_local_credentials.username_norm" not in str(error):
+                raise
+            raise AuthError(409, "username_taken", "该用户名已被注册，请更换其他用户名。") from None
+        return token
+
+    def audit_local_rate_limit(self, action="auth.local.login"):
+        with self.transaction() as connection:
+            self._audit(connection, None, action, result="rate_limited")
+
+    def local_credential(self, username):
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT c.user_id,c.password_hash,c.failed_attempts,c.locked_until "
+                "FROM wb_auth_local_credentials c JOIN wb_auth_members m USING(user_id) "
+                "WHERE c.username_norm=? AND m.auth_provider='local'",
+                (username.strip().casefold(),),
+            ).fetchone()
+            return row
+
+    def finish_local_login(self, credential, valid, config, *, previous_token=None):
+        # Hashing happens outside the write lock. Re-read all mutable facts after it.
+        with self.transaction() as connection:
+            now = self.clock()
+            row = (
+                connection.execute(
+                    "SELECT c.password_hash,c.failed_attempts,c.locked_until,m.status,c.disabled_at "
+                    "FROM wb_auth_local_credentials c JOIN wb_auth_members m USING(user_id) "
+                    "WHERE c.user_id=? AND m.auth_provider='local'",
+                    (credential[0],),
+                ).fetchone()
+                if credential
+                else None
+            )
+            user_id = credential[0] if row else None
+            if row and row[2] is not None and row[2] > now:
+                self._audit(connection, user_id, "auth.local.login", user_id, "account_locked")
+                error = AuthError(
+                    429,
+                    "account_locked",
+                    "登录失败次数过多，请稍后再试。",
+                    headers={"Retry-After": str(max(1, ceil(row[2] - now)))},
+                )
+            elif not row or not valid or row[0] != credential[1]:
+                if row:
+                    # A completed lockout starts a fresh attempt budget.
+                    attempts = (0 if row[2] is not None and row[2] <= now else row[1]) + 1
+                    locked_until = (
+                        now + config.local_login_lockout_seconds
+                        if attempts >= config.local_login_max_failures
+                        else None
+                    )
+                    connection.execute(
+                        "UPDATE wb_auth_local_credentials SET failed_attempts=?,locked_until=? WHERE user_id=?",
+                        (attempts, locked_until, user_id),
+                    )
+                self._audit(connection, user_id, "auth.local.login", user_id, "invalid_credentials")
+                error = AuthError(401, "invalid_credentials", "用户名或密码错误。")
+            elif row[3] != "active" or row[4] is not None:
+                self._audit(connection, user_id, "auth.local.login", user_id, "member_disabled")
+                if previous_token:
+                    self._replace_session(connection, previous_token, "local_account_rejected")
+                error = AuthError(403, "member_disabled", "账号已停用，请联系管理员。")
+            else:
+                connection.execute(
+                    "UPDATE wb_auth_local_credentials SET failed_attempts=0,locked_until=NULL WHERE user_id=?",
+                    (user_id,),
+                )
+                connection.execute(
+                    "UPDATE wb_auth_members SET last_login_at=? WHERE user_id=?", (now, user_id)
+                )
+                token = self._insert_session(
+                    connection, user_id, config.session_absolute_seconds, previous_token
+                )
+                self._audit(connection, user_id, "auth.local.login", user_id)
+                error = None
+        # Denials are raised after commit so attempts, revocations and audit survive.
         if error is not None:
             raise error
         return token
@@ -374,10 +632,12 @@ class AuthStore:
                 return _member(row)
             user_id = str(uuid4())
             connection.execute(
-                "INSERT INTO wb_auth_members VALUES (?,?,?,0,'active',?,?,?,NULL)",
+                "INSERT INTO wb_auth_members (user_id,github_id,github_login,username,display_name,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) VALUES (?,?,?,?,?,0,'active',?,?,?,NULL)",
                 (
                     user_id,
                     *invitation,
+                    invitation[1],
+                    invitation[1],
                     config.default_daily_generation_limit,
                     config.default_active_job_limit,
                     self.clock(),
@@ -395,7 +655,7 @@ class AuthStore:
             ).fetchall()
             return {
                 "members": [
-                    {**_member(row).public(), "created_at": row[7], "last_login_at": row[8]}
+                    {**_member(row).public(), "created_at": row[10], "last_login_at": row[11]}
                     for row in rows[:limit]
                 ],
                 "next_offset": offset + limit if len(rows) > limit else None,
