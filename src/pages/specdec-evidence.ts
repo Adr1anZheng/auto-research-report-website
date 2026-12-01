@@ -2242,58 +2242,77 @@ export const specDecEvidence = {
   "paper:TableTune": {
     "kind": "paper",
     "title": "TableTune",
-    "href": "https://arxiv.org/abs/2610.38968",
-    "summary": "实测成本表与在线接受反馈。",
-    "problem": "人工填写 batch size→K 的动态配置难以覆盖模型和后端成本变化，固定宽度在不同负载可能偏离最优。",
-    "method": "在真实vLLM step中用1/65输出差分与合成0%接受率测batch×K cost，独立估计前缀生存率，在线更新并约束切换到已捕获宽度。",
-    "outcome": "摘要报告H100五种草稿四种达到最佳固定K至少94%，第五种最低88%；MoE文档表最多落后18%，校准表约3%。llm-d Qwen3-32B两副本四H100高载最高比固定K3 +32%、比文档表+25%。0%接受成本画像与真实负载可能不同，非相对无投机AR。",
-    "locator": "arXiv Abstract；作者 tabletune tuner/controller README",
+    "href": "https://arxiv.org/abs/2610.38968v2",
+    "summary": "分离实测执行成本与在线接受反馈；自动标定 vLLM batch→K 配置。",
+    "problem": "固定 K 与手写长度表不能适应 batch、GPU、引擎及候选接受分布的变化；调度本身的 graph 切换和草稿常驻成本也会抵消收益。",
+    "method": "Tuner 在真实 serving path 中测量 T(B,k)，以最大草稿长度统计逐位置前缀生存率 a_i，选择最大 B(1+Σa_i)/T(B,k) 的长度；controller 利用请求的实际 drafted/accepted 计数纠正接受率并重建表，受已捕获 graph 宽度约束。",
+    "outcome": "H100 V2 五种草稿设置中四种相对各负载事后最优固定长度损失≤6%，另一种≥88%；MoE 文档表最大损失18%，实测表≤3%。DFlash 的零接受画像低估真实成本，合并容差只能部分修复，c128仍落后最佳固定K约10%。控制器只纠正接受率而不纠正成本。",
+    "locator": "arXiv v2 §§2–5、6.1–6.7、7；Tables 1–2, Figs. 3–5",
     "venue": "arXiv 2026",
-    "readDepth": "摘要与作者代码",
+    "readDepth": "论文机制与实验",
     "authors": [
       "Abhishek Malvankar",
       "Paul Castro",
-      "Nick Mitchell",
-      "Lionel Villard"
+      "Nick Mitchell"
     ],
     "fullTitle": "TableTune: Measured, Self-Correcting Draft-Length Tables for Dynamic Speculative Decoding",
     "review": {
-      "result": "H100五种草稿四种达到最佳固定K≥94%，第五种≥88%；MoE文档表最多落后18%、校准表约3%；高载比固定K3最高+32%、比文档表+25%。",
-      "conditions": "H100；llm-d Qwen3-32B两副本四H100高载。",
-      "limits": "0%接受成本画像与真实负载可能不同；非相对无投机AR。"
+      "result": "H100 V2 EAGLE-3 实测表/控制器最大损失3.3%/3.0%，TurboSpec/Nightjar重实现9.3%/11.8%；DFlash workload switch追回旧表损失的96%。llm-d 两副本 Qwen3-32B TP2 在高负载下较固定K3最多+32%、文档表+25%。",
+      "conditions": "H100 80GB SXM，V2 nightly 43b4aaea；主实验 Qwen3-4B 系列、短代码 prompt、温度1.0，1–128闭环请求，通常三次平均。llm-d 为4张H100上两个TP2副本。对比各负载事后最优固定K或其他SD策略，不是无投机AR收益。",
+      "limits": "零接受 profile 漏掉随接受量增长的工作；DFlash K8真实step为画像1.3–1.9×（B6–38），c128仍约落后最优K10%；controller不更新T。V1动态表退化piecewise graph，部分V2 K2→K1切换会stall，K=0仍非真正AR；长上下文、多节点、P/D、大MoE未覆盖。"
     },
     "evidenceRefs": [
       {
-        "section": "arXiv Abstract；作者 tabletune tuner/controller README",
-        "sourceUrl": "https://arxiv.org/abs/2610.38968",
-        "excerpt": "摘要报告H100五种草稿四种达到最佳固定K至少94%，第五种最低88%；MoE文档表最多落后18%，校准表约3%。llm-d Qwen3-32B两副本四H100高载最高比固定K3 +32%、比文档表+25%。0%接受成本画像与真实负载可能不同，非相对无投机AR。",
-        "kind": "已有解读摘要"
+        "section": "§4.1–4.2, Eq.(1)",
+        "excerpt": "T=(t65−t1)/64；合成拒绝保持batch；τ=1+Σa_i；先验权重2000、计数每次重建减半，探索每50步可选。",
+        "sourceUrl": "https://arxiv.org/html/2610.38968v2",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract（镜像）",
-        "excerpt": "在H100五种drafter中四种达到各负载最佳固定K的≥94%，第五种≥88%；MoE文档表最大损失18%，调优表≤3%；llm-d高负载相对固定K3最高+32%。比较对象仅为其他投机配置。",
-        "sourceUrl": "https://searcharxiv.org/abs/2610.38968",
-        "kind": "原文摘要镜像"
+        "section": "§6.3 Fig.3",
+        "excerpt": "EAGLE3最大损失3.3%（表）、3.0%（控制器），TurboSpec-style 9.3%、Nightjar-style 11.8%；比较重实现且省略部分原方法功能。",
+        "sourceUrl": "https://arxiv.org/html/2610.38968v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6.4 Table 2 / §6.5 Fig.5",
+        "excerpt": "+58%来自人为mistuned表，非正常默认；DFlash切换追回96%损失；llm-d Qwen3-32B高载较固定K3 +32%、文档表+25%。",
+        "sourceUrl": "https://arxiv.org/html/2610.38968v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6.6–7",
+        "excerpt": "V1 piecewise graph使固定K3在c1–32损失24–34%；K0在H100比no-spec慢19–22%；DFlash真实K8成本1.3–1.9×画像，c128仍有10% gap；controller无法修复成本误差。",
+        "sourceUrl": "https://arxiv.org/html/2610.38968v2",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "vLLM 动态 batch→K 表的部署标定。",
-      "impact": "人工配置无法及时适配设备成本和实际接受分布。",
+      "scenario": "vLLM dynamic SD 在负载变化时按 batch size 选择每步统一 K；不同模型、GPU、运行时的成本曲线存在非线性跳变。",
+      "impact": "手写表可能使低载浪费权重读取机会、高载过度验证；直接线性拟合还可能漏掉 kernel/graph 的离散阈值。",
       "designs": [
         {
-          "title": "测量成本表",
-          "mechanism": "在真实 step 中对 batch 与 K 标定"
+          "title": "固定批量的执行成本画像",
+          "mechanism": "逐K启动真实drafter，使用单段表及合成0%接受保持B恒定；1/65输出时差除64，取三次中位，密集采样小B、大B步进采样。避免将不同接受长度造成的步数差当作单步成本。"
         },
         {
-          "title": "在线纠偏",
-          "mechanism": "估计生存率、更新映射并限制到已捕获宽度。"
+          "title": "前缀生存率与长度决策",
+          "mechanism": "用最大K的160条样例统计每个位置接受数/草稿数，估计a_i=P(A≥i)，令τ(k)=1+Σ_{i≤k}a_i；最大化Bτ/T。对间歇n-gram再乘proposal rate。前缀一致性是假设，并非所有变宽drafter都必然满足。"
+        },
+        {
+          "title": "表压缩与在线估计",
+          "mechanism": "相邻B只有预测收益超过0.5%才切换，合并宽度不足起点25%的区间；controller按位置累积drafted/accepted，先验与实测计数融合，重建时衰减历史；可探索、先验衰减、hysteresis避免锁死和抖动。"
+        },
+        {
+          "title": "执行图约束与真实关闭",
+          "mechanism": "V2仅允许起始表中已有full graph的K；V1的piecewise graph额外发射成本、V2某些宽度切换stall、K0仍保留drafter分别是三个不同工程约束。"
         }
       ],
-      "engineering": "作者代码针对 vLLM；其他平台需重测 profile 及图覆盖。"
+      "engineering": "已有 vLLM plugin/tuner 和 llm-d 配置部署；适合对现有Dynamic SD实测标定。真正改善 cost error 需在线残差、重测或其他成本模型，论文控制器仅更新acceptance；Ascend需独立测图宽度、同步及状态成本。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "arXiv摘要镜像复核；官方原页暂不可访问"
+      "level": "正式 v2 全文：设计、实现、六组实验和限制"
     }
   },
   "paper:SPEED-Bench": {
@@ -3681,7 +3700,7 @@ export const specDecEvidence = {
     "kind": "paper",
     "title": "D3Tree",
     "fullTitle": "D3Tree: Learning to Prune Block-Diffusion Draft Trees for Efficient Verification",
-    "href": "https://arxiv.org/abs/2611.11371",
+    "href": "https://arxiv.org/abs/2611.11371v1",
     "venue": "arXiv 2026",
     "authors": [
       "Hong Nie",
@@ -3691,53 +3710,73 @@ export const specDecEvidence = {
       "Jianqing Sun",
       "Shengping Liu"
     ],
-    "summary": "学习树节点生存率与 tile 对齐的批预算。",
-    "problem": "块扩散的边缘概率排序不一定对应实际分支接受概率；低价值节点抢占其他请求的验证行。",
-    "method": "训练轻量条件生存率预测头，沿祖先链累乘并剪出祖先闭合子树；重载时按 target GEMM tile 分配全局节点预算。",
-    "outcome": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
-    "locator": "arXiv abstract · conditional survival / batch budget",
-    "readDepth": "原文摘要核验",
+    "summary": "区分候选构建排名与验证价值排名，用学习式节点生存率和跨请求预算控制树宽。",
+    "problem": "固定或单请求成本选树仅沿draft marginal ranking取前缀；同深度的分支价值不同，重载时每个无效节点实际占用目标query row。",
+    "method": "先按 DDTree 的边缘路径对数概率构造B个候选，再用2H+2参数Bernoulli head估计同深度/token的条件匹配分数；祖先链乘积S决定保留节点。低载保留全树，高载按所有请求S全局阈值及tile对齐预算剪枝，打包执行祖先mask和有效路径提交。",
+    "outcome": "六个VLM、17任务同runtime；70/72 verifier×benchmark group×load 配置最快。Table IV跨17任务汇总c64相对AR 1.28–1.81×；Gemma4 E2B的DDTree B15为0.32×而D3Tree为1.81×，τ4.83→4.18，验证节点15→6.5。DSpark对照只实现长度head，非完整调度器；低载不剪枝。",
+    "locator": "arXiv v1 §§III-A–H, IV-A–F；Eqs.(8–18),(31–36); Tables III–IV",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "70/72负载配置最快；单请求3.2–4.0× AR，64并发1.3–1.8× AR。",
-      "conditions": "六个VLM verifier、17任务。",
-      "limits": "特定训练头与模型范围，不直接外推通用文本serving。"
+      "result": "Table IV Gemma4 E2B c64：DDTree B15 0.32× AR，D3Tree 1.81×；τ/verified draft nodes 4.83/15→4.18/6.5；六模型跨17任务c64 1.28–1.81×。70/72分组负载最快。",
+      "conditions": "六个Qwen3.5/InternVL3.5/Gemma4 VLM，冻结6层DFlash式draft、32K词表、D=B=15，greedy；RTX6000 Ada/A6000，另测A800/5090；vLLM同runtime及graph，最多64并发，1024输出上限，吞吐含prefill。",
+      "limits": "head同深度同token共享q，不能解释为精确逐分支条件概率；阈值并列可超过节点预算，prefill行额外加入。低载保留全树；DSpark只复现chain head而非完整scheduler，joint adaptation未参与主实验。仅greedy，路径相关penalty/mask/logits processor不支持，非随机树采样证明。"
     },
     "evidenceRefs": [
       {
-        "section": "arXiv abstract · conditional survival / batch budget",
-        "sourceUrl": "https://arxiv.org/abs/2611.11371",
-        "excerpt": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
-        "kind": "已有解读摘要"
+        "section": "§III-B–D, Eqs.(8–18)",
+        "excerpt": "B为构建预算，N为保留节点，W=N+1；同depth/token共享2H+2参数head；只监督父路径匹配reference的节点；实验冻结draft。",
+        "sourceUrl": "https://arxiv.org/html/2611.11371v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract（镜像）",
-        "excerpt": "2H+2参数条件生存率头；沿祖先链乘积阈值形成闭合子树，高载按GEMM tile对齐共享节点预算。六个VLM、17任务，70/72配置最快，c1 3.2–4.0×、c64 1.3–1.8× AR。",
-        "sourceUrl": "https://arxiv.cnoctave.top/abs/2611.11371",
-        "kind": "原文摘要镜像"
+        "section": "§III-E, Eqs.(31–33)",
+        "excerpt": "低载全树；高载以全批S阈值和tile64预算选节点；ties全保留、prefill另计；hybrid较早剪枝。",
+        "sourceUrl": "https://arxiv.org/html/2611.11371v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§III-F–H",
+        "excerpt": "按depth设position，祖先mask与连续KV槽分离；greedy遍历并提交路径，GDN replay。路径相关penalty/mask/processor不支持。",
+        "sourceUrl": "https://arxiv.org/html/2611.11371v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§IV-A, Table IV",
+        "excerpt": "同6层DFlash式draft和vLLM runtime；DSpark仅chain head。Gemma4 E2B c64 DDTree B15 0.32×、D3Tree 1.81× AR，τ/rows 4.83/15→4.18/6.5。",
+        "sourceUrl": "https://arxiv.org/html/2611.11371v1",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "块扩散候选树在批内共享验证预算。",
-      "impact": "边缘概率不能可靠表示分支生存率，无效节点增加设备工作。",
+      "scenario": "DFlash式并行块草稿已给出位置边缘分布；线上batch中多个请求的候选树竞争目标验证容量。",
+      "impact": "增加树覆盖可提高有效进度，却会放大target query rows；单请求cost-selected tree不随竞争变化，draft概率也不等同reference path命中。",
       "designs": [
         {
-          "title": "条件生存率头",
-          "mechanism": "训练轻量预测器，沿祖先链组合分数"
+          "title": "构建与验证排名解耦",
+          "mechanism": "固定D和B，按Σlog p_d(y)用GPU best-first heap建树；共享归一化边缘分布，不对siblings重归一化。N≤B为实际保留的非根节点，target宽度W=N+1。"
         },
         {
-          "title": "节点剪枝",
-          "mechanism": "保持祖先闭合"
+          "title": "条件生存率及监督",
+          "mechanism": "q(d,a)=sigmoid(w_h·h_d+w_e·e_a+αlog p_d(a)+b)，同深度/token共用q；S(v)=S(parent)q(v)，单调性保证阈值剪枝祖先闭合。仅匹配reference的父路径下监督正节点与负siblings，忽略错误父路径后代；冻结draft训练head。"
         },
         {
-          "title": "Tile 对齐",
-          "mechanism": "按 target GEMM tile 分配全局预算。"
+          "title": "可选联合训练",
+          "mechanism": "以保留reference path和首个缺失位置调整D-PACE token权重，另加prefix ranking loss；离散树构建和剪枝stop-gradient。主实验均为head-only，不能归因于joint训练。"
+        },
+        {
+          "title": "Tile对齐的批预算",
+          "mechanism": "R≤R_full取δ=0；高载按全批第N_tot大S设阈值，N_tot=s ceil(R(1+n̄)/s)−R。Ada上s64、Dense R_full8、Hybrid 4；阈值ties全保留，故不是严格硬上限，prefill另计。"
+        },
+        {
+          "title": "目标验证与提交",
+          "mechanism": "各树变长打包，depth RoPE与连续KV slot分离；Triton paged attention使用祖先bias并保留每请求历史，greedy走匹配子节点，bonus与接受路径KV compact，GDN回放有效路径。GPU构建/剪枝配合persistent buffer及graph，避免host复制。"
         }
       ],
-      "engineering": "论文评测为特定 VLM 与训练头；通用文本 serving 和不同设备需独立核查。"
+      "engineering": "比较D3Tree与DSpark应控制相同drafter和完整scheduler；分离构建B、保留N、实际tile和GDN提交成本。head需要对应checkpoint训练；NPU实现须重测tile阈值、图覆盖、ragged mask及状态接口。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "arXiv摘要镜像复核；官方原页暂不可访问"
+      "level": "正式 v1 全文：算法、训练、GPU执行、实验与基线"
     }
   },
   "paper:CAST": {
