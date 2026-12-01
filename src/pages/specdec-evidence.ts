@@ -271,6 +271,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421",
         "excerpt": "host76–90→约15 μs，GPU85–100→22–30 μs；Qwen3-4B+DSpark c16的GSM8K吞吐中位数4783→6803 tok/s，预编译对照6756 tok/s；稳态TTFT/TPOT不变。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63421/files",
+        "excerpt": "累积前缀生存率转为可排序整数位表示，容量外置−1；二分阈值、计数及行内并列分配在同一Triton launch完成；预算与请求数不作为编译特化维度。预热与稳定态分别对照。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -281,6 +287,10 @@ export const specDecEvidence = {
       "result": "host 76–90→约15 μs，GPU 85–100→22–30 μs；4783→6803 tok/s，预编译方案6756 tok/s。",
       "conditions": "H200；Qwen3-4B、DSpark K7、GSM8K、c16。",
       "limits": "收益包含消除编译停顿，不等于纯 kernel 加速。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:ForeSpark": {
@@ -517,6 +527,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
         "excerpt": "dynamic: 11331 tok/s, ITL 18.49 ms, AL 1.74; dynamic + narrowing: 13917 tok/s, ITL 14.74 ms, AL 1.73; static K=1: 14203 tok/s, ITL 14.40 ms, AL 1.72.",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/spec_decode/dflash/speculator.py; vllm/model_executor/models/qwen3_dflash2.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612/files",
+        "excerpt": "按动态调度表生成实际支持的K及sample_cols，graph capture按query width区分；DFlash2 grouped-conv使用运行时block size缓冲。并非先跑完整草稿再丢尾部。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -527,6 +543,10 @@ export const specDecEvidence = {
       "result": "DFlash2 输出11331→13917 tok/s（+22.8%）；最佳静态K1为14203。plain DFlash AL 1.67→1.62；图53→207，捕获+2 s，显存1.49→1.50 GiB；greedy 7/8逐字匹配。",
       "conditions": "单H100 80GB；Qwen3-8B、MT-Bench、greedy、K最大7、c128；512输出token，prefix caching关闭。",
       "limits": "默认关闭；块内 mask 交互使宽度变化可能改变草稿；DSpark、XPress、LiLiCorr 不支持此 flag。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#68129": {
@@ -563,6 +583,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129",
         "excerpt": "4×GB300、TP4+EP、FP8 KV、MTP6、随机1024/512：c64 1155→1250、c16 474→491、c1 62→61 tok/s；BF16 KV不受影响，decode阈值max(4,K+1)。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/models/step5/nvidia/prims_ts.py; vllm/models/step5/nvidia/sparse_attention.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68129/files",
+        "excerpt": "传入推测长度配置并扩大decode query长度上限；仅当n=requests×qlen且qlen在上限内走decode plan，不能把任意短prefill当decode。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -573,6 +599,10 @@ export const specDecEvidence = {
       "result": "c64 1155→1250 tok/s（+8.2%）；c1 62→61。",
       "conditions": "4×GB300、TP4+EP、FP8 KV、MTP6、random 1024/512。",
       "limits": "PrimTS SWA、均匀布局；非一般 Attention 提速。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#23808": {
@@ -602,6 +632,12 @@ export const specDecEvidence = {
         "excerpt": "按running decode请求数选预算：配置32、[[4,16],[8,8]]时<4请求32节点，4–7请求16，≥8请求8；保留祖先闭合前缀，非兼容capture走eager。测试栏仍为todo。",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/core/tree_scheduler.py; vllm_ascend/attention/tree_spec.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808/files",
+        "excerpt": "按非prefill运行请求数选预算，缩短spec token列表，临时调整scheduler预算后恢复原草稿深度；只有支持的均匀width能走对应图，否则eager。堆叠diff含#23324底层树实现，不重复归因。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -612,6 +648,10 @@ export const specDecEvidence = {
       "result": "可配置节点预算与 eager fallback；暂无可核查性能收益。",
       "conditions": "依赖 #23324；测试栏尚未完成。",
       "limits": "不能由接口实现推断变长树的性能收益或硬件支持。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:BatchSpec": {
@@ -780,6 +820,12 @@ export const specDecEvidence = {
         "excerpt": "GB300、GSM8K 200题、MTP steps3 topk1：GLM-5.3-Flash PP2×TP2准确率0.745→0.990、AL3.51→3.39；TP4 baseline 0.985/3.40；PP4×TP1 crash→0.990/3.39；非hybrid DeepSeek-V4 PP2保持0.985。",
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · python/sglang/srt/managers/scheduler_pp_mixin.py; python/sglang/kernels/ops/mamba/mamba_state_scatter_triton.py",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/40001/files",
+        "excerpt": "保存前向microbatch快照并中继accept indices，非末级也提交对应状态；scatter使用显式源scratch行并校验形状，不能用重新组成的microbatch位置当稳定索引。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -790,6 +836,10 @@ export const specDecEvidence = {
       "result": "准确率0.745→0.990，AL 3.51→3.39；PP4从崩溃到0.990。",
       "conditions": "GB300、GSM8K-200、GLM-5.3-Flash PP2×TP2+MTP。",
       "limits": "状态一致性修复，非性能提升；准确率不等于分布证明。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:ReplaySSM": {
@@ -879,6 +929,12 @@ export const specDecEvidence = {
         "excerpt": "GB200 TP4 GLM-5.3-Flash MTP5 FP32 KDA；synthetic AL3.61、random1024/1024、每行单次运行：c16 3158→3183、c128 9275→9780 tok/s；后者TPOT12.99→12.28ms。microbench batch1 0.371→0.383ms、batch8 0.785→0.695、batch128 8.864→7.950。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/models/kimi_k3/nvidia/kda_metadata.py; vllm/models/kimi_k3/nvidia/ops/recoverssm.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66595/files",
+        "excerpt": "request slot保存pending与replay记录，下一轮verify在覆盖记录前回放已接受token；对齐、checkpoint迁移或请求离开时及时fold，避免延迟提交越过生命周期。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -889,6 +945,10 @@ export const specDecEvidence = {
       "result": "c128输出吞吐+5.4%；verify+commit batch1 0.97×、batch8–128 1.03–1.13×。",
       "conditions": "GLM-5.3-Flash、TP4、MTP5、FP32 KDA state。；作者吞吐对照为synthetic AL3.61、random1024/1024，每行单次运行。",
       "limits": "APC align、请求生命周期与checkpoint边界需遵守。；合成接受率测量不等于真实任务吞吐，HumanEval等结果需按原表分别解释。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#23335": {
@@ -924,6 +984,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335",
         "excerpt": "历史Off/TileLang集成98240e9a9：9440.956 / 10158.420 tok/s，17.032 / 15.712 ms TPOT。不能与新消融交叉计算，亦非单独async或CPU同步优化收益。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/attention/gdn_recoverssm_execution.py; vllm_ascend/ops/triton/mamba/stage_gdn_commit.py; vllm_ascend/worker/v2/model_runner.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23335/files",
+        "excerpt": "CommitJob携带独立页索引/offset；合并仅兼容输入的group，stage元数据供独立commit图复用，runner在必要边界等待；额外图显存从KV预算预留。配置限定PP=PCP=DCP=1，async仅指定Qwen4Exp MTP。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -934,6 +1000,10 @@ export const specDecEvidence = {
       "result": "同版本 async/sync 10072.487/10106.231 tok/s，TPOT15.841/15.817 ms；稳定子集10905.083/10780.194 tok/s，未证明稳定净收益。历史联合Off/TileLang +7.60%为不同冻结源码，不是async单项。",
       "conditions": "A5 P4+D4、TP2×DP2/EP4、W4A8全48层、C192/N1000、输入16396/输出1024、MTP3、BF16 SSM；P prefix on/D prefix off；两组capture/merge均开启，唯一启动参数差异async_commit。测量子提交9ecfbd7，clean组合9b8d885。",
       "limits": "单次配对，子集与全量方向相反；长任务区间重叠非成本消除。默认开关关闭，colocated APC和更宽拓扑未覆盖，clean HEAD硬件CI仍待。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#22548": {
@@ -969,6 +1039,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
         "excerpt": "Kernel durations can overlap other device work; the end-to-end throughput comparison above measures the net result.",
         "kind": "原文摘录"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/ops/tilelang_recoverssm/dispatch.py; model_verify.py; commit.py; compact.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548/files",
+        "excerpt": "A3设备名及dtype/形状/stride检查控制opt-in dispatch；四token verify、BF16 checkpoint commit、通道连续conv compact分别走专用kernel；不满足geometry时不可假定同一收益。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -979,6 +1055,10 @@ export const specDecEvidence = {
       "result": "verify P50 173.15→127.65 μs；checkpoint commit 1099.24→473.48 μs；PLE compact 3624.30→14.72 μs。完整PD：2440.93→2474.65 tok/s（+1.38%）；禁用RecoverSSM为2483.85 tok/s。",
       "conditions": "A3 Qwen集成（main 536f084cc + #22045 8b42aa478及PD/精度适配）；DP2/TP0、c62、15 active rows/16-row graph、MTP3、prefix caching；每组五个decode steps。",
       "limits": "集成版硬件实验；算子时长可能重叠；PLE单层compact不可外推GDN convolution。端到端吞吐仍低于RecoverSSM disabled 0.37%。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:Windowed-MTP": {
@@ -1488,6 +1568,12 @@ export const specDecEvidence = {
         "excerpt": "A40、Llama-3.1-8B-Instruct EAGLE3 K3 greedy B1：8K/16K/32K原AL1.68/1.05/1.06，window2048后2.12/2.18/2.14；32K 16→34 tok/s。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/config/speculative.py; vllm/model_executor/models/llama_eagle3.py; vllm/v1/worker/gpu/spec_decode/utils.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/63245/files",
+        "excerpt": "仅EAGLE3非parallel drafting启用窗口；设置draft层sliding_attention并检查每层实际window。attention路径保留full KV的条件与减少读取区分，不能直接当KV容量缩减。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1498,6 +1584,10 @@ export const specDecEvidence = {
       "result": "32K AL1.06→2.14、16→34 tok/s（window2048）。",
       "conditions": "单A40、Llama-3.1-8B、K3 greedy、batch1、每长度6 prompts。",
       "limits": "未默认开启；草稿KV仍是full spec，不能推断等比例省显存。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#64109": {
@@ -1540,6 +1630,12 @@ export const specDecEvidence = {
         "excerpt": "GB300旧版，每组3次：0.9 util KV token 1256723→1390712；24GiB固定cap为164602→182151，均+10.7%；固定cap probe峰值11请求、prefix hit 0.4535不变、吞吐/抢占无显著变化；最新registry修改CPU 1351通过，未重跑GPU。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/core/single_type_kv_cache_manager.py; vllm/v1/core/kv_cache_coordinator.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/64109/files",
+        "excerpt": "新增DFlashSlidingWindowManager及leading unbacked block计算，以null block表示无需物理背书的历史位置；按主模型已计算/请求长度保守推断可达范围，并计入in-flight/lookahead，低估只多分配，高估可能误跳读取。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1550,6 +1646,10 @@ export const specDecEvidence = {
       "result": "KV capacity 1256723→1390712（+10.7%）；24GiB cap下吞吐、抢占、命中率无显著变化。",
       "conditions": "GB300、Qwen3.8-27B BF16 DSpark K7、window2048；旧实现版本。",
       "limits": "分组/页填充不变；后续rebase未重跑GPU。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#61589": {
@@ -1574,6 +1674,12 @@ export const specDecEvidence = {
         "excerpt": "Qwen3.5-2B+MTP1, unit544, 1367-token prompt重复两次：无spec 1088，旧MTP 544，lookahead 1088。另一个GB200 Qwen3.6-27B MTP4 prefix_repetition：命中率72.7→85.0%，9.09→12.43 req/s，mean TTFT404→318ms，GSM8K0.4359不变。1256 CPU测试通过；哈希有成本。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/core/kv_cache_utils.py; vllm/v1/core/sched/scheduler.py; vllm/model_executor/layers/mamba/checkpoint.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/61589/files",
+        "excerpt": "hash extra keys加入lookahead token及相关多模态键；hash未完整的尾block不缓存；启用时取消eagle block drop并同步checkpoint边界，KV transfer配置禁用该路径。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1584,6 +1690,10 @@ export const specDecEvidence = {
       "result": "重复prompt命中544→1088；独立Qwen3.6-27B prefix_repetition命中率72.7→85.0%，请求吞吐9.09→12.43 req/s，mean TTFT404→318ms；1256 CPU测试通过。",
       "conditions": "单GB200；命中边界Qwen3.5-2B MTP1/unit544/1367-token prompt；吞吐Qwen3.6-27B MTP4 prefix_repetition。",
       "limits": "仅本地APC，connector仍用旧格式；哈希成本随block size/文本及多模态变化，不能把命中收益当作纯decode收益。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#62769": {
@@ -1614,6 +1724,12 @@ export const specDecEvidence = {
         "excerpt": "真实TP2/4 gloo测试涵盖预算tie、等总量不同请求边界和64随机step；真实rank测试10/10，31 passed/7 skipped。ROCm实验c1/c16/c64输出+0.9/+0.1/−0.1%，约64–68μs为trimmed step无重叠最坏额外成本。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62769/files",
+        "excerpt": "TP rank0广播host draft_budget与device capacities，避免同一逻辑batch的rank选择不同宽度；collective成本纳入验证，并非提高接受率。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1624,6 +1740,10 @@ export const specDecEvidence = {
       "result": "多rank测试10/10；31 passed/7 skipped。c1/c16/c64输出变化+0.9/+0.1/−0.1%；trimmed step无重叠最坏额外约64–68μs。",
       "conditions": "Qwen3-4B+DSpark K7、V2 runner、ROCM_ATTN；TP2/4 gloo布局回归及真实通信测试。",
       "limits": "正确性修复，吞吐基本持平；同步代价与平台、拓扑和重叠有关，不等同专家负载均衡。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#20242": {
@@ -1654,6 +1774,12 @@ export const specDecEvidence = {
         "excerpt": "48层Kimi-K3 W4A8、TP16/EP16 K7：c1 8/16 padding TPOT92.5→83.9ms；c9 8/80 padding 108.5→106.1ms；c16 0/128 padding 113.1→113.3ms；最慢rank GMM491→353μs。未验证A2/310P、AllGather/AllToAll及多节点。",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/ops/fused_moe/prepare_finalize.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20242/files",
+        "excerpt": "MC2 mask与runner真实padding mask合并，按ubatch/replace_allreduce/shape缓存；SP转换后仍检查长度；profile、PCP>1和不可用context保持原路径，避免错误屏蔽有效行。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1664,6 +1790,10 @@ export const specDecEvidence = {
       "result": "c1 TPOT92.5→83.9ms，c9 108.5→106.1，c16基本不变；慢rank GMM491→353 μs。",
       "conditions": "48层Kimi-K3 W4A8、TP16/EP16、DSpark K7；c16无padding。",
       "limits": "AllGather/AllToAll、A2/310P、多节点未验证。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#70191": {
@@ -1687,6 +1817,12 @@ export const specDecEvidence = {
         "excerpt": "DeepSeek-V4.1-Flash-1017 P/D两次窗口平均9528.11→9690.91 tok/s，P99 TPOT31.64→26.49ms；GLM-5.3-Flash 2668→2983 tok/s，mean TPOT10.70→9.59ms；GLM P99变化在基线波动内。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/model_runner.py; vllm/v1/worker/gpu/spec_decode/adaptive_verification.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70191/files",
+        "excerpt": "DP同步后以实际token容量重新计算DSpark可用draft budget，同时限制总logits与bonus行；更新batch state，PCP场景不启用。不是增加proposal本身。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1697,6 +1833,10 @@ export const specDecEvidence = {
       "result": "DeepSeek-V4.1-Flash-1017输出+1.71%、P99 TPOT−16.27%；GLM-5.3-Flash输出+11.8%、mean TPOT−10.4%。",
       "conditions": "两节点各8×H20的P/D；DeepSeek实验c128 shared-prefix。",
       "limits": "GLM P99变化在基线波动内；不新增候选，非通用动态EP。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#70653": {
@@ -1720,6 +1860,12 @@ export const specDecEvidence = {
         "excerpt": "2×RTX PRO 5000 Blackwell：greedy T0 1116.3→1115.1 tok/s、84/96准确率不变；T0.7 1054.6→1094.9 tok/s、229/288→241/288。12项相关回归通过；正确性修复不等于稳定随机吞吐提升。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70653/files",
+        "excerpt": "候选selector产生各rank分数，TP>1时all-reduce后再选候选，消除rank间局部分数不一致；新增通信开销与正确性修复分开评价。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1730,6 +1876,10 @@ export const specDecEvidence = {
       "result": "448题重放中13个分歧proposal step、1个KV split降为0；greedy小样本吞吐1116.3→1115.1 tok/s。",
       "conditions": "2×RTX PRO 5000 Blackwell、TP2。",
       "limits": "概率模式需一致使用归约logits；额外通信不可忽略。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:EAGLE-3": {
@@ -1893,6 +2043,12 @@ export const specDecEvidence = {
         "excerpt": "单节点Step5 decode-only，16K/1K；120 CPU UT通过；作者profile中draft到下一target的gap由2.264525→0.057296ms（−2.207ms），非整轮TPOT。",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/worker/v2/model_runner.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22473/files",
+        "excerpt": "初始化时检查所有draft attention backend均为目标FA3类，使用device上已修正length的契约跳过CPU length同步；混合或未知backend不跳过。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -1903,6 +2059,10 @@ export const specDecEvidence = {
       "result": "draft至下一target的profile间隔2.264525→0.057296 ms；120 CPU UT通过。",
       "conditions": "单节点Step5 decode-only、16K输入/1K输出；草稿attention groups使用FA3。",
       "limits": "指标是阶段间空泡，不是整轮TPOT。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:Weights That Stay": {
@@ -2001,6 +2161,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701",
         "excerpt": "8×B300、batch1/K4：stock/PR draft751/463 μs，target7244/7271 μs，整步8391/8123 μs，单流325.7/330.7 tok/s。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/models/kimi_k3/nvidia/specialized_decode/drafter/gqa.py; drafter/model.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68701/files",
+        "excerpt": "SpecializedQwen3DSparkModel加入GQA注册和token-major context KV projection，复用目标embedding/TP通信；fused weight identity或bias不符合条件则回退super路径。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2011,6 +2177,10 @@ export const specDecEvidence = {
       "result": "draft751→463 μs（−38%），整步8.39→8.12 ms（−3.2%）；target verify约7.2ms；GEMM277→164、Markov146→45、LM Head47→47 μs；6个prompt吞吐差异在噪声内。",
       "conditions": "8×B300 TP8+DCP8、K4、batch1；kernel归类存在重叠。",
       "limits": "局部收益受关键路径占比约束；普通配置不变。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#20254": {
@@ -2046,6 +2216,12 @@ export const specDecEvidence = {
         "excerpt": "910B TP8 DSpark K5，host per-call约1.98→0.53ms；150请求/c6、7.5M输入/52.5K输出：174.95→181.60输出tok/s，mean TPOT29.58→28.94ms，median26.78→26.95ms；mean ITL58.66→58.78ms，AL1.96→2.01。每verify轮11.20→11.08ms。",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py; vllm_ascend/ops/triton/spec_decode/resample.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/20254/files",
+        "excerpt": "metadata pack把动态request/logits索引写入固定容量graph buffer，padding请求为no-op；vocab geometry作为constexpr，运行时计数不特化，避免重复launch/capture。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2056,6 +2232,10 @@ export const specDecEvidence = {
       "result": "host1.98→0.53ms；serving输出174.95→181.60 tok/s，mean TPOT29.58→28.94ms。",
       "conditions": "910B TP8 DSpark K5；150请求、c6。",
       "limits": "未固定逐请求seed，接受率波动；ITL未明显改善。；AL1.96→2.01，归因宜以每verify轮11.20→11.08ms及独立profile共同判断。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#23657": {
@@ -2091,6 +2271,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657",
         "excerpt": "2×910B3、TP2/DP1/EP、BF16 K7、T0.7：c4基线188.62→204.45 tok/s，c16 474.26→500.82 tok/s（分别+8.39%、+5.60%）。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/worker/v2/spec_decode/dspark/speculator.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23657/files",
+        "excerpt": "检查draft→target映射范围、严格递增及0起始后启用compact logits缓存；watermarker和自定义sample_sequential走原路径。实际proposal概率及目标词表id映射必须匹配。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2101,6 +2287,10 @@ export const specDecEvidence = {
       "result": "c4 188.62→204.45 tok/s（+8.39%），c16 474.26→500.82（+5.60%），后者P95 TPOT略升。",
       "conditions": "2×910B3、TP2/DP1/EP、BF16 K7、输入36–37/输出256、T0.7。",
       "limits": "16 slots额外6.84MiB/rank；严格递增、从0起映射及部分sampler。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:BanditSpec": {
@@ -2260,7 +2450,7 @@ export const specDecEvidence = {
     "href": "https://doi.org/10.1145/3767295.3769315",
     "summary": "面向多 SLO 的推测预算。",
     "problem": "请求有不同 TPOT SLO，统一候选预算可能使紧约束请求错过目标，最大总输出也不等于最大 goodput。",
-    "method": "将异构 TPOT 目标纳入推测候选及批预算分配，按满足相应时延目标的请求输出衡量服务收益。",
+    "method": "已知路径概率时先为各请求选择满足期望接受长度的最高分节点，再按全局路径概率用完预算；实际以draft logits近似概率，beam search预生成候选树，避免每选一个节点做一次draft decode；不可满足所有SLO时优先高需求并限制单请求节点占用。",
     "outcome": "Llama-3.1-70B、4×A100、Llama-3.2-1B 草稿、混合 TPOT SLO，作者相对最佳所测基线最高1.9× TPOT 达标 goodput。该口径不含 TTFT 约束，不能与普通吞吐直接比较。",
     "locator": "§6、Figs.8–9",
     "venue": "EuroSys 2026",
@@ -2285,7 +2475,7 @@ export const specDecEvidence = {
     "review": {
       "result": "相对最佳所测基线最高1.9× TPOT达标goodput。",
       "conditions": "Llama-3.1-70B、4×A100、Llama-3.2-1B草稿、混合TPOT SLO。",
-      "limits": "不含TTFT约束，不可与普通吞吐直接比较。"
+      "limits": "不含TTFT约束，不可与普通吞吐直接比较。；理论最优假设已知真实路径概率且可行，实际使用近似概率与截断候选，不保证全局最优或硬SLO。"
     },
     "evidenceRefs": [
       {
@@ -2305,6 +2495,12 @@ export const specDecEvidence = {
         "excerpt": "两模型对最佳基线goodput最高1.9×和1.7×；严格SLO比例变化时最高+30%/+64%；改变SLO尺度最高1.38×。",
         "sourceUrl": "https://arxiv.org/abs/2501.12162",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "预印本 §§4.1–4.3, Algorithm1/2",
+        "sourceUrl": "https://arxiv.org/abs/2501.12162",
+        "excerpt": "先满足各请求期望接受量，再选全局最高路径概率节点；实际以draft logits近似，用beam search预生成，资源不足时n_max限制单请求占用。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2312,19 +2508,23 @@ export const specDecEvidence = {
       "impact": "统一预算可能使紧时延请求不达标。",
       "designs": [
         {
-          "title": "SLO 定制预算",
-          "mechanism": "纳入请求时延目标分配候选"
+          "title": "约束优化",
+          "mechanism": "按TPOT SLO推导每请求所需期望接受数；先达标再最大化全批有效输出，父节点路径概率不小于子节点保证连通性。"
         },
         {
-          "title": "批级目标",
-          "mechanism": "按达到对应 TPOT SLO 的输出评价服务。"
+          "title": "Speculate–Select",
+          "mechanism": "用beam search并行扩展候选，Theorem4.1给出包含理想树的宽深条件；实际截断宽深是近似。"
+        },
+        {
+          "title": "不足预算时的控制",
+          "mechanism": "按所需接受长度降序优先，单请求n_max防止低概率分支耗尽预算。"
         }
       ],
       "engineering": "适合多 SLO 场景；需区分是否纳入 TTFT、排队和到达过程。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "arXiv预印本§6（会议版标题另列）"
+      "level": "arXiv预印本 §§3–6、Algorithm1/2、Theorem4.1（会议版标题另列）"
     }
   },
   "paper:TableTune": {
@@ -2480,7 +2680,7 @@ export const specDecEvidence = {
     "href": "https://arxiv.org/abs/2601.11580v2",
     "summary": "审视推测加速评价。",
     "problem": "接受率、局部解码速度和服务吞吐的口径不同，使用不匹配的基线可能夸大实际优化。",
-    "method": "从性能评测视角比较推测配置及其基线，关注任务组成、执行设置与真实性能收益的关系。",
+    "method": "vLLM多模型/任务/batch端到端profiling，SGLang单独比较链/树；拆分draft、verify、sampling等时间和内存，并以token位置/请求级接受分布驱动oracle模拟。",
     "outcome": "Llama3.1-8B、InstructCoder、batch1，n-gram 最佳固定 K=5 约 2.1× AR，已知接受长度的 oracle 约 2.75×；Oracle_Combine 理想组合最多再获 2.2×，但依赖完美方法与接受长度预测，且忽略恢复 EAGLE 草稿 KV 的代价，不是实测可部署增益。",
     "locator": "arXiv v2 §§3–8，尤其 §8.1–8.2、Figs.10–12",
     "venue": "MLSys 2026",
@@ -2494,9 +2694,9 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Speculative Decoding: Performance or Illusion?",
     "review": {
-      "result": "n-gram最佳固定K=5约2.1× AR，已知接受长度oracle约2.75×；Oracle_Combine理想组合最多再获2.2×。",
+      "result": "n-gram最佳固定K=5约2.1× AR，已知接受长度oracle约2.75×；Oracle_Combine理想组合最多再获2.2×。；实际SGLang树K21在B64所有测试任务/两个模型低于AR，K3链仍正收益；Llama3.1-8B GSM8K EAGLE B1→128为1.73→1.21×。",
       "conditions": "Llama3.1-8B、InstructCoder、batch1。",
-      "limits": "oracle依赖完美方法及接受长度预测，忽略EAGLE草稿KV恢复代价，不是可部署实测收益。"
+      "limits": "oracle依赖完美方法及接受长度预测，忽略EAGLE草稿KV恢复代价，不是可部署实测收益。；链/树使用不同attention backend；单模型单任务不可外推。"
     },
     "evidenceRefs": [
       {
@@ -2510,6 +2710,12 @@ export const specDecEvidence = {
         "excerpt": "Oracle_Combine 每位置先知选择EAGLE或n-gram中接受跨度较长者，再使用真实接受长度作为提议长度；相对最佳固定策略最高额外2.2×。InstructCoder空间最大，GSM8K组合收益很小。",
         "sourceUrl": "https://arxiv.org/html/2601.11580v2",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "§3.2 Fig2 / §4.1 Eq1",
+        "sourceUrl": "https://arxiv.org/html/2601.11580v2",
+        "excerpt": "固定depth3的K21树在B64全测试组合负收益；K3链仍正收益。Eq1假设target并行验证近似单步成本，高负载下可能不成立。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2517,19 +2723,23 @@ export const specDecEvidence = {
       "impact": "不匹配基线和理想 oracle 会混淆局部接受收益与实际系统收益。",
       "designs": [
         {
-          "title": "强基线",
-          "mechanism": "比较任务、方法与执行配置"
+          "title": "成本分解",
+          "mechanism": "Eq1的几何期望假设低batch target并行verify成本近似单token；compute-bound时不成立。"
         },
         {
-          "title": "Oracle 对照",
-          "mechanism": "以已知接受长度及理想组合估计潜在上限。"
+          "title": "链与树对照",
+          "mechanism": "固定depth3比较K3/6/21，chain与tree使用不同attention backend，评估系统整体而非纯拓扑。"
+        },
+        {
+          "title": "分布驱动oracle",
+          "mechanism": "使用实际接受trace，按真实接受长度与最佳方法先知选择模拟上界；不计算实际切换恢复成本。"
         }
       ],
       "engineering": "Oracle 不包含所有配置切换和状态恢复成本，不能作为实际部署结果。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "§8.2及摘要复核"
+      "level": "arXiv v2 §§3–8、时间分解、接受分布与oracle"
     }
   },
   "vllm#65175": {
@@ -2554,6 +2764,12 @@ export const specDecEvidence = {
         "excerpt": "H100 Qwen3-8B XPress K15、greedy、SPEED-Bench throughput_1K、3次30s稳态中位数。AV off/旧AV on/修复后on：c1 408/118/375，c8 2494/812/2291，c32 4468/2227/5389，c64 4471/2856/6242，c128 4967/3665/6810 tok/s；修复仍有低载负收益。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/model_executor/models/qwen3_xpress.py; vllm/v1/worker/gpu/spec_decode/xpress/speculator.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/65175/files",
+        "excerpt": "XPress refinement可选择返回最后一轮logits，acceptance estimator启用才请求并传sample映射；保留top-c或全词表对应分数，不增加额外完整draft forward。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2564,6 +2780,10 @@ export const specDecEvidence = {
       "result": "修复后c1/c8相较AV off仍慢约8%；c32起更快，c32 off/on 4468/5389 tok/s。",
       "conditions": "单H100、Qwen3-8B、XPress K15、SPEED-Bench greedy。",
       "limits": "估计器正确不等于所有负载下有净收益。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#62784": {
@@ -2600,6 +2820,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
         "excerpt": "80/80 outputs equal for EAGLE3 and DFlash with VLLM_BATCH_INVARIANT=1; 1P1D and DP=2 each 40/40 outputs equal.",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/core/sched/scheduler.py; vllm/v1/worker/gpu/dp_utils.py; vllm/v1/worker/gpu/spec_decode/dflash/speculator.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784/files",
+        "excerpt": "未完成prefill或必然达到输出上限的请求无需下一轮草稿；仅所有rank都同意时K=0。DFlash仍写hidden states和context KV；target-dependent AR保留必要状态更新但skip sample。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2610,6 +2836,10 @@ export const specDecEvidence = {
       "result": "prefill-only throughput EAGLE3 +1.9%、DFlash +7.3%；chunk2048收益较小。",
       "conditions": "单GB300、Qwen3-8B、64×16K prompt、1 output、chunk512。",
       "limits": "KV同步仍需执行，不等于真正AR路径。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#67291": {
@@ -2646,6 +2876,12 @@ export const specDecEvidence = {
         "excerpt": "GB300 Qwen3-8B DFlash K16 max batched tokens32768；FLASH_ATTN target两块2GiB workspace→0，KV blocks20720→21120；FLASHINFER target一块2GiB→0，KV blocks20680→20880；32/32 greedy一致。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/worker/gpu/attn_utils.py; vllm/v1/worker/gpu/model_runner.py; vllm/v1/worker/utils.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291/files",
+        "excerpt": "prefill_context_kv_only下对纯draft层group不建metadata builder；调用方统一过滤空builder组，保留draft context KV。不是删除所有draft attention或缓存。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2656,6 +2892,10 @@ export const specDecEvidence = {
       "result": "FA target释放4GiB workspace、KV blocks+1.9%；FlashInfer target 2GiB、+1.0%。",
       "conditions": "GB300、1P1D NIXL、Qwen3-8B、DFlash K16、max batched tokens32768。",
       "limits": "保留交接布局；并发长提示一轮单条输出差异，重复未复现。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#22485": {
@@ -2680,6 +2920,12 @@ export const specDecEvidence = {
         "excerpt": "P HC/rank 320MiB→0，自动KV budget17.06→17.37GiB；D HC6.5625MiB→0，KV16.54→16.55GiB。D TPOT12.354→12.291ms，PD输出8039→8144 tok/s；P prefill2264.6→2267.4ms。14 CPU测试通过。",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/models/deepseek_v41/model.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485/files",
+        "excerpt": "修改DeepSeek V4.1模型的DSpark专用HC buffer分配路径，释放不用的target-side缓存；显存可转为KV容量，不能按释放字节直接推导decode提速。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2690,6 +2936,10 @@ export const specDecEvidence = {
       "result": "P HC/rank320MiB→0、自动KV budget17.06→17.37GiB，D TPOT12.354→12.291ms，P基本不变。",
       "conditions": "作者PD测试；合成请求高接受率。",
       "limits": "P文本189/192匹配；严格logprob等价尚未确认。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "sglang#50966": {
@@ -2719,6 +2969,12 @@ export const specDecEvidence = {
         "excerpt": "B300 GLM-5.3-Flash NVFP4 TP4，AR/旧steps0/新steps0：B128 11.39/12.23/11.64ms，B256 15.83/17.62/16.05，B448 22.49/25.99/22.67。GSM8K c300 AR556/600、adaptive+change548/600，c4 90/100→93/100；55 H200 kernel测试通过。",
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · python/sglang/kernels/ops/attention/linear/kda_replayssm_spec_decode.py; python/sglang/srt/layers/attention/linear/kernels/kda_triton.py",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966/files",
+        "excerpt": "EAGLE-family且draft_token_num=1时verify改用原位decode写state，commit按同一predicate跳过fold；仍保留tracking，ragged layout不走该路径，避免两次更新。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2729,6 +2985,10 @@ export const specDecEvidence = {
       "result": "batch448 AR22.49ms，steps0 25.99→22.67ms；batch128 12.23→11.64ms（AR11.39）。",
       "conditions": "B300、GLM-5.3-Flash NVFP4 TP4；v0.5.23 backport组合。",
       "limits": "仅特定ReplaySSM路径；草稿权重/KV驻留未解决，main端到端测量未完成。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:Leviathan et al.": {
@@ -3294,8 +3554,8 @@ export const specDecEvidence = {
     "summary": "利用词表局部性降低草稿输出投影成本。",
     "problem": "大词表 LM Head 投影在多步草稿中重复执行，局部候选通常只需要少量词元。",
     "method": "每步构建极小active vocabulary，结合prompt/prefill高概率词与前轮draft tree及target验证top tokens；GPU resident滑动窗口及异步gather将稀疏weight读取转换为dense LM Head。",
-    "outcome": "早期MicroSpec v1 Table3 Llama3-8B：仅context313.3、仅动态351.4、联合无async364.1、联合async392.7 tok/s；ICML摘要报告draft time平均−51.6%，相对EAGLE2/3 1.17–1.29×。。最终会议PDF尚未直接取得，需复核版本差异；词表裁剪改变实际q，精确采样需使用裁剪后概率；稀疏gather不一定跨后端有利。",
-    "locator": "v1 §3.2 Eq3；v1 §3.3；v1 §4.5 Table3",
+    "outcome": "v2 Table3：Llama3.1-8B EAGLE3 362.2→430.0 tok/s，接受长度均4.25；Llama3.2-1B 739.6→944.8，AL 3.45→3.39。Table5异步gather完整项394.6（正文写392.7，原文内部不一致），无异步364.1。 Table5与正文数字不一致，保留两值；词表裁剪改变实际q；异步gather是否完全隐藏取决于硬件、batch与backbone时长。70B+ verify占比增大后Amdahl限制收益；会议PDF未逐页对照。",
+    "locator": "arXiv v2 §§3–5、Tables 3/5/6",
     "venue": "ICML 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -3308,34 +3568,40 @@ export const specDecEvidence = {
     ],
     "fullTitle": "NanoSpec: Accelerating Speculative Decoding using Minimalist In-Context Vocabularies",
     "review": {
-      "result": "早期MicroSpec v1 Table3 Llama3-8B：仅context313.3、仅动态351.4、联合无async364.1、联合async392.7 tok/s；ICML摘要报告draft time平均−51.6%，相对EAGLE2/3 1.17–1.29×。",
-      "conditions": "v1和会议最终版标题不同；上述消融来自v1，不能默认数值在最终版不变。",
-      "limits": "最终会议PDF尚未直接取得，需复核版本差异；词表裁剪改变实际q，精确采样需使用裁剪后概率；稀疏gather不一定跨后端有利。"
+      "result": "v2 Table3：Llama3.1-8B EAGLE3 362.2→430.0 tok/s，接受长度均4.25；Llama3.2-1B 739.6→944.8，AL 3.45→3.39。Table5异步gather完整项394.6（正文写392.7，原文内部不一致），无异步364.1。",
+      "conditions": "arXiv v2正式题名，与ICML摘要对应；Table3七任务均值，Table5 Llama3.1-8B SpecBench消融。",
+      "limits": "Table5与正文数字不一致，保留两值；词表裁剪改变实际q；异步gather是否完全隐藏取决于硬件、batch与backbone时长。70B+ verify占比增大后Amdahl限制收益；会议PDF未逐页对照。"
     },
     "evidenceRefs": [
-      {
-        "section": "v1 §3.2 Eq3",
-        "excerpt": "prompt/prefill词与动态draft/verifier候选stream。",
-        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
-        "kind": "原文数据摘要"
-      },
-      {
-        "section": "v1 §3.3",
-        "excerpt": "async gather与GPU bitmap。",
-        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
-        "kind": "原文数据摘要"
-      },
-      {
-        "section": "v1 §4.5 Table3",
-        "excerpt": "313.3/351.4/364.1/392.7 tok/s分离算法/系统增益。",
-        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
-        "kind": "原文数据摘要"
-      },
       {
         "section": "ICML 2026摘要",
         "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
         "kind": "原文数据摘要",
         "excerpt": "正式摘要报告超过40倍词表缩减、平均draft time下降51.6%、EAGLE2/3端到端1.17–1.29×。"
+      },
+      {
+        "section": "§3.2–3.3",
+        "excerpt": "prompt/prefill与动态草稿/验证候选联合词表；GPU状态与双stream gather。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Table3",
+        "excerpt": "EAGLE3 8B 362.2→430.0 tok/s，AL4.25不变；1B 739.6→944.8，AL3.45→3.39。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.5 Table5",
+        "excerpt": "313.3/351.4/364.1/394.6 tok/s；正文末句写392.7，保留原文差异。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.6 Table6 / §5",
+        "excerpt": "FP16 8B单配置额外24.02MB，随batch线性增长；大target verify主导限制总体收益。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v2",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3359,7 +3625,7 @@ export const specDecEvidence = {
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "同作者早期预印本MicroSpec v1 §§3–4.5；ICML最终版摘要"
+      "level": "arXiv v2 §§3–5、Tables 3/5/6、ICML摘要"
     }
   },
   "paper:Saguaro": {
@@ -3613,6 +3879,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
         "excerpt": "GSM8K线性K15/树预算32：148.37/189.77 tok/s；树预算16/64为186.18/154.65。MRCR线性K7/K15/树32为51.16/50.07/51.15 tok/s。",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/core/tree_scheduler.py; vllm_ascend/attention/attention_mask.py; vllm_ascend/ops/gdn.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324/files",
+        "excerpt": "树预算与draft深度分离，scheduler按树width留token/KV空间；显式祖先visibility mask、GDN indexed verify和专用draft FA3共同实现。配置限制BF16 Qwen3.x hybrid + DFlash2 K15且PP/CP=1。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3623,6 +3895,10 @@ export const specDecEvidence = {
       "result": "GSM8K线性K15 148.37→树预算32 189.77 tok/s；MRCR 50.07→51.15，近似线性K7 51.16。",
       "conditions": "A3、Qwen3.8-27B+DFlash2、BS1、FULL_DECODE_ONLY。",
       "limits": "当前greedy、PP/CP=1；非随机树验证证明。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm-ascend#23193": {
@@ -3659,6 +3935,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
         "excerpt": "Qwen3.8-27B E2E was blocked by an unrelated baseline GDN kernel error",
         "kind": "原文摘录"
+      },
+      {
+        "section": "关键实现 diff · vllm_ascend/models/qwen3_dflash2.py; vllm_ascend/attention/dsa_v1.py; vllm_ascend/ops/triton/dspark_swa_indices.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193/files",
+        "excerpt": "grouped conv block_size取实际num_query_tokens或anchor配置推导width而非一律K+1；SWA索引覆盖window+query width，kernel tile向上取2次幂而非直接使用384对齐宽度。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3669,6 +3951,10 @@ export const specDecEvidence = {
       "result": "v0.34.0 定向17 passed/2 skipped、广泛3943 passed；c410543d 定向19 passed、广泛3950 passed；既有硬件8/8一致。",
       "conditions": "CPU双基线验证（36ff0823，非GitHub CI）；前一等价修订A3/CANN9.2.1、Qwen3-4B K7 TP1 c4。",
       "limits": "Qwen3.8-27B E2E受非投机GDN基线错误阻塞；fresh CI E2E在PR正文中仍待完成。修复正确性而非性能。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#70590": {
@@ -3698,6 +3984,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
         "excerpt": "GPU test: 3 passed in 4.04s; OPT-125m ngram: 900 drafts, 469 accepted, no banned token in 3 requests; Qwen3.6 MTP2 greedy and temperature 0.8: OK.",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · docs/features/custom_logitsprocs.md; examples/features/logits_processor/ban_after_trigger.py; tests/v1/sample/test_ban_after_trigger.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590/files",
+        "excerpt": "明确K+1 logits行、局部position与已提交/暂定token历史；示例只从committed更新状态、分别mask draft行，测试slot回收/恢复。synthetic acceptance和forcing例外；拒绝batch-sharded sampling。接口契约/示例而非核心采样器新优化。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3708,6 +4000,10 @@ export const specDecEvidence = {
       "result": "GPU测试3 passed；OPT-125m ngram K3三请求无禁用词违规；Qwen3.6 MTP2 greedy及T0.8示例均OK。",
       "conditions": "GB10/CUDA13；OPT-125m ngram K3及Qwen3.6-35B-A3B NVFP4 MTP2。",
       "limits": "文档/示例/测试改动，非通用运行时修复；非随机分布证明。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "sglang#34043": {
@@ -3738,6 +4034,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/34043",
         "excerpt": "70-problem subset: DSpark reward 0.486 vs non-spec 0.471 on fixed build; pre-fix 0.257 vs 0.457.",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · python/sglang/srt/layers/attention/linear/inkling_sconv_backend.py; python/sglang/srt/model_executor/runner_utils/buffers.py",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/34043/files",
+        "excerpt": "graph warmup使用inert track mask/index/length，replay复制有效tracking并清零无效和尾部行；避免fresh/resume状态污染，非性能PR。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3748,6 +4050,10 @@ export const specDecEvidence = {
       "result": "修复前fresh/resume logits差0.5–3.0且top1翻转；修复后逐步差0。",
       "conditions": "相同10.5K prompt、缓存8960；选定70题SWE-bench子集。",
       "limits": "选定子集不代表总体正确率。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "vllm#68677": {
@@ -3771,6 +4077,12 @@ export const specDecEvidence = {
         "excerpt": "H100 SM90 BF16 TP1，每cell四批中位数，含prefill；Qwen3-4B+DFlash2全短5×256 1830.6→1851.6 tok/s，3×256+2×4096 768.9→1033.5，3×256+2×16384 175.7→238.5；DeepSeek-R1-Distill-Llama-8B+EAGLE3混合长短+45.1%/+57.0%。2048是暂定KV cutoff，非通用阈值。",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "关键实现 diff · vllm/v1/attention/backends/triton_attn.py; vllm/v1/worker/gpu/cudagraph_utils.py; vllm/v1/worker/gpu/model_runner.py",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/68677/files",
+        "excerpt": "固定width9、32Q/8KV/128 head、BF16等资格下额外capture long-KV split-K图；replay按实际KV长度选图，限制max requests及3D临时空间。短请求不保证获益。",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -3781,6 +4093,10 @@ export const specDecEvidence = {
       "result": "输出768.9→1033.5 tok/s；全短+1.1%且其他复测可负收益。；同模型3×256+2×16384为175.7→238.5 tok/s（+35.7%）。",
       "conditions": "H100 TP1 BF16、Qwen3-4B+DFlash2、batch5、3×256+2×4096。；含prefill的输出吞吐，每cell四批中位数。",
       "limits": "变量宽度不在范围。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "PR正文、关键实现diff及验证条件核查"
     }
   },
   "paper:ECHO": {
