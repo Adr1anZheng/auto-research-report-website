@@ -24,7 +24,8 @@ export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
     const evidence = problem.evidence.filter(card => {
       const haystack = [context, cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
         card.outcome, card.locator, card.venue, card.repository, card.status, card.readDepth, card.platform?.label,
-        card.platform?.basis, specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").toLowerCase();
+        card.platform?.basis, card.paperDetail?.scenario, card.paperDetail?.impact, card.paperDetail?.engineering,
+        ...(card.paperDetail?.designs.flatMap(d => [d.title, d.mechanism]) ?? []), specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").toLowerCase();
       return (kind === "all" || card.kind === kind) && terms.every(term => haystack.includes(term));
     });
     return { problem, evidence, contextMatches: terms.every(term => context.toLowerCase().includes(term)) };
@@ -94,6 +95,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
     ["性能与验证结果", card.review.result], ["实验条件", card.review.conditions], ["适用限制", card.review.limits],
   ] : [["效果与限制", card.outcome]];
   if (card.platform) fields.push(["Ascend 适用性依据", card.platform.basis]);
+  if (card.paperDetail) fields.push(["工程适用性", card.paperDetail.engineering]);
   return <dialog ref={dialog} className="sd-evidence-dialog" aria-labelledby="sd-evidence-title"
     onCancel={event => { event.preventDefault(); onClose(); }}
     onKeyDown={event => {
@@ -113,8 +115,8 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
       <p className="sd-dialog-summary">{card.summary}</p>
       {relevance && <p className="sd-card-relevance"><strong>与当前问题的关系：</strong>{relevance}</p>}
       <div className="sd-card-detail">
-        <section className="acl-v2-section"><h3>1. 研究问题</h3><p>{card.problem}</p></section>
-        <section className="acl-v2-section"><h3>2. 优化方法</h3><div className="acl-v2-key-idea"><strong>核心机制</strong><p>{card.method}</p></div></section>
+        <section className="acl-v2-section"><h3>1. 研究问题</h3>{card.paperDetail ? <dl className="acl-v2-field-grid">{[["场景", card.paperDetail.scenario], ["已有问题", card.problem], ["影响", card.paperDetail.impact]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd><p>{value}</p></dd></div>)}</dl> : <p>{card.problem}</p>}</section>
+        <section className="acl-v2-section"><h3>2. 优化方法</h3><div className="acl-v2-key-idea"><strong>核心机制</strong><p>{card.method}</p></div>{card.paperDetail && <div className="acl-v2-design-list" aria-label="核心设计">{card.paperDetail.designs.map((design, index) => <div className="acl-v2-design-item" key={design.title}><span className="acl-badge acl-tone-indigo">Design {index + 1}</span><h4>{design.title}</h4><p>{design.mechanism}</p></div>)}</div>}</section>
         <section className="acl-v2-section"><h3>3. 效果与边界</h3>
           <dl className="acl-v2-field-grid">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd><p>{value}</p></dd></div>)}</dl>
         </section>
@@ -127,7 +129,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
             </li>)}</ol>
           </details>
         </section>
-        <footer><span>原始证据定位：{card.locator}</span>{card.checkedAt && <span>PR 状态核查：{card.checkedAt}</span>}
+        <footer><span>原始证据定位：{card.locator}</span>{card.sourceReview && <span>原文复核：{card.sourceReview.date} · {card.sourceReview.level}</span>}{card.checkedAt && <span>PR 状态核查：{card.checkedAt}</span>}
           {card.mergedAt && <span>合入时间：{card.mergedAt}</span>}
           {card.sourceRevision && <span>核查时 PR head：<code>{card.sourceRevision}</code></span>}
           <a href={card.href} target="_blank" rel="noreferrer">查看原始来源 ↗</a>
