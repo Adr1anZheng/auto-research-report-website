@@ -620,9 +620,9 @@ export const specDecEvidence = {
     "href": "https://aclanthology.org/2026.findings-emnlp.498/",
     "summary": "批内不规则状态与 Hybrid 验证。",
     "problem": "矩形、右对齐批处理在各请求接受长度不同后，位置编号、mask 与 KV 可能失去同步，导致错误序列。",
-    "method": "EQSPEC 重新对齐序列与缓存以适应不同长度；EXSPEC 将同长度请求分组，降低重新对齐开销。区分状态错误与批相关浮点差异。",
-    "outcome": "SpecBench 三个模型族，EXSPEC 在 batch8 达到3×吞吐、95%相对普通解码 exact match；作者将剩余差异归因于浮点非确定性。EQSPEC 付出对齐成本，EXSPEC 约束组批；不能将 greedy 一致性直接解释为随机分布等价。",
-    "locator": "Abstract、§§2–4、Tables 2/4",
+    "method": "诊断连续矩形batch中不同接受长度引发位置、mask和KV错位；EQSPEC统一重对齐，EXSPEC将请求还原为独立ragged状态，优先拼接等长组，仅在无匹配时重对齐。",
+    "outcome": "Table2 EQSPEC/EXSPEC对B1无SD的exact match90.8–97.3%，DSD/BSP近零；Fig5连续布局重对齐最高占38%时延，EXSPEC B8约3×吞吐。。剩余差异与batch浮点/argmax一致，不能叫bit-exact；Appendix F明确paged/varlen消除矩形对齐不变量，不直接推广至vLLM/SGLang。",
+    "locator": "§3.1 Eq2 / Algorithm1；§3.2 Fig4；§4 Table2/Fig5及Appendix F",
     "venue": "Findings EMNLP 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -635,21 +635,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem",
     "review": {
-      "result": "EXSPEC batch8达3×吞吐、95%相对普通解码exact match。",
-      "conditions": "SpecBench、三个模型族；剩余差异作者归因于浮点非确定性。",
-      "limits": "EQSPEC有对齐成本，EXSPEC约束组批；greedy一致性不等同随机分布等价。"
+      "result": "Table2 EQSPEC/EXSPEC对B1无SD的exact match90.8–97.3%，DSD/BSP近零；Fig5连续布局重对齐最高占38%时延，EXSPEC B8约3×吞吐。",
+      "conditions": "A10080GB、PyTorch2.7、HF4.51.3、greedy K5，三模型族及SpecBench；Fig5归一化到各自B1。",
+      "limits": "剩余差异与batch浮点/argmax一致，不能叫bit-exact；Appendix F明确paged/varlen消除矩形对齐不变量，不直接推广至vLLM/SGLang。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract、§§2–4、Tables 2/4",
-        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498/",
-        "excerpt": "SpecBench 三个模型族，EXSPEC 在 batch8 达到3×吞吐、95%相对普通解码 exact match；作者将剩余差异归因于浮点非确定性。EQSPEC 付出对齐成本，EXSPEC 约束组批；不能将 greedy 一致性直接解释为随机分布等价。",
-        "kind": "已有解读摘要"
+        "section": "§3.1 Eq2 / Algorithm1",
+        "excerpt": "δ_i=L′−L−a_i，token、mask、positions、KV同时重排。",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498.pdf",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498/",
-        "excerpt": "EQSPEC 通过恢复矩形批中位置与序列的不变量解决 ragged tensor；EXSPEC 以相同长度组批避免重对齐。在 SpecBench 三个模型族中，batch 8 报告最高 3× 吞吐、95% exact match；剩余差异归因于浮点非确定性。",
+        "section": "§3.2 Fig4",
+        "excerpt": "SequencePool与等长组，失败才重对齐。",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4 Table2/Fig5及Appendix F",
+        "excerpt": "exact/partial match定位错误；重对齐最高38%，现代paged layout不受I1约束。",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498.pdf",
         "kind": "原文数据摘要"
       }
     ],
@@ -658,19 +664,23 @@ export const specDecEvidence = {
       "impact": "各请求接受长度不同可能使 mask、位置编号及缓存失配。",
       "designs": [
         {
+          "title": "布局不变量",
+          "mechanism": "左padding与内容长度之和等于batch宽度，位置ID与有效KV对应；不同接受数要求同步重排。"
+        },
+        {
           "title": "EQSPEC",
-          "mechanism": "重新对齐序列与缓存以容纳变长接受"
+          "mechanism": "L′=max(c_i+a_i)，δ_i=L′−L−a_i；重新左padding、mask、position ID、KV shift；bonus尚无KV需下一步forward。"
         },
         {
           "title": "EXSPEC",
-          "mechanism": "按长度分组，减少对齐操作。"
+          "mechanism": "SequencePool保存独立状态；EOS即移除，滑窗扫描等长组并拼接，fallback才unpad–append–repad。"
         }
       ],
       "engineering": "适用于存在 ragged tensor 布局问题的批实现；应以具体 cache layout 和数值一致性契约为准。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "会议全文 §§2–4及Appendix F：同步不变量、调度和数值对照"
     }
   },
   "paper:Twig": {
@@ -1100,9 +1110,9 @@ export const specDecEvidence = {
     "href": "https://aclanthology.org/2026.emnlp-main.585/",
     "summary": "面向 Agent 批处理的结构隔离草稿与动态预算。",
     "problem": "多 Agent 批推理中轨迹片段之间的重复性不同，跨语义段匹配及统一草稿长度可能造成大量无效候选。",
-    "method": "按应用工作流语义片段隔离检索缓存，依据 Agent-level redundancy 为各请求分配草稿长度，使共享预算集中到可复用的延续。",
-    "outcome": "Qwen3-8B 代码 Agent 消融：仅结构隔离、仅冗余分配、联合机制分别为1.25、1.10、1.30× AR 整体输出率。MiMo-7B USACO 任务 AR/MTP/AgentSpec 约2572/1875/3319 tok/s；指标为整段任务速率，不是 SLO goodput。",
-    "locator": "Table 3",
+    "method": "利用agent语义块隔离历史候选检索，基于同块、同query续写前缀一致程度分配动态batch草稿长度。",
+    "outcome": "§5.7 Table6两模块分别有效且组合最好，结构隔离贡献更大；Table2相对强基线最高+104% goodput，部分传统SD低于AR。。依赖可识别语义边界、重复历史与query关联；不能外推普通聊天。前缀保底可能影响严格预算，需实测。",
+    "locator": "§4.1 Algorithm1；§4.2 Eqs1–3；§5.7 Table6",
     "venue": "EMNLP 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1116,21 +1126,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "AgentSpec: Speculative Decoding for Batch Inference of LLM Agents",
     "review": {
-      "result": "结构隔离、冗余分配、联合机制分别1.25/1.10/1.30× AR；MiMo-7B AR/MTP/AgentSpec约2572/1875/3319 tok/s。",
-      "conditions": "Qwen3-8B代码Agent消融；MiMo-7B USACO任务。",
-      "limits": "整段任务速率，非SLO goodput。"
+      "result": "§5.7 Table6两模块分别有效且组合最好，结构隔离贡献更大；Table2相对强基线最高+104% goodput，部分传统SD低于AR。",
+      "conditions": "四个模型族、五类agent workload、vLLM一致服务配置；goodput按论文tokens/s口径。",
+      "limits": "依赖可识别语义边界、重复历史与query关联；不能外推普通聊天。前缀保底可能影响严格预算，需实测。"
     },
     "evidenceRefs": [
       {
-        "section": "Table 3",
-        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585/",
-        "excerpt": "Qwen3-8B 代码 Agent 消融：仅结构隔离、仅冗余分配、联合机制分别为1.25、1.10、1.30× AR 整体输出率。MiMo-7B USACO 任务 AR/MTP/AgentSpec 约2572/1875/3319 tok/s；指标为整段任务速率，不是 SLO goodput。",
-        "kind": "已有解读摘要"
+        "section": "§4.1 Algorithm1",
+        "excerpt": "PDA跟踪块，块隔离cache与检索。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585.pdf",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585/",
-        "excerpt": "按 Agent 工作流结构隔离草稿检索，并根据冗余度分配预算；实现于 vLLM，在五类工作负载、四个模型族上评估。摘要不支持逐项复核 Table 3 的既有数字。",
+        "section": "§4.2 Eqs1–3",
+        "excerpt": "冗余分数、低支持惩罚、按请求动态长度。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.7 Table6",
+        "excerpt": "结构隔离与预算分配消融，前者贡献较大。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585.pdf",
         "kind": "原文数据摘要"
       }
     ],
@@ -1139,19 +1155,23 @@ export const specDecEvidence = {
       "impact": "跨片段检索与统一长度使候选预算浪费。",
       "designs": [
         {
-          "title": "语义片段隔离",
-          "mechanism": "按应用工作流组织检索缓存"
+          "title": "结构隔离",
+          "mechanism": "应用提供start/end tags；缓存token→string映射及服务端增量PDA，按application/query识别语义块，块内检索。"
         },
         {
-          "title": "冗余感知分配",
-          "mechanism": "按 Agent 层级重复性调整草稿长度。"
+          "title": "冗余评分",
+          "mechanism": "g=(c/n)p(n)，p(n)=g_min+(1−g_min)(1−e^(1−n))；n个候选中c个同意高频前缀，低support降权。"
+        },
+        {
+          "title": "预算分配",
+          "mechanism": "B_t=floor(α/bz)，按g_i/Σg分配，并以最可信前缀长度作为下限；不能把近似预算说成严格hard cap。"
         }
       ],
       "engineering": "适合可识别工作流片段且存在重复的应用；普通对话与低重复任务需独立评价。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "会议全文 §§4–5.7、Algorithms1–2、消融"
     }
   },
   "paper:AsymSpec": {
@@ -1160,9 +1180,9 @@ export const specDecEvidence = {
     "href": "https://aclanthology.org/2026.emnlp-main.2311/",
     "summary": "上下文不对称推测解码。",
     "problem": "Agent 历史长且持续变化，较大验证模型的完整上下文访问昂贵。",
-    "method": "轻量草稿读取完整输入，目标验证器读取压缩上下文；用 contrastive δ-fusion 与 divergence-aware gate 融合输出。",
-    "outcome": "作者报告平均保留约90%完整上下文准确率，独立文本能力评测吞吐1.3–1.7×、计算成本为0.2–0.3×。目标参照分布已改变，是质量—效率折中，不是相对原完整目标的严格无损加速。",
-    "locator": "EMNLP 2026 · Abstract",
+    "method": "小drafter分别读取full/comp上下文并产生logits a,b；大verifier仅看comp产生t。以同模型差δ=a−b修正信息丢失，CDA门控决定接受候选或输出融合argmax。",
+    "outcome": "Table1 K2 text capability汇总1.45× Ceiling吞吐、0.23× compute；Table6 LongBench Floor45.0，CDA52.8，raw aug56.9，SCD-style48.0，本法59.7，Ceiling65.5。。原文明确不保持严格target分布；FLOPs不是实际设备时延，需承担双drafter KV与压缩代价。不能与无损SD同一质量契约。",
+    "locator": "§3 Fig1/Eqs1–4；§4 Table1；§6 Table6",
     "venue": "EMNLP 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1176,21 +1196,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "AsymSpec: Context-Asymmetric Speculative Decoding for Agentic LLMs",
     "review": {
-      "result": "平均保留约90%完整上下文准确率；独立文本评测吞吐1.3–1.7×、计算成本0.2–0.3×。",
-      "conditions": "完整上下文为质量参照；文本能力评测。",
-      "limits": "目标参照分布改变，属质量—效率折中，非严格无损加速。"
+      "result": "Table1 K2 text capability汇总1.45× Ceiling吞吐、0.23× compute；Table6 LongBench Floor45.0，CDA52.8，raw aug56.9，SCD-style48.0，本法59.7，Ceiling65.5。",
+      "conditions": "压缩verifier与full-context Ceiling对比，LongBench消融4B drafter/K2/γ0.5；GAIA等独立协议。",
+      "limits": "原文明确不保持严格target分布；FLOPs不是实际设备时延，需承担双drafter KV与压缩代价。不能与无损SD同一质量契约。"
     },
     "evidenceRefs": [
       {
-        "section": "EMNLP 2026 · Abstract",
-        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311/",
-        "excerpt": "作者报告平均保留约90%完整上下文准确率，独立文本能力评测吞吐1.3–1.7×、计算成本为0.2–0.3×。目标参照分布已改变，是质量—效率折中，不是相对原完整目标的严格无损加速。",
-        "kind": "已有解读摘要"
+        "section": "§3 Fig1/Eqs1–4",
+        "excerpt": "full与comp小模型差值、JSD gate及融合argmax。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311.pdf",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311/",
-        "excerpt": "将草稿与目标模型的上下文非对称处理；四项能力和两个端到端基准评估，平均保留约 90% 全上下文准确率，独立文本生成吞吐为 1.3–1.7×，计算量为 0.2–0.3×。不等同于无损投机。",
+        "section": "§4 Table1",
+        "excerpt": "压缩协议、1.45×吞吐/0.23×compute。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6 Table6",
+        "excerpt": "同模型差值的增量及不完全恢复。",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311.pdf",
         "kind": "原文数据摘要"
       }
     ],
@@ -1199,19 +1225,23 @@ export const specDecEvidence = {
       "impact": "目标历史访问成本高，直接裁剪可能损失任务能力。",
       "designs": [
         {
-          "title": "非对称上下文",
-          "mechanism": "轻量草稿读完整历史，目标读取压缩历史"
+          "title": "非对称状态",
+          "mechanism": "full drafter与base drafter共享权重但KV分离；target不持有完整输入。"
         },
         {
-          "title": "分布融合",
-          "mechanism": "使用 contrastive δ-fusion 与 divergence-aware gate。"
+          "title": "CDA",
+          "mechanism": "以JSD调节γeff=γ exp(−D)，范围γ/2到γ；若softmax(t)[d_i]>γeff softmax(b)[d_i]则接纳。"
+        },
+        {
+          "title": "δ融合",
+          "mechanism": "首拒绝输出argmax(t+β(a−b))；这是有损steering，不是严格随机RS。跨模态依赖词表对齐。"
         }
       ],
       "engineering": "工程上是质量—效率折中；不能作为原完整目标的无损推测替代。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "会议全文 §§3–6、Eqs1–4及Table6"
     }
   },
   "paper:REST": {
@@ -1220,9 +1250,9 @@ export const specDecEvidence = {
     "href": "https://aclanthology.org/2024.naacl-long.88/",
     "summary": "从文本匹配与检索生成草稿。",
     "problem": "额外神经草稿的前向及权重驻留可能抵消推测收益，而代码和文本存在可检索的重复延续。",
-    "method": "从检索库匹配当前后缀，组织候选延续为 trie，由目标模型验证有效路径，无需神经草稿。",
-    "outcome": "单 A6000、HumanEval one-shot greedy，CodeLlama-7B 为11.82 ms/token，对照辅助模型推测15.90；13B 为19.53 对19.39，未获益。扩大检索库可提高进度但增加存储与查询耗时。",
-    "locator": "原始论文 · 方法与评测",
+    "method": "以预构建context-continuation datastore替代小模型；最长suffix exact match检索续写，按Trie前缀频率选择固定节点预算，树attention共享前缀。",
+    "outcome": "Table2 CodeLlama7B HumanEval greedy baseline27.89ms/token，0.9GB datastore15.28ms/1.83×，4.4GB13.98ms/1.99×，检索成本0.2→0.5ms。。领域相关；更大datastore同时增加检索开销。单batch结果不能证明高并发吞吐；候选树与合法target采样应区分。",
+    "locator": "§3 Algorithm1；§3 Algorithm2；§5 Table2",
     "venue": "NAACL 2024",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1234,21 +1264,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "REST: Retrieval-Based Speculative Decoding",
     "review": {
-      "result": "CodeLlama-7B 11.82 ms/token，对照辅助模型投机15.90；13B 19.53对19.39，未获益。",
-      "conditions": "单A6000、HumanEval one-shot greedy。",
-      "limits": "扩大检索库可能提高进度，同时增加存储及查询耗时。"
+      "result": "Table2 CodeLlama7B HumanEval greedy baseline27.89ms/token，0.9GB datastore15.28ms/1.83×，4.4GB13.98ms/1.99×，检索成本0.2→0.5ms。",
+      "conditions": "7B/13B单batch，代码与MT-Bench，分别greedy/nucleus；原文Table1与消融配置不同。",
+      "limits": "领域相关；更大datastore同时增加检索开销。单batch结果不能证明高并发吞吐；候选树与合法target采样应区分。"
     },
     "evidenceRefs": [
       {
-        "section": "原始论文 · 方法与评测",
-        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88/",
-        "excerpt": "单 A6000、HumanEval one-shot greedy，CodeLlama-7B 为11.82 ms/token，对照辅助模型推测15.90；13B 为19.53 对19.39，未获益。扩大检索库可提高进度但增加存储与查询耗时。",
-        "kind": "已有解读摘要"
+        "section": "§3 Algorithm1",
+        "excerpt": "最长suffix exact match及suffix array。",
+        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88.pdf",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88/",
-        "excerpt": "基于检索生成候选，无需额外草稿模型训练；代码及文本生成的 7B/13B 模型单请求评估报告 1.62–2.36× 加速。既有逐模型时延表未在本次摘要复核中重新核验。",
+        "section": "§3 Algorithm2",
+        "excerpt": "频次加权Trie、固定节点预算与共享前缀。",
+        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5 Table2",
+        "excerpt": "datastore大小、检索时间和token时延的联合变化。",
+        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88.pdf",
         "kind": "原文数据摘要"
       }
     ],
@@ -1257,19 +1293,23 @@ export const specDecEvidence = {
       "impact": "额外草稿模型权重与串行前向可能抵消加速。",
       "designs": [
         {
-          "title": "后缀检索",
-          "mechanism": "从已有文本库匹配候选延续"
+          "title": "检索",
+          "mechanism": "suffix array从最长16-token suffix逐步缩短至匹配，无dense retrieval forward。"
         },
         {
-          "title": "Trie 验证",
-          "mechanism": "共享重复前缀，由目标验证路径。"
+          "title": "树构造",
+          "mechanism": "续写prefix插入Trie并累计频次；按权重保留c个高频节点，BFS编码伪序列，用拓扑mask验证。"
+        },
+        {
+          "title": "代价",
+          "mechanism": "检索+Trie成本与datastore规模、领域匹配相关；不需要训练draft，但不意味着无额外存储。"
         }
       ],
       "engineering": "适合重复性高且检索开销可控的场景；需计入索引空间与查询成本。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "会议全文 §§3–5、Algorithms1–2与datastore消融"
     }
   },
   "paper:MagicDec": {
@@ -2687,9 +2727,9 @@ export const specDecEvidence = {
     "href": "https://proceedings.mlr.press/v202/leviathan23a.html",
     "summary": "标准精确推测采样的概率合同。",
     "problem": "目标串行采样昂贵，但草稿预测错误不能改变目标输出分布。",
-    "method": "从实际草稿条件分布 q 采样，按 min(1,p/q) 接受；拒绝后从归一化正残差采样，全部接受后再从目标分布取一枚 token。",
-    "outcome": "作者在 T5-XXL 上相对标准 T5X 实现报告2–3×加速；理论保证在实际条件提议分布和对应目标分布下保持采样分布，不适用于未经修正的任意动态筛选。",
-    "locator": "§§2–3、Algorithm 1",
+    "method": "小模型沿实际条件q生成γ个候选；target并行计算每个候选位置及下一位置p，按min(1,p/q)逐个接纳；首拒绝从归一化正残差采样，全接受则从target下一位置采样。",
+    "outcome": "论文T5-XXL对标准T5X报告2–3×加速；Algorithm1保证目标采样分布保持。。分布等价不意味着随机seed逐token相同；变更候选筛选或proposal law须重新证明，iid近似不能当作真实动态接受模型。",
+    "locator": "§2.3 Algorithm1；§3.1–3.2 Eq1/Lemma3.3；Appendix A.1",
     "venue": "ICML 2023",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -2699,15 +2739,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Fast Inference from Transformers via Speculative Decoding",
     "review": {
-      "result": "T5-XXL相对标准T5X 2–3×；理论保持目标采样分布。",
-      "conditions": "T5-XXL；实际条件提议分布及对应目标分布；Algorithm 1。",
-      "limits": "不适用于未经修正的任意动态筛选。"
+      "result": "论文T5-XXL对标准T5X报告2–3×加速；Algorithm1保证目标采样分布保持。",
+      "conditions": "原论文模型与T5X基线；理论期望公式采用独立同分布简化；采样分布含实际temperature等变换。",
+      "limits": "分布等价不意味着随机seed逐token相同；变更候选筛选或proposal law须重新证明，iid近似不能当作真实动态接受模型。"
     },
     "evidenceRefs": [
       {
-        "section": "PMLR Abstract",
-        "sourceUrl": "https://proceedings.mlr.press/v202/leviathan23a.html",
-        "excerpt": "原论文在T5-XXL上相对标准T5X实现报告2–3×加速；近似模型产生候选，目标并行验证并保持采样分布。",
+        "section": "§2.3 Algorithm1",
+        "excerpt": "先采q再按p/q接受，首拒绝采正残差，全部通过采bonus。",
+        "sourceUrl": "https://proceedings.mlr.press/v202/leviathan23a/leviathan23a.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§3.1–3.2 Eq1/Lemma3.3",
+        "excerpt": "iid几何期望与总变差接受率。",
+        "sourceUrl": "https://proceedings.mlr.press/v202/leviathan23a/leviathan23a.pdf",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Appendix A.1",
+        "excerpt": "单token概率守恒证明。",
+        "sourceUrl": "https://proceedings.mlr.press/v202/leviathan23a/leviathan23a.pdf",
         "kind": "原文数据摘要"
       }
     ],
@@ -2716,19 +2768,23 @@ export const specDecEvidence = {
       "impact": "直接采用草稿候选会改变目标分布。",
       "designs": [
         {
-          "title": "候选与验证",
-          "mechanism": "从 q 生成候选，目标并行计算各位置条件概率"
+          "title": "概率质量守恒",
+          "mechanism": "接受质量q(x)min(1,p/q)=min(p,q)，拒绝总质量恰为Σ(p−q)_+，两者相加还原p。"
         },
         {
-          "title": "接受与纠正",
-          "mechanism": "以 min(1,p/q) 接受，首次拒绝从正残差采样。"
+          "title": "每轮输出",
+          "mechanism": "取首拒绝前缀与一个校正token；全接纳时额外bonus，输出1..γ+1。"
+        },
+        {
+          "title": "成本模型",
+          "mechanism": "iid接受率α假设下E[τ]=(1−α^(γ+1))/(1−α)，α=Σmin(p,q)；实际链条件相关时用prefix survival。"
         }
       ],
       "engineering": "不要求修改目标架构或训练；具体候选选择必须满足算法的实际分布前提。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议原文摘要"
+      "level": "ICML原文 §§2–3、Algorithm1与Appendix A.1"
     }
   },
   "paper:Block Verification": {
@@ -3332,11 +3388,11 @@ export const specDecEvidence = {
     "href": "https://arxiv.org/abs/2601.11652v2",
     "summary": "异构端云草稿与云端验证批调度。",
     "problem": "边缘草稿和云端目标解耦后，通信、验证干扰及 SLO 成为独立成本。",
-    "method": "联合动态草稿控制、验证时间估计器和 SLO-aware batching。",
-    "outcome": "作者报告相对中心化服务和 SLED，系统容量分别最高2.1×、4.1×，goodput 分别最高1.94×、3.7×。这是端云网络与验证调度条件下的结果，不能当作 TP/EP collective 优化证据。",
-    "locator": "arXiv v2 · Abstract；DOI 10.1145/3805653",
+    "method": "边缘设备运行草稿、集中GPU做verifier；预测首次拒绝以提前停止无效草稿，验证batch同时满足内存预算和各请求SLO deadline，优先紧急EDF再按utility填充。",
+    "outcome": "Table2 Qwen3-32B Class4容量WISP86、central41、SLED21设备；Table3 goodput631.86/326.12/170.82 tokens/s。。容量指满足SLO设备数，不是单GPU并发；SLED无prefix caching形成基线差异；非同设备SD比较。",
+    "locator": "§4.1；§4.2–4.3 Algorithm1/Eqs15–16；§5.2 Tables2–3",
     "venue": "PACM/POMACS 2026 (SIGMETRICS)",
-    "readDepth": "摘要核查",
+    "readDepth": "论文机制与实验",
     "authors": [
       "Xiangchen Li",
       "Jiakun Fan",
@@ -3351,21 +3407,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "WISP: Waste- and Interference-Suppressed Distributed Speculative LLM Serving at the Edge via Dynamic Drafting and SLO-Aware Batching",
     "review": {
-      "result": "相对中心化服务、SLED容量最高2.1×/4.1×，goodput最高1.94×/3.7×。",
-      "conditions": "端云网络及验证调度。",
-      "limits": "不可作为TP/EP collective优化证据。"
+      "result": "Table2 Qwen3-32B Class4容量WISP86、central41、SLED21设备；Table3 goodput631.86/326.12/170.82 tokens/s。",
+      "conditions": "边缘/集中异构部署；SLO classes2/4/6/8 tokens/s，按端到端token速度判违约，goodput仅统计verified committed tokens。",
+      "limits": "容量指满足SLO设备数，不是单GPU并发；SLED无prefix caching形成基线差异；非同设备SD比较。"
     },
     "evidenceRefs": [
       {
-        "section": "arXiv v2 · Abstract；DOI 10.1145/3805653",
-        "sourceUrl": "https://arxiv.org/abs/2601.11652v2",
-        "excerpt": "作者报告相对中心化服务和 SLED，系统容量分别最高2.1×、4.1×，goodput 分别最高1.94×、3.7×。这是端云网络与验证调度条件下的结果，不能当作 TP/EP collective 优化证据。",
-        "kind": "已有解读摘要"
+        "section": "§4.1",
+        "excerpt": "拒绝预测器与过度草稿成本。",
+        "sourceUrl": "https://arxiv.org/html/2601.11652v2",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "端云草稿/验证解耦，控制无效草稿时间及验证干扰；相对中心化/SLED容量最高2.1/4.1×，goodput 1.94/3.7×。",
-        "sourceUrl": "https://arxiv.org/abs/2601.11652",
+        "section": "§4.2–4.3 Algorithm1/Eqs15–16",
+        "excerpt": "deadline及memory约束，EDF与utility贪心。",
+        "sourceUrl": "https://arxiv.org/html/2601.11652v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.2 Tables2–3",
+        "excerpt": "Class4设备数86/41/21及系统goodput。",
+        "sourceUrl": "https://arxiv.org/html/2601.11652v2",
         "kind": "原文数据摘要"
       }
     ],
@@ -3374,23 +3436,23 @@ export const specDecEvidence = {
       "impact": "跨网络传输、验证干扰及 SLO 共同影响容量。",
       "designs": [
         {
-          "title": "动态草稿",
-          "mechanism": "控制边缘候选"
+          "title": "拒绝预测",
+          "mechanism": "二分类预测候选被拒绝的可能性，停止后续无效draft；错判的机会成本与额外计算分开。"
         },
         {
-          "title": "验证估计",
-          "mechanism": "预测云端服务时间"
+          "title": "SLO约束调度",
+          "mechanism": "每个dispatch对tentative batch估计显存、完成时刻及最早deadline；EDF先接关键请求，再utility greedy填充，非全局最优。"
         },
         {
-          "title": "SLO-aware batching",
-          "mechanism": "降低批干扰。"
+          "title": "验证引擎",
+          "mechanism": "批量一步验证、分页KV与prefix cache复用；系统收益也来自减少基线的prefix重复计算。"
         }
       ],
       "engineering": "适用于端云网络架构，非 TP/EP collective 方案。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "v2原文摘要"
+      "level": "v2 §§4–5，Algorithm1、容量和goodput定义"
     }
   },
   "paper:EfficientRollout": {
