@@ -19,6 +19,7 @@ export type SpecDecEvidence = {
   number?: number;
   mergedAt?: string;
   sourceRevision?: string;
+  review?: { result: string; conditions: string; limits: string };
   platform?: { label: string; basis: string };
   evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "已有解读摘要" }[];
 };
@@ -145,6 +146,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 H200、CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "host 76–90→约15 μs，GPU 85–100→22–30 μs；4783→6803 tok/s，预编译方案6756 tok/s。",
+      "conditions": "H200；Qwen3-4B、DSpark K7、GSM8K、c16。",
+      "limits": "收益包含消除编译停顿，不等于纯 kernel 加速。"
     }
   },
   "paper:ForeSpark": {
@@ -241,11 +247,22 @@ export const specDecEvidence = {
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
         "excerpt": "**Tradeoffs.** Opt-in because the mask positions of a block attend to each other, so a shorter block can change the drafts: plain DFlash's acceptance length dropped 3% here while DFlash2's did not. Narrowing adds per-wid…",
         "kind": "原文摘录"
+      },
+      {
+        "section": "Validation · DFlash2 dynamic rows, c=128",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
+        "excerpt": "dynamic: 11331 tok/s, ITL 18.49 ms, AL 1.74; dynamic + narrowing: 13917 tok/s, ITL 14.74 ms, AL 1.73; static K=1: 14203 tok/s, ITL 14.40 ms, AL 1.72.",
+        "kind": "已有解读摘要"
       }
     ],
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 H100、CUDA、B300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "DFlash2 输出11331→13917 tok/s（+22.8%）；最佳静态K1为14203。plain DFlash AL 1.67→1.62；图53→207，捕获+2 s，显存1.49→1.50 GiB；greedy 7/8逐字匹配。",
+      "conditions": "单H100 80GB；Qwen3-8B、MT-Bench、greedy、K最大7、c128；512输出token，prefix caching关闭。",
+      "limits": "默认关闭；块内 mask 交互使宽度变化可能改变草稿；DSpark、XPress、LiLiCorr 不支持此 flag。"
     }
   },
   "vllm#68129": {
@@ -287,6 +304,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB300、CUDA、H200；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "c64 1155→1250 tok/s（+8.2%）；c1 62→61。",
+      "conditions": "4×GB300、TP4+EP、FP8 KV、MTP6、random 1024/512。",
+      "limits": "PrimTS SWA、均匀布局；非一般 Attention 提速。"
     }
   },
   "vllm-ascend#23808": {
@@ -321,6 +343,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "可配置节点预算与 eager fallback；暂无可核查性能收益。",
+      "conditions": "依赖 #23324；测试栏尚未完成。",
+      "limits": "不能由接口实现推断变长树的性能收益或硬件支持。"
     }
   },
   "paper:BatchSpec": {
@@ -404,6 +431,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "准确率0.745→0.990，AL 3.51→3.39；PP4从崩溃到0.990。",
+      "conditions": "GB300、GSM8K-200、GLM-5.3-Flash PP2×TP2+MTP。",
+      "limits": "状态一致性修复，非性能提升；准确率不等于分布证明。"
     }
   },
   "paper:ReplaySSM": {
@@ -466,6 +498,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB200、CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "c128输出吞吐+5.4%；verify+commit batch1 0.97×、batch8–128 1.03–1.13×。",
+      "conditions": "GLM-5.3-Flash、TP4、MTP5、FP32 KDA state。",
+      "limits": "APC align、请求生命周期与checkpoint边界需遵守。"
     }
   },
   "vllm-ascend#23335": {
@@ -500,6 +537,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "9440.956→10158.420 tok/s；TPOT17.032→15.712 ms（组合配置）；侧流与MTP重叠约99.83%。",
+      "conditions": "冻结A5集成、Qwen3.8 W4A8、P4+D4、TP2×DP2/EP4、C192；PP=PCP=DCP=1。",
+      "limits": "async/capture默认关闭；colocated APC异步不含在内，独立主线硬件CI待完成；重叠率非消除成本比例。"
     }
   },
   "vllm-ascend#22548": {
@@ -534,6 +576,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "P50 153.00→123.12 μs；32 layouts/1440 paired replays匹配参考。",
+      "conditions": "A3集成版、B16、15 active rows。",
+      "limits": "指定head/stride/page几何与集成精度；不能直接替换独立主线。"
     }
   },
   "paper:Windowed-MTP": {
@@ -726,6 +773,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 A40；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "32K AL1.06→2.14、16→34 tok/s（window2048）。",
+      "conditions": "单A40、Llama-3.1-8B、K3 greedy、batch1、每长度6 prompts。",
+      "limits": "未默认开启；草稿KV仍是full spec，不能推断等比例省显存。"
     }
   },
   "vllm#64109": {
@@ -773,6 +825,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "KV capacity 1256723→1390712（+10.7%）；24GiB cap下吞吐、抢占、命中率无显著变化。",
+      "conditions": "GB300、Qwen3.8-27B BF16 DSpark K7、window2048；旧实现版本。",
+      "limits": "分组/页填充不变；后续rebase未重跑GPU。"
     }
   },
   "vllm#61589": {
@@ -814,6 +871,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB200；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "二次请求命中544→1088，与无spec相同；1256单测通过。",
+      "conditions": "GB200、Qwen3.5-2B、MTP1、unit544、1367-token prompt。",
+      "limits": "仅本地APC；connector沿用旧格式；需计入哈希CPU成本。"
     }
   },
   "vllm#62769": {
@@ -855,6 +917,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "修复预算与request boundary一致性，包含多rank回归。",
+      "conditions": "多rank一致性验证；原卡片未列独立性能数字。",
+      "limits": "不是专家负载均衡；广播成本与不同拓扑性能需独立评价。"
     }
   },
   "vllm-ascend#20242": {
@@ -896,6 +963,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "c1 TPOT92.5→83.9ms，c9 108.5→106.1，c16基本不变；慢rank GMM491→353 μs。",
+      "conditions": "48层Kimi-K3 W4A8、TP16/EP16、DSpark K7；c16无padding。",
+      "limits": "AllGather/AllToAll、A2/310P、多节点未验证。"
     }
   },
   "vllm#70191": {
@@ -942,6 +1014,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "DeepSeek-V4.1-Flash-1017输出+1.71%、P99 TPOT−16.27%；GLM-5.3-Flash输出+11.8%、mean TPOT−10.4%。",
+      "conditions": "两节点各8×H20的P/D；DeepSeek实验c128 shared-prefix。",
+      "limits": "GLM P99变化在基线波动内；不新增候选，非通用动态EP。"
     }
   },
   "vllm#70653": {
@@ -982,6 +1059,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 待核验",
       "basis": "原始 PR 属于 vllm-project/vllm；尚无独立确认的 Ascend 支持证据。"
+    },
+    "review": {
+      "result": "448题重放中13个分歧proposal step、1个KV split降为0；greedy小样本吞吐1116.3→1115.1 tok/s。",
+      "conditions": "2×RTX PRO 5000 Blackwell、TP2。",
+      "limits": "概率模式需一致使用归约logits；额外通信不可忽略。"
     }
   },
   "paper:EAGLE-3": {
@@ -1054,6 +1136,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "draft至下一target的profile间隔2.264525→0.057296 ms；120 CPU UT通过。",
+      "conditions": "单节点Step5 decode-only、16K输入/1K输出；草稿attention groups使用FA3。",
+      "limits": "指标是阶段间空泡，不是整轮TPOT。"
     }
   },
   "paper:Weights That Stay": {
@@ -1115,6 +1202,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 B300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "draft751→463 μs（−38%），整步8.39→8.12 ms（−3.2%）；target verify约7.2ms；GEMM277→164、Markov146→45、LM Head47→47 μs；6个prompt吞吐差异在噪声内。",
+      "conditions": "8×B300 TP8+DCP8、K4、batch1；kernel归类存在重叠。",
+      "limits": "局部收益受关键路径占比约束；普通配置不变。"
     }
   },
   "vllm-ascend#20254": {
@@ -1155,6 +1247,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "host1.98→0.53ms；serving输出174.95→181.60 tok/s，mean TPOT29.58→28.94ms。",
+      "conditions": "910B TP8 DSpark K5；150请求、c6。",
+      "limits": "未固定逐请求seed，接受率波动；ITL未明显改善。"
     }
   },
   "vllm-ascend#23657": {
@@ -1201,6 +1298,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "c4 188.62→204.45 tok/s（+8.39%），c16 474.26→500.82（+5.60%），后者P95 TPOT略升。",
+      "conditions": "2×910B3、TP2/DP1/EP、BF16 K7、输入36–37/输出256、T0.7。",
+      "limits": "16 slots额外6.84MiB/rank；严格递增、从0起映射及部分sampler。"
     }
   },
   "paper:BanditSpec": {
@@ -1388,6 +1490,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 H100；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "修复后c1/c8相较AV off仍慢约8%；c32起更快，c32 off/on 4468/5389 tok/s。",
+      "conditions": "单H100、Qwen3-8B、XPress K15、SPEED-Bench greedy。",
+      "limits": "估计器正确不等于所有负载下有净收益。"
     }
   },
   "vllm#62784": {
@@ -1429,6 +1536,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 GB300、CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "prefill-only throughput EAGLE3 +1.9%、DFlash +7.3%；chunk2048收益较小。",
+      "conditions": "单GB300、Qwen3-8B、64×16K prompt、1 output、chunk512。",
+      "limits": "KV同步仍需执行，不等于真正AR路径。"
     }
   },
   "vllm#67291": {
@@ -1470,6 +1582,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 CUDA、GB300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "FA target释放4GiB workspace、KV blocks+1.9%；FlashInfer target 2GiB、+1.0%。",
+      "conditions": "GB300、1P1D NIXL、Qwen3-8B、DFlash K16、max batched tokens32768。",
+      "limits": "保留交接布局；并发长提示一轮单条输出差异，重复未复现。"
     }
   },
   "vllm-ascend#22485": {
@@ -1505,6 +1622,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "P HC/rank320MiB→0、自动KV budget17.06→17.37GiB，D TPOT12.354→12.291ms，P基本不变。",
+      "conditions": "作者PD测试；合成请求高接受率。",
+      "limits": "P文本189/192匹配；严格logprob等价尚未确认。"
     }
   },
   "sglang#50966": {
@@ -1545,6 +1667,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 B300、H200；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "batch448 AR22.49ms，steps0 25.99→22.67ms；batch128 12.23→11.64ms（AR11.39）。",
+      "conditions": "B300、GLM-5.3-Flash NVFP4 TP4；v0.5.23 backport组合。",
+      "limits": "仅特定ReplaySSM路径；草稿权重/KV驻留未解决，main端到端测量未完成。"
     }
   },
   "paper:Leviathan et al.": {
@@ -1856,6 +1983,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "GSM8K线性K15 148.37→树预算32 189.77 tok/s；MRCR 50.07→51.15，近似线性K7 51.16。",
+      "conditions": "A3、Qwen3.8-27B+DFlash2、BS1、FULL_DECODE_ONLY。",
+      "limits": "当前greedy、PP/CP=1；非随机树验证证明。"
     }
   },
   "vllm-ascend#23193": {
@@ -1897,6 +2029,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 仓库改动",
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    },
+    "review": {
+      "result": "双基线CPU UT各12通过；两波8/8与单请求输出一致。",
+      "conditions": "前一等价修订：A3/CANN9.2.1、Qwen3-4B K7 TP1 c4。",
+      "limits": "Qwen3.8-27B被非投机GDN baseline错误阻塞；非性能优化。"
     }
   },
   "vllm#70590": {
@@ -1937,6 +2074,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "无禁用词违规；删除草稿行检查的负对照2次违规。",
+      "conditions": "GB10/CUDA13、OPT-125m ngram K3；另有Qwen3.6 MTP2 greedy/T0.8示例。",
+      "limits": "非通用随机分布证明。"
     }
   },
   "sglang#34043": {
@@ -1966,6 +2108,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "Ascend 待核验",
       "basis": "原始 PR 属于 sgl-project/sglang；尚无独立确认的 Ascend 支持证据。"
+    },
+    "review": {
+      "result": "修复前fresh/resume logits差0.5–3.0且top1翻转；修复后逐步差0。",
+      "conditions": "相同10.5K prompt、缓存8960；选定70题SWE-bench子集。",
+      "limits": "选定子集不代表总体正确率。"
     }
   },
   "vllm#68677": {
@@ -2006,6 +2153,11 @@ export const specDecEvidence = {
     "platform": {
       "label": "GPU/CUDA 证据 · Ascend 待核验",
       "basis": "原始 PR 正文提及 H100、B300；不构成 Ascend 支持证明。"
+    },
+    "review": {
+      "result": "输出768.9→1033.5 tok/s；全短+1.1%且其他复测可负收益。",
+      "conditions": "H100 TP1 BF16、Qwen3-4B+DFlash2、batch5、3×256+2×4096。",
+      "limits": "变量宽度不在范围。"
     }
   },
   "paper:ECHO": {
