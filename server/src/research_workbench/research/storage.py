@@ -30,7 +30,8 @@ from .journal import (
     sync_directory,
     validate_fact,
 )
-from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA
+from .schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, JOB_SELECT, SCHEMA, WORKSPACE_SCHEMA
+from .workspace import WorkspaceStoreMixin
 
 ACTIVE = ("queued", "running")
 STAGES = {
@@ -58,7 +59,7 @@ FAILURES = {
 BEIJING = timezone(timedelta(hours=8))
 
 
-class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
+class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
     def __init__(self, database_path, *, member_resolver=None, config=None, clock=time):
         self.path = Path(database_path).expanduser()
         if not self.path.is_absolute():
@@ -112,6 +113,9 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
             if versions not in ([], [ARCHIVE_SCHEMA_VERSION]):
                 raise ValueError("Unsupported workbench research schema")
             conn.executescript(DELIVERY_SCHEMA)
+            conn.executescript(WORKSPACE_SCHEMA)
+            if [row[0] for row in conn.execute("SELECT version FROM wb_workspace_meta")] != [1]:
+                raise ValueError("Unsupported conversation workspace schema")
             self._replay_batches()
             unknown = conn.execute(
                 "SELECT 1 FROM wb_research_jobs j WHERE status IN ('queued','running') "
@@ -268,8 +272,14 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
                 fact["reason"],
             ),
         )
-        self._catalog_deletion(conn, fact)
-        if fact["kind"] == "study":
+        if fact["kind"] != "conversation":
+            self._catalog_deletion(conn, fact)
+        if fact["kind"] == "conversation":
+            conn.execute(
+                "DELETE FROM wb_research_conversations WHERE id=? AND owner_user_id=?",
+                (fact["objectId"], fact["ownerUserId"]),
+            )
+        elif fact["kind"] == "study":
             conn.execute(
                 "DELETE FROM wb_research_studies WHERE id=? AND owner_user_id=?",
                 (fact["objectId"], fact["ownerUserId"]),
@@ -582,7 +592,7 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
         with self._connection() as conn:
             owner = _field(self._member(conn, user), "user_id")
             # SQL filters owner and visibility before returning any row to the caller.
-            predicate = """owner_user_id=? AND instr(lower(name),lower(?))>0 AND
+            predicate = """NOT EXISTS (SELECT 1 FROM wb_research_independent_roots z WHERE z.study_id=wb_research_studies.id) AND owner_user_id=? AND instr(lower(name),lower(?))>0 AND
             (updated_at>? OR EXISTS (SELECT 1 FROM wb_research_jobs j WHERE j.study_id=wb_research_studies.id
             AND (j.status IN ('queued','running') OR EXISTS (SELECT 1 FROM wb_research_reports r WHERE r.report_id=j.report_id AND r.content_state='ready' AND r.delete_requested_at IS NULL AND r.user_readable_until>?))))"""
             args = (owner, search, self.clock() - self.config.study_retention_seconds, self.clock())
@@ -669,14 +679,24 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
         retry_of=None,
         model=None,
         ready=True,
+        conversation_id=None,
     ):
         query = self._query(query, days)
         if len(_json(model).encode()) > 4096:
             raise ResearchError("policy_unavailable", "生成配置身份过长，请联系管理员。", 503)
         body = dict(studyId=study_id, query=query, days=days, retryOf=retry_of)
+        if conversation_id is not None:
+            body["conversationId"] = conversation_id
         with self._connection(write=True) as conn:
             member = self._member(conn, user)
             owner = _field(member, "user_id")
+            conversation = (
+                self._conversation(conn, owner, conversation_id) if conversation_id else None
+            )
+            if conversation and conversation["storage_study_id"] != study_id:
+                raise missing()
+            if conversation_id and retry_of:
+                self._conversation_job(conn, owner, conversation_id, retry_of)
             prior = self._prior(conn, owner, "job", idempotency_key, body)
             if prior:
                 try:
@@ -695,10 +715,20 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
                 if (failed["query"], failed["days"]) != (query, days):
                     raise ResearchError("idempotency_conflict", "重试需保留原问题和检索时间。")
             fingerprint = _hash(dict(query=query.casefold(), days=days))
+            scope, scope_args = (
+                self._conversation_scope(conversation)
+                if conversation
+                else (
+                    "NOT EXISTS (SELECT 1 FROM wb_research_conversation_jobs x WHERE x.job_id=j.id)",
+                    (),
+                )
+            )
             existing = conn.execute(
                 JOB_SELECT
-                + "WHERE j.owner_user_id=? AND j.study_id=? AND j.fingerprint=? AND j.status IN ('queued','running') ORDER BY j.created_at,j.id LIMIT 1",
-                (owner, study_id, fingerprint),
+                + "WHERE j.owner_user_id=? AND j.study_id=? AND j.fingerprint=? AND j.status IN ('queued','running') AND "
+                + scope
+                + " ORDER BY j.created_at,j.id LIMIT 1",
+                (owner, study_id, fingerprint, *scope_args),
             ).fetchone()
             if existing:
                 self._save_key(conn, owner, "job", idempotency_key, body, existing["id"], study_id)
@@ -774,6 +804,15 @@ class ResearchStore(CatalogStoreMixin, DeliveryStoreMixin):
                 "INSERT INTO wb_research_usage(job_id,owner_user_id,study_id,day,accepted_at) VALUES (?,?,?,?,?)",
                 (job_id, owner, study_id, day, now),
             )
+            if conversation and not conversation.get("legacy"):
+                conn.execute(
+                    "INSERT INTO wb_research_conversation_jobs VALUES (?,?)",
+                    (job_id, conversation_id),
+                )
+                conn.execute(
+                    "UPDATE wb_research_conversations SET updated_at=? WHERE id=?",
+                    (now, conversation_id),
+                )
             self._new_delivery(conn, job_id, owner, study_id, query, days, now)
             self._save_key(conn, owner, "job", idempotency_key, body, job_id, study_id)
             self._audit(conn, owner, "job.submit", study_id, job_id)

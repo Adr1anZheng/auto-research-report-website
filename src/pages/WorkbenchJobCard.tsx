@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { MoreHorizontal } from "lucide-react";
 import { WorkbenchError, errorMessage, isAbort, type Job, type WorkbenchApi } from "./workbench-api";
+import { ResearchProgress } from "./ResearchQuery";
 import type { ReportFormat } from "./WorkbenchReportFiles";
 import { dateText, listDateText, pending, workbenchStageLabels } from "./workbench-ui";
 import { qualityLabels } from "./workbench-quality";
 import { archivedReportNotice, deadlineReached, useReportDeadline } from "./workbench-retention";
-export default function WorkbenchJobCard({ api, job, available, busy, retryDisabled, interrupted, onOpen, onRemove, onRetry }: {
-  api: WorkbenchApi; job: Job; available: boolean; busy: boolean; retryDisabled: boolean; interrupted: boolean;
+export default function WorkbenchJobCard({ api, job, available, busy, retryDisabled, interrupted, onOpen, onRemove, onRetry, conversation = false }: {
+  api: WorkbenchApi; job: Job; conversation?: boolean; available: boolean; busy: boolean; retryDisabled: boolean; interrupted: boolean;
   onOpen: () => void; onRemove: () => void; onRetry: () => void;
 }) {
   const more = useRef<HTMLDetailsElement>(null), alive = useRef(true), download = useRef<AbortController | undefined>(undefined), readable = useRef(false);
@@ -45,8 +46,10 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
       }
     } finally { if (alive.current) setDownloading(false); if (download.current === controller) download.current = undefined; }
   }
-  return <li><article className="wb-job" data-testid={`job-${job.id}`} aria-labelledby={`wb-job-${job.id}`}>
-    <div className="wb-job-main"><h4 id={`wb-job-${job.id}`}><span className="wb-job-number">#{job.number}</span><span>{job.query}</span></h4>
+  return <li><article className={conversation ? "wb-conversation-turn" : "wb-job"} data-testid={`job-${job.id}`} aria-labelledby={`wb-job-${job.id}`}>
+    {conversation && <div className="wb-conversation-question"><span className="wb-meta">你</span><p id={`wb-job-${job.id}`}>{job.query}</p></div>}
+    <div className={conversation ? "wb-job wb-job-response" : undefined}>
+    <div className="wb-job-main">{conversation ? <span className="wb-response-label">报告任务 #{job.number}</span> : <h4 id={`wb-job-${job.id}`}><span className="wb-job-number">#{job.number}</span><span>{job.query}</span></h4>}
       <div className="wb-job-signals"><span className={`wb-status wb-status-${job.status}`}>{status}</span>{labels.map((label) => <span className="wb-quality" key={label}>{label}</span>)}</div>
       <button onClick={onOpen}>{job.status === "complete" && !expired && !deleting ? "查看报告" : "查看生成记录"}</button>
       {terminal && <details className="wb-job-more" ref={more} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeMenu(); } }}>
@@ -63,5 +66,7 @@ export default function WorkbenchJobCard({ api, job, available, busy, retryDisab
     {downloading && <p className="wb-meta" role="status">正在下载…</p>}{downloadError && <p className="wb-error-text" role="alert">{downloadError}{failedFormat && <button disabled={!available || busy || downloading} onClick={() => void save(failedFormat)}>重试下载 {failedFormat.toUpperCase()}</button>}</p>}
     {pending(job) && <p className="wb-job-update">{interrupted ? "状态暂未更新 · " : ""}{job.status === "queued" ? "等待开始" : workbenchStageLabels[job.stage ?? ""] ? `正在${workbenchStageLabels[job.stage!]}` : "具体执行阶段尚未提供"}</p>}
     {job.status === "failed" && <div className="wb-job-update"><p>{job.error || "本次生成未完成，可重试。"}</p>{job.retryable !== false && <button disabled={retryDisabled} onClick={onRetry}>重试（计一次生成）</button>}</div>}
+    {conversation && pending(job) && <ResearchProgress job={job} />}
+    </div>
   </article></li>;
 }

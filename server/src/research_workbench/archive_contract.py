@@ -38,6 +38,16 @@ EXPECTED_WEBSITE_TABLES = CATALOG_TABLES | frozenset(
         "wb_research_deliveries",
     }
 )
+WORKSPACE_TABLES = frozenset(
+    {
+        "wb_workspace_meta",
+        "wb_research_independent_roots",
+        "wb_research_conversations",
+        "wb_research_conversation_jobs",
+    }
+)
+LEGACY_WEBSITE_TABLES = EXPECTED_WEBSITE_TABLES
+EXPECTED_WEBSITE_TABLES = EXPECTED_WEBSITE_TABLES | WORKSPACE_TABLES
 OPTIONAL_PRE_LOCAL_AUTH_TABLES = frozenset({"wb_auth_local_credentials"})
 OWNER_ARCHIVES = "/api/research/archives"
 ADMIN_RECORDS = "/api/admin/research/records"
@@ -86,6 +96,8 @@ def require_archive_schema(database, *, website=False):
             not in (
                 EXPECTED_WEBSITE_TABLES,
                 EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+                LEGACY_WEBSITE_TABLES,
+                LEGACY_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
             )
         ):
             raise ArchiveMigrationRequired("explicit offline archive migration is required")

@@ -107,7 +107,9 @@ def migrate(root):
     assert finalized["sessionsIntentionallyPreserved"]
     assert not (target / ARCHIVE_MIGRATION_PENDING).exists()
     assert file_sha256(source / "workbench.sqlite3") == before
-    assert len(inspect(target)["tables"]) == 19
+    assert (
+        len(inspect(target)["tables"]) == 23
+    )  # Includes the additive four-table conversation workspace.
     with sqlite3.connect(target / "workbench.sqlite3") as conn:
         assert (
             conn.execute(

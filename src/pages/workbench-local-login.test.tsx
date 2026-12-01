@@ -29,6 +29,7 @@ beforeEach(() => {
     if (path === "/api/session") return authenticated ? json(session) : anonymous();
     if (path === "/auth/local/login") return authReply();
     if (path.startsWith("/api/admin/members?")) return json({ members: [member], next_offset: null });
+    if (path.startsWith("/api/research/conversations?")) return json({ conversations: [], total: 0, limit: 20, offset: 0 });
     if (path.startsWith("/api/research/studies?")) return json({ studies: [], total: 0, limit: 20, offset: 0 });
     if (path === "/api/research/usage") return json({ accepted: 0, charged: 0, refunded: 0, succeeded: 0, failed: 0, active: 0, dailyGenerationLimit: 5, activeJobLimit: 1 });
     throw new Error("Unexpected controlled endpoint: " + path);
@@ -102,7 +103,7 @@ describe("unified local administrator login", () => {
     expect(JSON.parse(requests[0][1].body)).toEqual({ username: member.username, password });
     expect(fetcher.mock.calls.every(([path]) => path.startsWith("/"))).toBe(true);
     fireEvent.click(screen.getByRole("link", { name: "返回我的研究" }));
-    await screen.findByText("还没有研究");
+    await screen.findByText("还没有对话");
     expect(window.location.hash).toBe("#/research");
     expect(screen.queryByText("管理员本地账密登录")).toBeNull();
   });
