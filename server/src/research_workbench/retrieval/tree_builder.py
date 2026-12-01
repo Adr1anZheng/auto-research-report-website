@@ -95,6 +95,15 @@ def _alias(mappings: Sequence[Mapping[str, Any]], *keys: str) -> str | None:
     return values[0] if values else None
 
 
+def _note_target_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    target: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in target:
+            raise ValueError("duplicate key in note target JSON")
+        target[key] = value
+    return target
+
+
 def _validate_studies(value: Any, study_id: str | None) -> None:
     stack = [value]
     while stack:
@@ -422,6 +431,7 @@ def _atoms(
     metadata: Mapping[str, Any] | None = None,
     *,
     report: bool = False,
+    session: bool = False,
 ) -> Iterator[_Atom]:
     meta = dict(metadata or {})
     if isinstance(value, str):
@@ -441,12 +451,37 @@ def _atoms(
                 yield _Atom(path, text, title, inherited, {**meta, "links": links})
         else:
             for i, child in enumerate(value):
-                yield from _atoms(child, _pointer(path, i), title, inherited, meta, report=report)
+                yield from _atoms(
+                    child, _pointer(path, i), title, inherited, meta, report=report, session=session
+                )
     elif isinstance(value, Mapping):
+        if session and value.get("retention_class", value.get("retentionClass")) in {
+            "user_summary",
+            "user_note",
+        }:
+            # Retained user content starts a new scope, even inside a message.
+            # Keep only authorization scope; message titles, references and
+            # excerpt metadata must not survive via a nested memory.
+            title = (
+                "Memory"
+                if value.get("retention_class", value.get("retentionClass")) == "user_summary"
+                else "Note"
+            )
+            scope_keys = (
+                ("study_id", "target_report_id")
+                if meta.get("retention_class", meta.get("retentionClass")) == "user_summary"
+                else ("study_id",)
+            )
+            meta = {key: meta[key] for key in scope_keys if key in meta}
+            inherited = ()
         title = _title(value, title)
         declared_study = _alias((value,), "study_id", "studyId")
         if declared_study is not None:
             meta["study_id"] = declared_study
+        if session:
+            target_report_id = _alias((value,), "target_report_id", "report_id", "reportId")
+            if target_report_id is not None:
+                meta["target_report_id"] = target_report_id
         sources = tuple(dict.fromkeys((*inherited, *_direct_sources(value))))
         for key in (
             "role",
@@ -470,6 +505,7 @@ def _atoms(
         for key, child in value.items():
             if (
                 key in _IDENTITY_FIELDS
+                or (session and key in {"target_report_id", "report_id", "reportId"})
                 or (report and key in _REPORT_METADATA_FIELDS)
                 or child is None
             ):
@@ -487,7 +523,19 @@ def _atoms(
                     or type(child.get(field)) in (int, float)
                 )
                 if triage:
-                    scalar.append((key, triage))
+                    triage_study = _alias((child,), "study_id", "studyId")
+                    if triage_study is None:
+                        scalar.append((key, triage))
+                    else:
+                        # A scoped triage record is its own atom; folding it
+                        # into its parent's scalar fields loses authorization.
+                        yield _Atom(
+                            _pointer(path, key),
+                            triage,
+                            title,
+                            sources,
+                            {**meta, "study_id": triage_study},
+                        )
             elif isinstance(child, (Mapping, list, tuple)):
                 nested.append((key, child))
             elif isinstance(child, str) and child.strip():
@@ -501,7 +549,19 @@ def _atoms(
             atom_path = _pointer(path, scalar[0][0]) if len(scalar) == 1 else path
             yield _Atom(atom_path, text, title, sources, meta)
         for key, child in nested:
-            if report and key == "blocks" and isinstance(child, list):
+            if session and key == "memories":
+                memory_meta = {"retention_class": "user_summary"}
+                if "study_id" in meta:
+                    memory_meta["study_id"] = meta["study_id"]
+                if (
+                    meta.get("retention_class", meta.get("retentionClass")) == "user_summary"
+                    and "target_report_id" in meta
+                ):
+                    memory_meta["target_report_id"] = meta["target_report_id"]
+                yield from _atoms(
+                    child, _pointer(path, key), "Memory", metadata=memory_meta, session=True
+                )
+            elif report and key == "blocks" and isinstance(child, list):
                 intro_texts = {
                     " ".join(atom.text.split())
                     for atom in _atoms(
@@ -520,7 +580,9 @@ def _atoms(
                             continue
                         yield atom
             else:
-                yield from _atoms(child, _pointer(path, key), title, sources, meta, report=report)
+                yield from _atoms(
+                    child, _pointer(path, key), title, sources, meta, report=report, session=session
+                )
         if not scalar and not nested and title:
             title_key = next(
                 (k for k in ("title", "zhTitle", "title_zh", "label", "name") if k in value), None
@@ -535,6 +597,11 @@ def _report_item_atoms(
     """Render a collection item together; chunk offsets address this rendered body."""
     atoms = tuple(_atoms(value, path, title, source_ids, report=True))
     if not atoms:
+        return
+    if len({atom.metadata.get("study_id") for atom in atoms}) > 1:
+        # A rendered item may span studies. Preserve the individual atoms and
+        # their pointers instead of assigning every body to the first study.
+        yield from atoms
         return
     text = "\n".join(atom.text for atom in atoms)
     if isinstance(value, Mapping) and title not in text:
@@ -689,7 +756,9 @@ class _Builder:
                     parent,
                     3,
                     atom.path,
-                    kind,
+                    "memory_atom"
+                    if self.source_type == "session" and leaf_retention == "user_summary"
+                    else kind,
                     atom.title,
                     body=text,
                     source_ids=atom.source_ids,
@@ -962,7 +1031,7 @@ def build_session_tree(
     if "memories" in session_data:
         groups.append(("/memories", {"memories": session_data["memories"]}))
     for i, (path, turn) in enumerate(groups):
-        title = _title(turn, f"Turn {i + 1}")
+        title = f"Turn {i + 1}"
         group = builder.add(
             thread,
             2,
@@ -977,12 +1046,20 @@ def build_session_tree(
                     atom_path = path if path == f"/{key}" else _pointer(path, key)
                     builder.leaves(
                         group,
-                        _atoms(turn[key], atom_path, title),
+                        _atoms(
+                            turn[key],
+                            atom_path,
+                            "Memory" if key == "memories" else title,
+                            metadata={"retention_class": "user_summary"}
+                            if key == "memories"
+                            else None,
+                            session=True,
+                        ),
                         "memory_atom" if key == "memories" else "message_atom",
                         "user_summary" if key == "memories" else "source_excerpt",
                     )
         else:
-            builder.leaves(group, _atoms(turn, path, title), "message_atom")
+            builder.leaves(group, _atoms(turn, path, title, session=True), "message_atom")
     return builder.finish()
 
 
@@ -1026,8 +1103,8 @@ def build_notes_tree(
         target = note.get("target")
         if isinstance(target, str):
             try:
-                target = json.loads(target)
-            except (ValueError, RecursionError):
+                target = json.loads(target, object_pairs_hook=_note_target_object)
+            except (json.JSONDecodeError, RecursionError):
                 raise ValueError("invalid target JSON") from None
             if not isinstance(target, Mapping):
                 raise ValueError("target JSON must be a mapping")
@@ -1049,6 +1126,10 @@ def build_notes_tree(
             "study_id": note_study or study_id,
             "project_id": _alias(aliases, "project_id", "projectId"),
         }
+        target_report_id = metadata["target_report_id"]
+        report_linked = isinstance(target_report_id, str) and bool(target_report_id)
+        if report_linked:
+            title = "Note"
         topic = builder.add(
             collection,
             2,
@@ -1059,8 +1140,6 @@ def build_notes_tree(
             metadata=metadata,
             anchor=str(metadata["target_anchor"] or path),
         )
-        target_report_id = metadata["target_report_id"]
-        report_linked = isinstance(target_report_id, str) and bool(target_report_id)
         # Explicit text fields avoid indexing ownership, permissions, or routing data.
         for key in (
             "text",

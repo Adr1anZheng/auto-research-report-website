@@ -301,7 +301,9 @@ RUFF_NO_CACHE=true /root/codex-workspaces/.venv-backend/bin/ruff check server/sr
 RUFF_NO_CACHE=true /root/codex-workspaces/.venv-backend/bin/ruff format --check server/src/research_workbench/retrieval server/tests/test_decision_rag_and_systemone.py
 ```
 
-验证结果（2026-12-01）：**pytest 749 passed，0 failed，0 warnings；Ruff check：All checks passed；Ruff format：5 files already formatted**，三个检查命令退出码均为 `0`。回归覆盖蛇形/驼峰字段、空白及双正文、SQLite 行与 JSON 定位元数据、全部笔记字段及嵌套保留标签、独立的到期时间和 `summary_only` 策略、两种检索路径下的报告删除与外部笔记保留，以及 FTS5 影子块清理和完整性检查。
+验证结果（2026-12-01）：**pytest 862 passed，0 failed，0 warnings；Ruff check：All checks passed；Ruff format：5 files already formatted**，三个检查命令退出码均为 `0`。回归覆盖蛇形/驼峰字段、空白及双正文、SQLite 行与 JSON 定位元数据、全部笔记字段及嵌套保留标签、独立的到期时间和 `summary_only` 策略、两种检索路径下的报告删除与外部笔记保留，以及 FTS5 影子块清理和完整性检查。
+
+#114 剩余五项审计修复新增 **113 个参数化用例**：报告关联笔记使用结构性标题，会话 memory 不继承消息标题、摘录元数据或来源引用，并保留自身报告删除关联；字符串 target JSON 在所有嵌套层拒绝重复键（包括 Unicode 转义同名键）；报告集合及 triage 不跨 study 合并正文；索引替换按全局唯一 source_key 清除全部旧后代并在同一事务重建 FTS5，验证 SQLite 序列化镜像无旧敏感字节；熔断按上游故障计数，包含不可重试的 sent_unknown 读超时，本地配置/ZDR 错误不打开或重置计数。上述均为离线回归，未修改实网基准数据。
 
 复现步骤：先核对上述运行时版本，执行完整离线测试及两个 Ruff 检查；再用 `pytest server/tests/test_decision_rag_and_systemone.py -k 'h1 or h2 or h3 or h4 or h5 or h6 or m1 or m2 or m3 or m4 or m5 or m6 or m7 or m8 or m9'` 定位本次全部审计回归。测试仅使用合成凭据、MockTransport 或真实 httpcore 加内存 NetworkBackend，socket/DNS 守卫禁止实网。最后执行 `git diff --name-only`，结果必须仅包含四个 retrieval 模块、本测试文件及本报告。
 

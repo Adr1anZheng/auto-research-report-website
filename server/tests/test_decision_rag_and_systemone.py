@@ -2004,7 +2004,7 @@ def test_fts5_source_removal_purges_shadow_blocks_and_passes_integrity_check(tmp
 
 def test_fts5_replacement_removes_stale_versions_without_affecting_other_studies(index):
     old = make_tree([("Page", ["obsoleteword"])], report_id="same")
-    other = make_tree([("Page", ["otherstudyword"])], report_id="same", study_id="study-b")
+    other = make_tree([("Page", ["otherstudyword"])], report_id="other", study_id="study-b")
     new = build_report_tree(
         {"version": "v2", "sections": [{"paragraphs": ["replacementword"]}]},
         report_id="same",
@@ -2624,13 +2624,13 @@ def test_circuit_allows_only_one_probe_ignores_late_success_and_reopens_on_failu
     assert breaker.last_error_code is None
 
 
-def test_circuit_nonretryable_errors_reset_counter_and_circuit_open_is_not_a_failure(clock):
+def test_circuit_local_errors_preserve_counter_and_circuit_open_is_not_a_failure(clock):
     breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=10, clock=clock)
     transient = SystemOneHTTPError("http_error", retryable=True)
     breaker.record_failure(transient)
     breaker.record_failure(SystemOneValidationError("invalid_response"))
-    breaker.record_failure(transient)
     assert breaker.state == "closed"
+    assert breaker._failures == 1
     breaker.record_failure(SystemOneError("circuit_open"))
     assert breaker.last_error_code == "http_error"
     breaker.record_failure(transient)
@@ -2960,6 +2960,382 @@ def test_h1_complete_states_and_hit_titles_exclude_deleted_and_expired_text(cloc
         assert any(
             n.node_id in p["questions"] for n in notes.at_level(2)[1:] for p in oracle.payloads
         )
+
+
+@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
+@pytest.mark.parametrize("title_field", ("title", "topic"))
+def test_h1_linked_note_titles_never_retain_expired_excerpts(clock, backend, title_field):
+    secrets = ("EXPIRED_EXCERPT_IN_TITLE", "EXPIRED_HIGHLIGHT")
+    tree = build_notes_tree(
+        [
+            {
+                "report_id": "r1",
+                title_field: secrets[0],
+                "highlight_text": secrets[1],
+                "note_markdown": "safe user comment",
+            },
+            {"title": "Standalone title", "note_markdown": "safe standalone comment"},
+        ]
+    )
+    cutoff = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(days=30)
+    clock.now = cutoff.timestamp() + 1
+    policy = SourceAccessPolicy(
+        lifecycle={"report:r1": "summary_only"},
+        readable_until={"report:r1": cutoff},
+        clock=clock,
+    )
+    oracle = DecisionOracle()
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(oracle)
+        ) as client:
+            async with make_engine(
+                tree, client if backend == "decision_rag" else None, clock, policy=policy
+            ) as engine:
+                return await engine.retrieve("safe")
+
+    result = asyncio.run(run())
+    assert result.mode == backend
+    assert {hit.node.body for hit in result.hits} == {
+        "safe user comment",
+        "safe standalone comment",
+    }
+    retained = next(hit.node for hit in result.hits if hit.node.body == "safe user comment")
+    assert retained.title == tree.at_level(2)[0].title == "Note"
+    assert tree.at_level(2)[1].title == "Standalone title"
+    surfaces = [p["state"] for p in oracle.payloads]
+    surfaces.extend(f"{h.node.title}\n{h.node.routing_summary}\n{h.node.body}" for h in result.hits)
+    assert all(secret not in surface for secret in secrets for surface in surfaces)
+    assert bool(oracle.payloads) == (backend == "decision_rag")
+
+
+@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
+@pytest.mark.parametrize("placement", ("turn", "message_memories", "message_summary"))
+@pytest.mark.parametrize("denial", ("expired", "restricted"))
+def test_h1_session_memories_isolate_message_titles_and_metadata(clock, backend, placement, denial):
+    secrets = ("EXPIRED_MESSAGE_BODY", "RESTRICTED_TURN_TITLE", "RESTRICTED_MESSAGE_METADATA")
+    memory = {"text": "needle safe memory", "study_id": "allowed"}
+    message = {
+        "title": secrets[0],
+        "content": secrets[0],
+        "sourceReview": {"private": secrets[2]},
+        "anchor": secrets[2],
+        "sourceIds": [secrets[2]],
+        "study_id": "private" if denial == "restricted" else "allowed",
+    }
+    turn = {"title": secrets[1], "messages": [message]}
+    if placement == "turn":
+        turn["memories"] = [memory]
+    elif placement == "message_memories":
+        message["memories"] = [memory]
+    else:
+        message["summary"] = {**memory, "retention_class": "user_summary"}
+    tree = build_session_tree(
+        {
+            "session_id": "memory-isolation",
+            "turns": [
+                turn,
+                {"memories": [{"text": "needle second memory", "study_id": "allowed"}]},
+            ],
+        }
+    )
+    policy = SourceAccessPolicy(
+        lifecycle={"session:memory-isolation": "summary_only"} if denial == "expired" else {},
+        readable_until={"session:memory-isolation": clock() - 1} if denial == "expired" else {},
+        authorized_study_ids=frozenset({"allowed"}),
+        clock=clock,
+    )
+    oracle = DecisionOracle()
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(oracle)
+        ) as client:
+            async with make_engine(
+                tree, client if backend == "decision_rag" else None, clock, policy=policy
+            ) as engine:
+                assert engine.index.search(secrets[0], policy=policy) == ()
+                return await engine.retrieve("needle")
+
+    result = asyncio.run(run())
+    assert result.mode == backend
+    assert {hit.node.body for hit in result.hits} == {"needle safe memory", "needle second memory"}
+    for hit in result.hits:
+        assert hit.node.retention_class == "user_summary"
+        assert hit.node.node_kind == "memory_atom"
+        assert hit.node.title == "Memory"
+        assert hit.node.source_ids == ()
+    surfaces = [p["state"] for p in oracle.payloads]
+    surfaces.extend(
+        f"{h.node.title}\n{h.node.routing_summary}\n{h.node.body}\n{_json_value(h.node.metadata)}"
+        for h in result.hits
+    )
+    assert all(secret not in surface for secret in secrets for surface in surfaces)
+    assert bool(oracle.payloads) == (backend == "decision_rag")
+
+
+@pytest.mark.parametrize("target_field", ("target_report_id", "report_id", "reportId"))
+@pytest.mark.parametrize("revocation", ("tombstone", "deleted", "blocked"))
+@pytest.mark.parametrize("content_field", ("text", "summary", "memories"))
+def test_h1_memory_explicit_report_target_survives_parsing_and_honors_deletion(
+    index, target_field, revocation, content_field
+):
+    content = (
+        "needle safe memory"
+        if content_field == "text"
+        else {"text": "needle safe memory", "retention_class": "user_summary"}
+    )
+    tree = build_session_tree(
+        {"id": "s", "memories": [{content_field: content, target_field: "r1"}]}
+    )
+    memory = tree.at_level(3)[0]
+    assert memory.body == "needle safe memory"
+    assert memory.metadata["target_report_id"] == "r1"
+    index.index_tree(tree)
+    expired = SourceAccessPolicy(lifecycle={"report:r1": "summary_only"})
+    assert [c.node_id for c in index.search("needle", policy=expired)] == [memory.node_id]
+    revoked = SourceAccessPolicy(
+        tombstones=frozenset({"report:r1"}) if revocation == "tombstone" else frozenset(),
+        lifecycle={"report:r1": revocation} if revocation != "tombstone" else {},
+    )
+    assert not revoked.allows(memory)
+    assert index.search("needle", policy=revoked) == ()
+
+
+@pytest.mark.parametrize(
+    "target",
+    (
+        '{"report_id":"deleted","report_id":null}',
+        '{"report_id":"deleted","report\\u005fid":null}',
+        '{"report_id":"deleted","nested":{"report_id":"deleted","report_id":null}}',
+        '{"report_id":"deleted","nested":{"report_id":"deleted","report\\u005fid":null}}',
+        '{"nested":[{"report_id":"deleted","report_id":null}]}',
+        '{"report_id":"deleted","nested":{"anchor":"a","anchor":"b"}}',
+    ),
+)
+def test_h2_serialized_note_target_rejects_duplicate_keys_at_every_depth(target):
+    with pytest.raises(ValueError, match="^duplicate key in note target JSON$"):
+        build_notes_tree([{"target": target, "highlight_text": "DELETED_REPORT_SECRET"}])
+
+
+@pytest.mark.parametrize("backend", ("decision_rag", "fts5_fallback"))
+@pytest.mark.parametrize("layout", ("paragraphs", "triage"))
+@pytest.mark.parametrize(
+    "field",
+    (
+        "taxonomy",
+        "gaps",
+        "prProgress",
+        "papers",
+        "pullRequests",
+        "references",
+        "evidenceDetails",
+        "pendingEvidence",
+        "sections",
+    ),
+)
+def test_h4_mixed_study_atoms_in_one_group_never_share_a_leaf(clock, backend, field, layout):
+    secret = "privatestudybody839719"
+    item = (
+        {
+            "paragraphs": [
+                {"study_id": "allowed", "text": "needle allowed content"},
+                {"studyId": "private", "text": f"needle {secret}"},
+            ]
+        }
+        if layout == "paragraphs"
+        else {
+            "study_id": "allowed",
+            "text": "needle allowed content",
+            "triage": {"studyId": "private", "reason": f"needle {secret}"},
+        }
+    )
+    tree = build_report_tree(
+        {field: [item]},
+        report_id="mixed-atoms",
+    )
+    policy = SourceAccessPolicy(authorized_study_ids=frozenset({"allowed"}), clock=clock)
+    oracle = DecisionOracle()
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(oracle)
+        ) as client:
+            async with make_engine(
+                tree, client if backend == "decision_rag" else None, clock, policy=policy
+            ) as engine:
+                assert engine.index.search(secret, policy=policy) == ()
+                candidates = engine.index.search("needle", policy=policy)
+                assert candidates
+                assert all(secret not in repr(engine.index.get_node(c.node_id)) for c in candidates)
+                return await engine.retrieve("needle")
+
+    result = asyncio.run(run())
+    assert result.mode == backend
+    assert result.hits and all(h.node.study_id == "allowed" for h in result.hits)
+    assert all(secret not in repr(h.node) for h in result.hits)
+    assert secret not in json.dumps(oracle.payloads)
+    assert bool(oracle.payloads) == (backend == "decision_rag")
+
+
+def test_h4_mixed_study_replacement_purges_all_descendants_and_sqlite_bytes(index):
+    secrets = ("obsoleteallowedbody839711", "obsoleteprivatebody839712")
+    old = build_notes_tree(
+        [
+            {"study_id": study, "note_markdown": secret}
+            for study, secret in zip(("allowed", "private"), secrets, strict=True)
+        ],
+        collection_id="mixed",
+    )
+    new = build_notes_tree(
+        [{"study_id": "allowed", "note_markdown": "replacementbody839713"}],
+        collection_id="mixed",
+    )
+    other = build_notes_tree(
+        [{"study_id": "private", "note_markdown": "othersourcebody839714"}],
+        collection_id="other",
+    )
+    assert old.at_level(1)[0].study_id is None
+    index.index_tree(old)
+    index.index_tree(other)
+    assert all(secret.encode() in index._connection.serialize() for secret in secrets)
+    index.index_tree(new, replace_sources=True)
+    assert all(index.get_node(n.node_id) is None for n in old.nodes if n.level)
+    assert all(index.search(secret) == () for secret in secrets)
+    assert all(secret.encode() not in index._connection.serialize() for secret in secrets)
+    assert index.get_node(other.at_level(3)[0].node_id) == other.at_level(3)[0]
+    assert index.search("othersourcebody839714") and index.search("replacementbody839713")
+    with index._connection:
+        index._connection.execute(
+            "INSERT INTO retrieval_fts(retrieval_fts) VALUES('integrity-check')"
+        )
+        index._connection.execute(
+            "INSERT INTO retrieval_fts(retrieval_fts, rank) VALUES('integrity-check', 1)"
+        )
+
+
+def test_m4_nonretryable_read_timeouts_trip_breaker_and_skip_subsequent_network(clock):
+    breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=60, clock=clock)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("private upstream diagnostic")
+
+    error = SystemOneTransportError("read_timeout", delivery_state="sent_unknown", retryable=True)
+    assert error.retryable is False
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(handler)
+        ) as client:
+            async with make_engine(make_tree(), client, clock, circuit_breaker=breaker) as engine:
+                for count in (1, 2):
+                    result = await engine.retrieve("needle")
+                    assert result.mode == "fts5_fallback" and result.degraded and result.hits
+                    assert result.degrade_reason == "timeout"
+                    assert breaker._failures == count
+                    assert breaker.state == ("closed" if count == 1 else "open")
+                for _ in range(2):
+                    result = await engine.retrieve("needle")
+                    assert result.mode == "fts5_fallback" and result.hits
+                    assert result.degrade_reason == "circuit_open"
+                    assert sum(t.requests for t in result.trace) == 0
+                    assert breaker._failures == 2 and breaker.state == "open"
+                assert len(calls) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SystemOneTransportError(code, delivery_state=delivery)
+        for code, delivery in (
+            ("connect_timeout", "not_sent"),
+            ("write_timeout", "sent_unknown"),
+            ("read_timeout", "sent_unknown"),
+            ("total_timeout", "sent_unknown"),
+            ("connection_reset", "sent_unknown"),
+        )
+    ]
+    + [SystemOneHTTPError("http_error", http_status=status) for status in (429, 500, 503)]
+    + [SystemOneValidationError("invalid_response", http_status=status) for status in (200, 502)],
+    ids=lambda error: f"{error.code}-{error.http_status}",
+)
+def test_m4_all_upstream_failures_count_independently_of_retryability(clock, error):
+    assert not error.retryable
+    breaker = CircuitBreaker(failure_threshold=2, clock=clock)
+    calls = []
+
+    async def fail(*args):
+        calls.append(args)
+        raise error
+
+    async def run():
+        async with make_engine(
+            make_tree(),
+            SimpleNamespace(model="jev-1.14", noul=fail),
+            clock,
+            circuit_breaker=breaker,
+        ) as engine:
+            for count in (1, 2):
+                result = await engine.retrieve("needle")
+                assert result.mode == "fts5_fallback" and result.hits
+                assert result.degrade_reason == error.code
+                assert breaker._failures == count
+            assert breaker.state == "open"
+            assert (await engine.retrieve("needle")).degrade_reason == "circuit_open"
+            assert len(calls) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SystemOneError(code)
+        for code in ("region_restricted", "auth_failed", "unauthorized", "forbidden")
+    ]
+    + [SystemOneHTTPError("http_error", http_status=status) for status in (401, 403, 451)]
+    + [SystemOneError("policy_denied", region_restricted=True)],
+    ids=lambda error: f"{error.code}-{error.http_status}",
+)
+def test_m4_fatal_upstream_denials_open_immediately(clock, error):
+    breaker = CircuitBreaker(failure_threshold=100, clock=clock)
+    token = breaker.acquire()
+    breaker.record_failure(error, token=token)
+    assert breaker._failures == 1 and breaker.state == "open"
+    assert breaker.acquire() is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    (
+        ZdrPolicyViolationError("zdr_policy_violation"),
+        SystemOneConfigError("invalid_timeout"),
+        SystemOneValidationError("invalid_request"),
+        SystemOneError("circuit_open"),
+    ),
+    ids=lambda error: error.code,
+)
+@pytest.mark.parametrize("state", ("closed", "half_open"))
+def test_m4_local_errors_neither_open_nor_reset_availability_breaker(clock, error, state):
+    breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=1, clock=clock)
+    token = breaker.acquire()
+    upstream = SystemOneTransportError("read_timeout", delivery_state="sent_unknown")
+    breaker.record_failure(upstream, token=token)
+    if state == "half_open":
+        breaker.record_failure(upstream, token=token)
+        clock.advance(1)
+        token = breaker.acquire()
+    failures = breaker._failures
+    breaker.record_failure(error, token=token)
+    assert breaker.state == state and breaker._failures == failures
+    assert breaker.last_error_code == "read_timeout"
+    breaker.record_success(token=token)
+    assert breaker.state == "closed" and breaker._failures == 0
 
 
 @pytest.mark.parametrize("outer,inner", (("report_id", "reportId"), ("reportId", "report_id")))

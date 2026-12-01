@@ -26,9 +26,13 @@ from .systemone_client import (
     AsyncSystemOneDecisionClient,
     ChoiceResult,
     NoulResult,
+    SystemOneConfigError,
     SystemOneError,
+    SystemOneHTTPError,
+    SystemOneTransportError,
     SystemOneUsage,
     SystemOneValidationError,
+    ZdrPolicyViolationError,
     validate_model,
 )
 from .tree_builder import (
@@ -153,7 +157,7 @@ class LocalFTS5Index:
 
     Policy filtering precedes the result limit, so denied high-ranked rows cannot
     crowd out authorized matches. Index updates are transactional. The default
-    replacement is per source key + study, removing stale source versions.
+    replacement is per globally unique source key, removing all stale descendants.
     """
 
     def __init__(self, path: str | Path = ":memory:") -> None:
@@ -238,12 +242,9 @@ class LocalFTS5Index:
         ]
         with self._lock, self._connection:
             if replace_sources:
-                for key, study in dict.fromkeys(
-                    (n.source_key, n.study_id) for n in tree.nodes if n.level == 1
-                ):
+                for key in dict.fromkeys(n.source_key for n in tree.nodes if n.level == 1):
                     self._connection.execute(
-                        "DELETE FROM retrieval_nodes WHERE source_key = ? AND study_id IS ?",
-                        (key, study),
+                        "DELETE FROM retrieval_nodes WHERE source_key = ?", (key,)
                     )
             self._connection.executemany(
                 """
@@ -255,6 +256,12 @@ class LocalFTS5Index:
             """,
                 rows,
             )
+            if replace_sources:
+                # Delete obsolete term bytes from FTS shadow segments atomically
+                # with replacement, including descendants in different studies.
+                self._connection.execute(
+                    "INSERT INTO retrieval_fts(retrieval_fts) VALUES('rebuild')"
+                )
 
     def remove_source(self, source_key: str) -> None:
         with self._lock, self._connection:
@@ -495,15 +502,23 @@ class CircuitBreaker:
         with self._lock:
             if not self._current(token) or error.code == "circuit_open":
                 return
-            self.last_error_code = error.code
-            immediate = error.region_restricted or error.code in (
-                "region_restricted",
-                "auth_failed",
+            if isinstance(error, (ZdrPolicyViolationError, SystemOneConfigError)):
+                return
+            immediate = (
+                error.region_restricted
+                or error.code in {"region_restricted", "auth_failed", "unauthorized", "forbidden"}
+                or error.http_status in {401, 403, 451}
             )
-            if error.retryable:
-                self._failures += 1
-            else:
-                self._failures = 0
+            upstream_failure = (
+                immediate
+                or isinstance(error, (SystemOneTransportError, SystemOneHTTPError))
+                or error.http_status is not None
+            )
+            if not upstream_failure:
+                return
+            self.last_error_code = error.code
+            # Retry eligibility describes delivery safety, not availability.
+            self._failures += 1
             if immediate or self._state == "half_open" or self._failures >= self.failure_threshold:
                 self._open()
 
