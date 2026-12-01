@@ -23,7 +23,7 @@ export type SpecDecEvidence = {
   sourceReview?: { date: string; level: string };
   paperDetail?: { scenario: string; impact: string; designs: { title: string; mechanism: string }[]; engineering: string };
   platform?: { label: string; basis: string };
-  evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "原文数据摘要" | "已有解读摘要" }[];
+  evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "原文数据摘要" | "已有解读摘要" | "原文摘要镜像" }[];
 };
 
 export const specDecEvidence = {
@@ -109,6 +109,18 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2610.34440v1",
         "excerpt": "作者在 llama.cpp Metal/CUDA 和 MLX-LM 中测量去重与逐槽专家 kernel：去重路径有效带宽比为0.32–0.75，通常需5–8行才有优势，也可能始终无收益。12种配置的交叉点有10种预测误差不超过1行；多数预测在测量后计算，不能据此保证在线预测精度。逻辑字节不等同 HBM 实测流量。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "§2 · Effective bandwidth, Eq.(4), Table 1",
+        "excerpt": "定义去重字节比例 u 与有效带宽比 r；仅在 u<r 时去重内核的字节传输项更小。n=2 时 r=0.37–0.75，n=8 时0.32–0.59。",
+        "sourceUrl": "https://arxiv.org/abs/2610.34440",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "10/12配置的交叉点误差≤1个pass size（事后拟合）；DeepSeek-V2-Lite CUDA前置标定在22个接受率下预测最佳长度误差≤1。",
+        "sourceUrl": "https://arxiv.org/abs/2610.34440",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -122,9 +134,17 @@ export const specDecEvidence = {
         {
           "title": "内核带宽",
           "mechanism": "以每专家行数与 kernel 有效带宽描述成本交叉。"
+        },
+        {
+          "title": "去重收益判据",
+          "mechanism": "忽略固定项差异时，去重的请求字节比 u 必须小于有效带宽比 r；不能以专家复用率直接推导节省时间。"
         }
       ],
       "engineering": "可作为 MoE 成本模型设计参照；Metal/CUDA/MLX 测量不可直接替代 Ascend 实测。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要及§2成本模型"
     }
   },
   "paper:DSpark": {
@@ -444,9 +464,9 @@ export const specDecEvidence = {
     ],
     "fullTitle": "HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models",
     "review": {
-      "result": "1.37→1.83× AR；轮次约23.0→16.3ms、每轮输出4.79→4.57。",
-      "conditions": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同DFlash。",
-      "limits": "收益包含预算与恢复，不能直接相加；四客户端实验统一验证长度。"
+      "result": "三模型相对AR：HybridSpec 1.88/1.83/1.75×，DFlash 1.45/1.37/1.32×；Qwen3.6消融固定长度7 1.54×、仅nominal routing 1.73×、默认GDN kernel 1.74×。",
+      "conditions": "Qwen3.5-35B-A3B / Qwen3.6-35B-A3B / Qwen3.5-122B-A10B，单请求greedy，SPEED-Bench七类任务，post-prefill decode吞吐；Table 3为Qwen3.6。",
+      "limits": "长度消融同时移除两阶段验证和路由修正；各项增益不可相加。四客户端采用统一验证长度；非动态高并发收益。"
     },
     "evidenceRefs": [
       {
@@ -454,6 +474,24 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.04055v1",
         "excerpt": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同 DFlash，1.37→1.83× AR；近似轮次 23.0→16.3 ms、每轮输出 4.79→4.57。收益包含预算和恢复，不能直接相加；四客户端实验采用统一验证长度。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract / Fig.1",
+        "excerpt": "Qwen3.6-35B-A3B 验证长度4→16，验证时间+71%；Dense Qwen3-4B +4–6%。首个MoE router前多处理一枚候选，之后按路由修正决定是否继续。",
+        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.2 Table 1",
+        "excerpt": "三个模型相对AR：DFlash 1.45/1.37/1.32×，EVICT 1.59/1.51/1.65×，HybridSpec 1.88/1.83/1.75×。单请求greedy、七类任务的平均SR。",
+        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 Table 3",
+        "excerpt": "Qwen3.6-35B-A3B：完整1.83×；固定长度7为1.54×、仅nominal routing 1.73×、默认SGLang GDN kernel 1.74×、vanilla DFlash 1.37×；长度选择消融同时去掉两阶段和路由修正。",
+        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -470,6 +508,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "对应混合模型的成本和状态契约；与现有引擎的 RecoverSSM 接口需单独匹配。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要、方法与Tables 1–3"
     }
   },
   "vllm#66612": {
@@ -1939,6 +1981,18 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.00506v1",
         "excerpt": "作者§5.2/5.3报告SGLang client throughput Qwen3-4B最高+12.3%、8B +8.6%，H100 B1 Markov walk最高11.6×（不同分母）。融合与驻留分开消融；大词表部分驻留、INT8提议概率和寄存器溢出影响收益；公开集成补丁依赖非公开fork。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "§2.2 / Eqs.(1–4)",
+        "excerpt": "固定V×r投影在每步复用，依赖只由小状态传递；低batch算术强度约2B/p。",
+        "sourceUrl": "https://arxiv.org/html/2611.00506v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.3–5.4 / Fig.10–12",
+        "excerpt": "H100 B1 V152k最长walk最高11.6×；同为INT8的融合消融使拟合每步成本改善1.49×，驻留再改善2.53×。248k词表仍需约41MB/step，B1为4.4×。",
+        "sourceUrl": "https://arxiv.org/html/2611.00506v1",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1952,9 +2006,17 @@ export const specDecEvidence = {
         {
           "title": "融合执行",
           "mechanism": "跨预测步骤复用数据，减少发射与中间读写。"
+        },
+        {
+          "title": "跨CTA状态推进",
+          "mechanism": "固定CTA词表行所有权，在kernel内完成全局token选择和状态交换；融合本身不等同于驻留。"
         }
       ],
       "engineering": "依赖片上容量、词表布局和硬件；已有 CUDA/SGLang 实验不等同 Ascend 实现。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "方法与实验消融章节"
     }
   },
   "vllm#68701": {
@@ -2275,6 +2337,18 @@ export const specDecEvidence = {
         "sourceUrl": "https://doi.org/10.1145/3767295.3769315",
         "excerpt": "Llama-3.1-70B、4×A100、Llama-3.2-1B 草稿、混合 TPOT SLO，作者相对最佳所测基线最高1.9× TPOT 达标 goodput。该口径不含 TTFT 约束，不能与普通吞吐直接比较。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "预印本 §6.1 Metrics",
+        "excerpt": "goodput定义为达到各自平均TPOT SLO的请求产生的tokens/s；请求比例与到达率可改变收益。",
+        "sourceUrl": "https://arxiv.org/abs/2501.12162",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "预印本 §6.2 Figs.8–11",
+        "excerpt": "两模型对最佳基线goodput最高1.9×和1.7×；严格SLO比例变化时最高+30%/+64%；改变SLO尺度最高1.38×。",
+        "sourceUrl": "https://arxiv.org/abs/2501.12162",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2291,6 +2365,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适合多 SLO 场景；需区分是否纳入 TTFT、排队和到达过程。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "arXiv预印本§6（会议版标题另列）"
     }
   },
   "paper:TableTune": {
@@ -2322,6 +2400,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2610.38968",
         "excerpt": "摘要报告H100五种草稿四种达到最佳固定K至少94%，第五种最低88%；MoE文档表最多落后18%，校准表约3%。llm-d Qwen3-32B两副本四H100高载最高比固定K3 +32%、比文档表+25%。0%接受成本画像与真实负载可能不同，非相对无投机AR。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract（镜像）",
+        "excerpt": "在H100五种drafter中四种达到各负载最佳固定K的≥94%，第五种≥88%；MoE文档表最大损失18%，调优表≤3%；llm-d高负载相对固定K3最高+32%。比较对象仅为其他投机配置。",
+        "sourceUrl": "https://searcharxiv.org/abs/2610.38968",
+        "kind": "原文摘要镜像"
       }
     ],
     "paperDetail": {
@@ -2338,6 +2422,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "作者代码针对 vLLM；其他平台需重测 profile 及图覆盖。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "arXiv摘要镜像复核；官方原页暂不可访问"
     }
   },
   "paper:SPEED-Bench": {
@@ -2431,6 +2519,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2601.11580v2",
         "excerpt": "Llama3.1-8B、InstructCoder、batch1，n-gram 最佳固定 K=5 约 2.1× AR，已知接受长度的 oracle 约 2.75×；Oracle_Combine 理想组合最多再获 2.2×，但依赖完美方法与接受长度预测，且忽略恢复 EAGLE 草稿 KV 的代价，不是实测可部署增益。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "§8.2 Fig.12",
+        "excerpt": "Oracle_Combine 每位置先知选择EAGLE或n-gram中接受跨度较长者，再使用真实接受长度作为提议长度；相对最佳固定策略最高额外2.2×。InstructCoder空间最大，GSM8K组合收益很小。",
+        "sourceUrl": "https://arxiv.org/html/2601.11580v2",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2447,6 +2541,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "Oracle 不包含所有配置切换和状态恢复成本，不能作为实际部署结果。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "§8.2及摘要复核"
     }
   },
   "vllm#65175": {
@@ -2834,6 +2932,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2305.09781v4",
         "excerpt": "论文相对既有分布式 serving 系统报告1.5–2.8×、offloading 系统2.6–3.5×；候选共享前缀减少重复计算，仍需承担树 mask、KV 路径提交和分支验证成本。不同系统及硬件不能直接比较。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "小模型候选合并为token tree，目标并行验证；相对既有系统分布式1.5–2.8×、offloading 2.6–3.5×。原文未在摘要给出逐实验硬件条件。",
+        "sourceUrl": "https://arxiv.org/abs/2305.09781v4",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2850,6 +2954,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "后端须支持树 mask、位置索引和接受路径 KV 提交；不能仅替换候选生成器。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要复核"
     }
   },
   "paper:Sequoia": {
@@ -2874,8 +2982,8 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Sequoia: Scalable, Robust, and Hardware-aware Speculative Decoding",
     "review": {
-      "result": "0.56 s/token，相对作者优化offload AR 5.6 s/token。",
-      "conditions": "L40 offloading、Llama2-70B。",
+      "result": "A100常驻Llama2-7B/13B、Vicuna-33B最高4.04×/3.73×/2.27×；L40 offload Llama2-70B 0.56 s/token，对优化offload AR 5.6 s/token。",
+      "conditions": "A100三种常驻模型；L40 Llama2-70B offloading为独立配置，不能混作同一基线。",
       "limits": "依赖offloading，不是常驻设备在线吞吐收益。"
     },
     "evidenceRefs": [
@@ -2884,6 +2992,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2402.12374v3",
         "excerpt": "L40 offloading Llama2-70B 达0.56 s/token，对作者优化 offload AR 基线5.6 s/token；该量级依赖 offloading，不是常驻设备在线吞吐收益。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "A100上Llama2-7B/13B、Vicuna-33B分别最高4.04×/3.73×/2.27×；L40 offload Llama2-70B 0.56 s/token，对作者优化offload AR 5.6 s/token。",
+        "sourceUrl": "https://arxiv.org/abs/2402.12374v3",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2904,6 +3018,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "论文 offloading 加速依赖权重驻留条件；常驻设备 serving 需重新比较。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要复核"
     }
   },
   "paper:DForkTree": {
@@ -2934,6 +3052,18 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.12356v1",
         "excerpt": "Qwen3.5-4B/9B batch1，作者报告比DFlash最高+41.5%、DDTree +15.1%，主表块长度不同。匹配64节点/23位置消融：仅边缘分数515、完整方法554 tok/s、单权重PMI 550，分叉权重增量尚不显著。树构建免额外训练，不代表DFlash无训练。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "离开主链后top-1准确率89%→18%；在分叉token上重跑草稿通常正确，提示条件前缀失配。",
+        "sourceUrl": "https://arxiv.org/abs/2611.12356",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5 Table 2",
+        "excerpt": "Qwen3.5-4B 848 prompts，64节点/23位置：marginal 515、trigram PMI单权重550、fork-aware 554 tok/s；末两者差0.7%，不单独证明fork-aware权重有稳健增益。",
+        "sourceUrl": "https://arxiv.org/abs/2611.12356",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2954,6 +3084,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "依赖目标历史、专用树验证与状态接口；边际 fork 权重收益需匹配预算比较。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要与Table 2消融"
     }
   },
   "paper:JetSpec": {
@@ -2993,6 +3127,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2606.18394v5",
         "excerpt": "作者项目页 Qwen3-8B H100 greedy、节点预算256，MATH-500 9.64×、开放聊天4.58× AR；单流高预算结果，额外训练、专用引擎与在线容量均需考虑。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "v5 Abstract",
+        "excerpt": "Qwen3 dense/MoE，H100上MATH-500最高9.64×、开放对话4.58×；另有vLLM集成线上负载实验，不应把单流峰值当作线上容量。",
+        "sourceUrl": "https://arxiv.org/abs/2606.18394",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3005,6 +3145,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需要专门训练草稿与相应树执行器；作者项目的单流高预算不代表在线容量。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "v5原文摘要与作者项目"
     }
   },
   "paper:DistillSpec": {
@@ -3040,6 +3184,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
         "excerpt": "作者报告在标准任务中相对普通 speculative decoding 提升10–45%，覆盖 greedy 与非贪心采样。另有6–10×加速组合包含目标模型蒸馏及质量折中，不是保持同一目标的独立草稿收益。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "on-policy蒸馏与针对任务/采样的散度选择，标准投机基线提速10–45%；6–10×是额外目标蒸馏组合，含质量折中。",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3056,6 +3206,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适用于可重新训练的草稿；目标也被蒸馏的组合不等于固定目标无损收益。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICLR正式摘要"
     }
   },
   "paper:REAL Loss": {
@@ -3084,6 +3238,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.14399",
         "excerpt": "固定 Qwen3.6-35B-A3B 目标与 Domino 草稿结构、推理过程，9个任务子集、5个种子的随机 serving 接受长度优于 WTV/VSD/DBLast/static LK。仅改变训练 loss；结果不等于端到端吞吐提升。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "代理目标在目标分布前缀上平均接受率而非实际接受分支，产生可能反转梯度方向的协方差差项；path weights无偏估计，Rao–Blackwellization减方差。固定Qwen3.6-35B-A3B/ Domino草稿、9任务子集、5种子，随机接受长度优于四基线。",
+        "sourceUrl": "https://arxiv.org/abs/2611.14399",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3100,6 +3260,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需训练目标与实际 verifier 匹配；当前对照控制草稿结构，未直接给出端到端吞吐增益。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要"
     }
   },
   "paper:NanoSpec": {
@@ -3133,6 +3297,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
         "excerpt": "作者报告动态词表平均缩小超过40×至不足3K，无需额外训练；draft time 平均下降51.6%，七任务相对 EAGLE-2/3 端到端1.17–1.29×。收益来自词表选择与访存实现组合；随机验证必须匹配实际草稿分布。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "动态词表平均缩小超过40×至<3k；异步gather及GPU驻留状态；相对EAGLE-2/3七任务端到端1.17–1.29×，平均draft time下降51.6%。",
+        "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3149,6 +3319,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "词表映射与实际 proposal distribution 必须一致；不同硬件实现需验证。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICML正式摘要"
     }
   },
   "paper:Saguaro": {
@@ -3179,6 +3353,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
         "excerpt": "作者报告相对优化推测解码基线最高2×、相对开源推理引擎普通解码最高5×；提前计算增加候选、缓存与资源竞争，不等同于同设备草稿和验证无条件重叠。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "预测验证结果并预先为各可能提交路径草拟；实际结果命中则立即复用。相对优化SD最高2×、相对开源引擎AR最高5×。",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3195,6 +3375,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "依赖可管理的额外计算及缓存；不等同跨请求流水。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICLR正式摘要"
     }
   },
   "paper:WISP": {
@@ -3232,6 +3416,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2601.11652v2",
         "excerpt": "作者报告相对中心化服务和 SLED，系统容量分别最高2.1×、4.1×，goodput 分别最高1.94×、3.7×。这是端云网络与验证调度条件下的结果，不能当作 TP/EP collective 优化证据。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "端云草稿/验证解耦，控制无效草稿时间及验证干扰；相对中心化/SLED容量最高2.1/4.1×，goodput 1.94/3.7×。",
+        "sourceUrl": "https://arxiv.org/abs/2601.11652",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3252,6 +3442,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适用于端云网络架构，非 TP/EP collective 方案。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "v2原文摘要"
     }
   },
   "paper:EfficientRollout": {
@@ -3261,10 +3455,10 @@ export const specDecEvidence = {
     "summary": "适应持续更新的 RL policy 与长尾 rollout。",
     "problem": "训练中的 policy 不断更新，固定 drafter 会漂移；rollout 批次逐渐缩小。",
     "method": "从当前 policy 构造量化自草稿，结合 batch/length-aware toggle 与接受反馈调整长度。",
-    "outcome": "相对加速 AR rollout 基线，作者报告 rollout 时延最高下降19.6%、RL 端到端时延最高下降12.7%，最终训练质量保持。目标 policy 不断变化与 active batch 缩小是该场景的特点，不等于普通在线服务 goodput。",
-    "locator": "arXiv · Abstract",
-    "venue": "arXiv 2026",
-    "readDepth": "既有筛选",
+    "outcome": "v2作者报告相对加速AR rollout基线，rollout时延最高下降24.2%、RL端到端时延最高下降15.6%，最终模型质量保持。目标policy更新及active batch缩小是该场景的特点，不等于普通在线服务goodput。",
+    "locator": "arXiv v2 · Abstract",
+    "venue": "NeurIPS 2026（v2注明接收）",
+    "readDepth": "原文摘要核验",
     "authors": [
       "Minseo Kim",
       "Minjae Lee",
@@ -3279,16 +3473,16 @@ export const specDecEvidence = {
     ],
     "fullTitle": "EfficientRollout: System-Aware Self-Speculative Decoding for RL Rollouts",
     "review": {
-      "result": "rollout时延最高−19.6%，RL端到端时延最高−12.7%，最终训练质量保持。",
-      "conditions": "相对加速AR rollout基线；RL policy变化、active batch缩小。",
-      "limits": "不等于普通在线服务goodput。"
+      "result": "v2 rollout最高−24.2%，RL端到端最高−15.6%，最终质量保持。",
+      "conditions": "相对加速AR rollout基线；RL policy变化，active batch缩小；摘要最高收益。",
+      "limits": "非静态在线服务goodput；不能将rollout阶段收益直接等同训练端到端收益。"
     },
     "evidenceRefs": [
       {
-        "section": "arXiv · Abstract",
+        "section": "v2 Abstract",
+        "excerpt": "相对accelerated AR rollout baseline，rollout latency最高降低24.2%，RL端到端降低15.6%，保持最终模型质量；v2注明NeurIPS 2026接收。",
         "sourceUrl": "https://arxiv.org/abs/2606.18967",
-        "excerpt": "相对加速 AR rollout 基线，作者报告 rollout 时延最高下降19.6%、RL 端到端时延最高下降12.7%，最终训练质量保持。目标 policy 不断变化与 active batch 缩小是该场景的特点，不等于普通在线服务 goodput。",
-        "kind": "已有解读摘要"
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3305,6 +3499,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适用于 RL rollout；与静态在线服务的 SLO goodput 不同。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "v2原文摘要（2026-09-30）"
     }
   },
   "vllm-ascend#23324": {
@@ -3568,6 +3766,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.mlr.press/v306/hu26ar.html",
         "excerpt": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "统一super-tree按稀疏置信度在深度/宽度分配共享预算；含Qwen3-235B，多模型规模，最高5.35× walltime speedup、相对最强基线超过20%。",
+        "sourceUrl": "https://proceedings.mlr.press/v306/hu26ar.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3584,6 +3788,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "作者使用 SGLang；其他后端需支持相应树形执行布局。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICML正式摘要"
     }
   },
   "paper:D-cut": {
@@ -3621,6 +3829,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2607.14647",
         "excerpt": "作者报告高并发平均加速由 1.26× 至 1.65×，MoE 最高 3.0× AR；不能据此推断在 Ascend 或其他图形状下成立。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "跨请求置信裁剪与部署成本模型联合；高并发平均加速1.26→1.65×，MoE最高3.0× AR；部分Dense长草稿负收益被纠正。",
+        "sourceUrl": "https://arxiv.org/abs/2607.14647",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3637,6 +3851,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需确保逻辑裁剪实际减少后端工作；平台适配尚不能从摘要推定。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要"
     }
   },
   "paper:D3Tree": {
@@ -3670,6 +3888,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.11371",
         "excerpt": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract（镜像）",
+        "excerpt": "2H+2参数条件生存率头；沿祖先链乘积阈值形成闭合子树，高载按GEMM tile对齐共享节点预算。六个VLM、17任务，70/72配置最快，c1 3.2–4.0×、c64 1.3–1.8× AR。",
+        "sourceUrl": "https://arxiv.cnoctave.top/abs/2611.11371",
+        "kind": "原文摘要镜像"
       }
     ],
     "paperDetail": {
@@ -3690,6 +3914,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "论文评测为特定 VLM 与训练头；通用文本 serving 和不同设备需独立核查。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "arXiv摘要镜像复核；官方原页暂不可访问"
     }
   },
   "paper:CAST": {
@@ -3720,6 +3948,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7f9923be721e32592466d9a49c6364e1-Abstract-Conference.html",
         "excerpt": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "GPU配置及batch size纳入动态树；六模型六任务最高5.2× AR，相对既有方法通常提升5–20%。",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7f9923be721e32592466d9a49c6364e1-Abstract-Conference.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3732,6 +3966,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需在目标运行时重新标定成本及有效执行形状。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICLR正式摘要"
     }
   },
   "paper:MineDraft": {
@@ -3766,6 +4004,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.mlr.press/v306/tang26w.html",
         "excerpt": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "两独立请求批跨批draft/verify重叠；vLLM plugin实现。作者相对标准SD报告最高+75%吞吐、−39%端到端时延。",
+        "sourceUrl": "https://proceedings.mlr.press/v306/tang26w.html",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3778,6 +4022,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "作者以 vLLM plugin 接入；需核算两批资源竞争、等待和 SLO。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "ICML正式摘要"
     }
   },
   "paper:SpecSearch": {
@@ -3874,6 +4122,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2603.08088",
         "excerpt": "240 turns 的 MT-Bench/HumanEval-style prompts，fused 路径相对 teacher-only greedy 平均 1.27×，作者报告 p99 2.46×；整套实现结果不能拆成单算子收益，也未证明随机采样语义。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "Cache API分支/提交、移除负索引的树tensorization和fused教师验证；240 turns平均1.27×、p99 2.46× teacher-only greedy，另提供eager参考。",
+        "sourceUrl": "https://arxiv.org/abs/2603.08088",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -3894,6 +4148,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "论文提供 Ascend 原型证据，不直接证明当前 vLLM-Ascend main 或随机采样支持。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要"
     }
   },
   "paper:DDTree": {
@@ -3988,6 +4246,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2611.31638",
         "excerpt": "Qwen3-8B 上相对 xPress、DSpark、DFlash 平均吞吐分别+2.6%、+10.7%、+23.6%；Qwen3.8-27B 相对 DFlash2、DSpark、xPress +7.6%、+10.6%、+5.0%。收益包含训练结构与执行优化，不能归因于 kernel 单项；作者评测延伸至 c32。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "excerpt": "低秩base及全前缀Jacobi修正；Qwen3-8B相对xPress/DSpark/DFlash平均+2.6/+10.7/+23.6%，长历史+9.6/+14.3/+28.9%；Qwen3.8-27B相对DFlash2/DSpark/xPress +7.6/+10.6/+5.0%，长历史+7.4/+5.8/+6.0%，扩展到c32。",
+        "sourceUrl": "https://arxiv.org/abs/2611.31638",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -4008,6 +4272,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需训练适配草稿结构，收益由训练及 GPU 执行共同产生。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "原文摘要"
     }
   }
 } satisfies Record<string, SpecDecEvidence>;
