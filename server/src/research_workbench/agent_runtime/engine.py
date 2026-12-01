@@ -785,7 +785,7 @@ class SkillRuntime:
             ).fetchall():
                 text, highlight, refs, excerpts, archived = "", "", set(), set(), False
                 for row in db.execute(
-                    "SELECT * FROM kb_nodes WHERE note_id=? OR node_id IN (?,?)",
+                    "SELECT * FROM kb_nodes WHERE (note_id=? OR node_id IN (?,?)) AND kind!='notes_wire_metadata'",
                     (
                         note["note_id"],
                         f"note:{note['note_id']}:note",

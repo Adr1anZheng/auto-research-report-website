@@ -578,16 +578,21 @@ def api(api_factory):
     return api_factory()
 
 
-@pytest.mark.parametrize("version,table_count", [(1, 19), (2, 20), (3, 20), (4, 32)])
+@pytest.mark.parametrize("version,table_count", [(1, 19), (2, 20), (3, 20), (4, 32), (4, 36)])
 def test_startup_accepts_exact_real_schema_without_writes(database_factory, version, table_count):
     database = database_factory(version)
+    if version == 4 and table_count == 32:
+        with closing(sqlite3.connect(database)) as db, db:
+            for table in WORKSPACE_TABLES:
+                db.execute(f"DROP TABLE {table}")
     with closing(sqlite3.connect(database)) as db:
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert len(tables) == table_count
         assert tables == (
-            EXPECTED_WEBSITE_V4_TABLES
+            EXPECTED_WEBSITE_V4_TABLES - (WORKSPACE_TABLES if table_count == 32 else set())
             if version == 4
             else EXPECTED_WEBSITE_TABLES
+            - WORKSPACE_TABLES
             - ({"wb_auth_local_credentials"} if version == 1 else set())
         )
         assert db.execute("SELECT version FROM wb_auth_schema").fetchone() == (min(version, 3),)
@@ -2450,7 +2455,11 @@ def _workspace_tables(path, tables=WORKSPACE_TABLES, versions=(1,)):
 @pytest.mark.parametrize("workspace", [False, True])
 def test_archive_gate_exact_legacy_and_workspace_sets(database_factory, version, workspace):
     path = database_factory(version)
-    if workspace:
+    if version == 4 and not workspace:
+        with closing(sqlite3.connect(path)) as db, db:
+            for table in WORKSPACE_TABLES:
+                db.execute(f"DROP TABLE {table}")
+    elif workspace and version != 4:
         _workspace_tables(path)
     with closing(sqlite3.connect(path)) as db:
         expected = {1: 19, 3: 20, 4: 32}[version] + (4 if workspace else 0)
@@ -2474,6 +2483,10 @@ def test_archive_gate_exact_legacy_and_workspace_sets(database_factory, version,
 )
 def test_archive_and_local_admin_reject_every_partial_workspace(database_factory, version, subset):
     path = database_factory(version)
+    if version == 4:
+        with closing(sqlite3.connect(path)) as db, db:
+            for table in WORKSPACE_TABLES:
+                db.execute(f"DROP TABLE {table}")
     _workspace_tables(path, subset)
     before = path.read_bytes()
     with pytest.raises(ArchiveMigrationRequired):
@@ -2489,6 +2502,10 @@ def test_archive_and_local_admin_reject_invalid_workspace_version(
     database_factory, version, versions
 ):
     path = database_factory(version)
+    if version == 4:
+        with closing(sqlite3.connect(path)) as db, db:
+            for table in WORKSPACE_TABLES:
+                db.execute(f"DROP TABLE {table}")
     _workspace_tables(path, versions=versions)
     with pytest.raises(ArchiveMigrationRequired):
         require_archive_schema(path, website=True)
@@ -2511,7 +2528,6 @@ def test_archive_and_local_admin_reject_invalid_workspace_version(
 def test_workspace_v4_runs_full_structure_and_data_verification(database_factory, tamper):
     path = database_factory()
     _seed_members(path, 4)
-    _workspace_tables(path)
     with closing(sqlite3.connect(path)) as db:
         db.executescript(tamper)
         db.commit()

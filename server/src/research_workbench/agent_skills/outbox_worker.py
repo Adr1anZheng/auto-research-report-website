@@ -458,7 +458,11 @@ class AgentOutboxWorker:
         ]
         if note_id is not None:
             old = [
-                r[0] for r in db.execute("SELECT node_id FROM kb_nodes WHERE note_id=?", (note_id,))
+                r[0]
+                for r in db.execute(
+                    "SELECT node_id FROM kb_nodes WHERE note_id=? AND kind!='notes_wire_metadata'",
+                    (note_id,),
+                )
             ]
         stale = set(old) - {node.node_id for node in tree.nodes}
         for identity in stale:

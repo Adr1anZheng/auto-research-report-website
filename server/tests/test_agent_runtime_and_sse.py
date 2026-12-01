@@ -14,6 +14,7 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -2105,6 +2106,11 @@ def test_viewer_cannot_cancel_own_existing_turn(env):
     row = reserve(env)
     env.control.set_member_role(OWNER, "viewer")
     env.tokens[OWNER] = env.control.create_v4_session(OWNER)
+    env.members[OWNER] = replace(
+        env.members[OWNER],
+        role="viewer",
+        authz_version=env.control.get_member_authz(OWNER)["authz_version"],
+    )
     app, _ = app_for(env)
     with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
         result = client.post(f"/api/agent/turns/{row['turn_id']}/cancel")

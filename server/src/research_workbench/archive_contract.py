@@ -117,6 +117,7 @@ def require_archive_schema(database, *, website=False):
                 for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
             workbench_versions = []
+            columns = set()
             if website and "wb_runtime_meta" in tables:
                 columns = {
                     row[1] for row in connection.execute("PRAGMA table_info(wb_runtime_meta)")
@@ -142,7 +143,21 @@ def require_archive_schema(database, *, website=False):
                 workspace = actual & WORKSPACE_TABLES
                 if workspace and (
                     workspace != WORKSPACE_TABLES
-                    or list(connection.execute("SELECT version FROM wb_workspace_meta")) != [(1,)]
+                    or (
+                        (
+                            workbench_versions
+                            or "key" in columns
+                            or {
+                                row[1]
+                                for row in connection.execute(
+                                    "PRAGMA table_info(wb_workspace_meta)"
+                                )
+                            }
+                            != {"id"}
+                        )
+                        and list(connection.execute("SELECT version FROM wb_workspace_meta"))
+                        != [(1,)]
+                    )
                 ):
                     raise ArchiveMigrationRequired("complete Workspace v1 required")
                 if workbench_versions == [("4",)]:

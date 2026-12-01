@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import os
 import shutil
 import sqlite3
@@ -9,6 +10,7 @@ import stat
 from contextlib import asynccontextmanager, closing, suppress
 from datetime import datetime
 from time import time
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -180,6 +182,29 @@ async def _maintenance_loop(application, config, store, clock):
             LOG.error("Workbench maintenance failed (%s)", type(exc).__name__)
 
 
+async def _agent_outbox_loop(config, worker, interval):
+    def tick():
+        if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
+            worker.enqueue_expired_reports()
+            worker.run_once()
+
+    while True:
+        # Cancelling to_thread alone leaves its SQLite work running. Drain the
+        # bounded batch before lifespan closes the owner-private connection pool.
+        task = asyncio.create_task(asyncio.to_thread(tick))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await task
+            except Exception as exc:
+                LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+            raise
+        except Exception as exc:
+            LOG.error("Agent outbox failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
 def _generation_storage_ready(config):
     try:
         return all(
@@ -199,9 +224,17 @@ def create_app(
     dispatcher_factory=None,
     clock=time,
     live_reports_poll_interval=1.0,
+    agent_systemone_client=None,
+    agent_answer_generator=None,
+    agent_skill_registry=None,
+    integration_secret_resolver=None,
+    agent_heartbeat_seconds=15.0,
+    agent_disconnect_grace_seconds=15.0,
+    agent_outbox_poll_interval=2.0,
 ):
     """Constructor injection is for controlled tests; no fake-identity environment mode exists."""
     from .auth import AuthSecurityMiddleware, require_admin
+    from .auth.service import require_agent_member
 
     config = config or WorkbenchConfig.from_env()
     auth_config = auth_config or authentication_config(config)
@@ -211,6 +244,12 @@ def create_app(
         )
     if live_reports_poll_interval <= 0:
         raise ValueError("live reports polling interval must be positive")
+    if (
+        type(agent_outbox_poll_interval) not in (int, float)
+        or not math.isfinite(agent_outbox_poll_interval)
+        or agent_outbox_poll_interval <= 0
+    ):
+        raise ValueError("agent outbox polling interval must be positive and finite")
     static_token = StaticCacheToken()
     live_reports = None
     static = (
@@ -218,6 +257,17 @@ def create_app(
         if config.web_dir is not None
         else None
     )
+
+    def generation_ready():
+        worker = getattr(application.state, "research_worker", None)
+        return (
+            not config.maintenance
+            and not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
+            and not getattr(application.state, "maintenance_failed", False)
+            and worker is not None
+            and worker.ready()
+            and _generation_storage_ready(config)
+        )
 
     @asynccontextmanager
     async def lifespan(application):
@@ -245,17 +295,74 @@ def create_app(
             application.router.routes = list(base_routes)
             application.include_router(auth.router)
             application.include_router(research.router)
-            if static is not None:
-                application.mount("/", static, name="workbench-static")
-            _maintenance(config, store, clock)
-            application.state.maintenance_failed = False
-            if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
-                worker.start()
-            maintenance_task = asyncio.create_task(
-                _maintenance_loop(application, config, store, clock)
-            )
-            reports_task = None
+            kb_store = runtime_router = outbox_task = maintenance_task = reports_task = None
             try:
+                # The archive gate above verifies both legacy and workspace v4.
+                # Detection itself is read-only; startup never upgrades a v3 DB.
+                with closing(
+                    sqlite3.connect(config.database.as_uri() + "?mode=ro", uri=True)
+                ) as connection:
+                    v4 = connection.execute(
+                        "SELECT value FROM wb_runtime_meta WHERE key='workbench_schema_version'"
+                    ).fetchone() == ("4",)
+                if v4:
+                    from .agent_notes import build_agent_notes_router
+                    from .agent_runtime import build_agent_runtime_router
+                    from .agent_skills import (
+                        AgentOutboxWorker,
+                        ResearchSkillBridge,
+                        build_agent_skills_router,
+                    )
+                    from .agent_storage import ControlPlaneStore, UserKBStore
+
+                    control_store = ControlPlaneStore(config.database, clock=clock)
+                    kb_store = UserKBStore(config.data_dir, clock=clock)
+                    shared = dict(
+                        member_dependency=require_agent_member,
+                        control_store=control_store,
+                        kb_store=kb_store,
+                        research_store=store,
+                        auth_config=auth_config,
+                        clock=clock,
+                    )
+                    skills_router = build_agent_skills_router(
+                        **shared, readiness_check=generation_ready
+                    )
+                    # Bridges are stateless: both use the same canonical private
+                    # drafts. Runtime keyword arguments and callId match directly.
+                    skills_bridge = ResearchSkillBridge(control_store, kb_store, store, clock=clock)
+                    runtime_router = build_agent_runtime_router(
+                        **shared,
+                        systemone_client=agent_systemone_client,
+                        answer_generator=agent_answer_generator,
+                        skill_registry=agent_skill_registry,
+                        research_draft_creator=skills_bridge.create_draft,
+                        heartbeat_seconds=agent_heartbeat_seconds,
+                        disconnect_grace_seconds=agent_disconnect_grace_seconds,
+                    )
+                    notes_router = build_agent_notes_router(
+                        **shared, integration_secret_resolver=integration_secret_resolver
+                    )
+                    outbox = AgentOutboxWorker(control_store, kb_store, store, clock=clock)
+                    application.state.control_store = control_store
+                    application.state.user_kb_store = kb_store
+                    application.state.agent_runtime = runtime_router.service
+                    application.state.agent_skills = skills_bridge
+                    application.state.agent_outbox_worker = outbox
+                    for router in (skills_router, runtime_router, notes_router):
+                        application.include_router(router)
+                    outbox_task = asyncio.create_task(
+                        _agent_outbox_loop(config, outbox, agent_outbox_poll_interval)
+                    )
+                if static is not None:
+                    application.mount("/", static, name="workbench-static")
+                _maintenance(config, store, clock)
+                application.state.maintenance_failed = False
+                if not (config.data_dir / RECOVERY_GENERATION_BLOCK).exists():
+                    worker.start()
+                maintenance_task = asyncio.create_task(
+                    _maintenance_loop(application, config, store, clock)
+                )
                 if config.reports_dir is not None:
                     live_reports = LiveReportsManager(config.reports_dir)
                     if static is not None:
@@ -272,12 +379,27 @@ def create_app(
                         await reports_task
                 if live_reports is not None:
                     await asyncio.to_thread(live_reports.close)
-                maintenance_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await maintenance_task
+                for task in (maintenance_task, outbox_task):
+                    if task is not None:
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
+                if runtime_router is not None:
+                    await runtime_router.service.aclose()
+                if kb_store is not None:
+                    await asyncio.to_thread(kb_store.pool.close_all)
                 await asyncio.to_thread(worker.stop)
                 application.state.workbench_auth = None
                 application.state.research_worker = None
+                application.state.research_store = None
+                for name in (
+                    "control_store",
+                    "user_kb_store",
+                    "agent_runtime",
+                    "agent_skills",
+                    "agent_outbox_worker",
+                ):
+                    setattr(application.state, name, None)
 
     application = _BoundaryFastAPI(
         boundary_config=config,
@@ -291,9 +413,31 @@ def create_app(
     )
     application.state.workbench_config = config
 
+    def notes_path(path):
+        return path.rstrip("/") == "/notes/export" or any(
+            path.rstrip("/") == prefix or path.startswith(prefix + "/")
+            for prefix in ("/api/notes", "/api/integrations/notes")
+        )
+
+    def notes_error(status, code, message, headers=None):
+        return JSONResponse(
+            {"error": {"code": code, "message": message, "requestId": str(uuid4())}},
+            status_code=status,
+            headers=headers,
+        )
+
     @application.exception_handler(HTTPException)
     async def safe_http_error(request: Request, exc):
         detail = exc.detail
+        if notes_path(request.url.path) and getattr(application.state, "control_store", None):
+            from .agent_notes.validation import MESSAGES
+
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if code not in MESSAGES:
+                code = {404: "not_found", 422: "validation_failed"}.get(
+                    exc.status_code, "invalid_request"
+                )
+            return notes_error(exc.status_code, code, MESSAGES[code], exc.headers)
         if (
             isinstance(detail, dict)
             and isinstance(detail.get("code"), str)
@@ -311,6 +455,8 @@ def create_app(
     @application.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, exc):
         # Pydantic error details can contain the original private input.
+        if notes_path(request.url.path) and getattr(application.state, "control_store", None):
+            return notes_error(422, "validation_failed", "输入内容无效，请检查后重试。")
         return error_response(422, "invalid_input", "输入内容无效，请检查后重试。")
 
     @application.get("/healthz")
@@ -322,15 +468,7 @@ def create_app(
 
     @application.get("/readyz")
     async def ready():
-        worker = getattr(application.state, "research_worker", None)
-        if (
-            config.maintenance
-            or (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-            or getattr(application.state, "maintenance_failed", False)
-            or not worker
-            or not worker.ready()
-            or not _generation_storage_ready(config)
-        ):
+        if not generation_ready():
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成。")
         try:
             with closing(
@@ -347,10 +485,28 @@ def create_app(
 
     async def generation_readiness(request):
         path = request.url.path.rstrip("/")
+        v4 = getattr(application.state, "control_store", None) is not None
         if (
-            (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
+            v4
+            and (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
             and request.method not in {"GET", "HEAD", "OPTIONS"}
-            and path.startswith(("/api/research/", "/api/admin/"))
+            and notes_path(path)
+        ):
+            return notes_error(503, "storage_unavailable", "研究服务暂不可修改，请稍后重试。")
+        if (config.data_dir / RECOVERY_GENERATION_BLOCK).exists() and (
+            (
+                request.method not in {"GET", "HEAD", "OPTIONS"}
+                and (
+                    path.startswith(("/api/research/", "/api/admin/"))
+                    or (v4 and path.startswith("/api/agent/"))
+                )
+            )
+            or (
+                v4
+                and request.method == "GET"
+                and path.startswith("/api/agent/turns/")
+                and path.endswith("/events")
+            )
         ):
             return error_response(503, "not_ready", "研究服务暂不可修改，请稍后重试。")
         generation = (
@@ -358,14 +514,7 @@ def create_app(
             and path.startswith("/api/research/studies/")
             and (path.endswith("/jobs") or path.endswith("/retry"))
         )
-        if generation and (
-            config.maintenance
-            or (config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
-            or getattr(application.state, "maintenance_failed", False)
-            or not getattr(application.state, "research_worker", None)
-            or not application.state.research_worker.ready()
-            or not _generation_storage_ready(config)
-        ):
+        if generation and not generation_ready():
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
         return None
 
