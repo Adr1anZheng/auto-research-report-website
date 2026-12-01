@@ -329,8 +329,8 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(rollout).toContain("15.6%");
     expect(rollout).toContain("NeurIPS 2026");
     const tune = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
-    expect(tune).toContain("原文摘要镜像");
-    expect(tune).toContain("https://searcharxiv.org/abs/2610.38968");
+    expect(tune).toContain("正式 v2 全文");
+    expect(tune).toContain("https://arxiv.org/html/2610.38968v2");
     const lookahead = findSpecDecEntry("history", "vllm#61589")?.card;
     expect(lookahead?.review?.result).toContain("9.09→12.43");
     expect(findSpecDecEntry("distributed", "vllm#62769")?.card.review?.result).toContain("64–68μs");
