@@ -2409,9 +2409,9 @@ export const specDecEvidence = {
     "href": "https://proceedings.mlr.press/v306/abramovich26a.html",
     "summary": "统一且多样化的推测解码评测。",
     "problem": "单一任务或随机合成输入的接受率可能掩盖真实生成内容、历史和负载差异。",
-    "method": "分别组织语义多样性与吞吐评测任务，扫描上下文长度、批大小和推测配置，提供统一比较入口。",
-    "outcome": "构建语义多样性定性 split 和跨并发吞吐 split，对接 vLLM/TensorRT-LLM。作者展示合成输入高估实际吞吐、最优 K 随 batch 改变以及词表剪枝的任务偏差；该基准用于评测，不是加速算法。",
-    "locator": "ICML 2026 · Abstract、benchmark design",
+    "method": "区分语义多样性Qualitative split和真实文本固定ISL/难度Throughput split；统一在vLLM/TensorRT-LLM测接受长度及throughput-latency曲线，避免random prompt的偏差。",
+    "outcome": "§8.5 GPT-OSS120B EAGLE3长ISL超过训练长度时接受明显退化，推理时YaRN可部分恢复；§8.4测不同BS与DL的latency/throughput Pareto。。语义代表性不等于生产流量代表性；随机输入不适合直接代表真实性能，固定ISL评估仍非动态线上SLO。",
+    "locator": "§5 Algorithm1；§6–7；§8.4–8.5 / Appendices E/G/H",
     "venue": "ICML 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -2426,21 +2426,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "SPEED-Bench: A Unified and Diverse Benchmark for Speculative Decoding",
     "review": {
-      "result": "展示合成输入高估吞吐、最优K随batch改变及词表剪枝任务偏差。",
-      "conditions": "语义多样性定性split、跨并发吞吐split；vLLM/TensorRT-LLM。",
-      "limits": "评测基准而非加速算法。"
+      "result": "§8.5 GPT-OSS120B EAGLE3长ISL超过训练长度时接受明显退化，推理时YaRN可部分恢复；§8.4测不同BS与DL的latency/throughput Pareto。",
+      "conditions": "v2预印本，与ICML会议页面同标题/作者；不同checkpoint、runtime、ISL需记录，Appendix I列设置。",
+      "limits": "语义代表性不等于生产流量代表性；随机输入不适合直接代表真实性能，固定ISL评估仍非动态线上SLO。"
     },
     "evidenceRefs": [
       {
-        "section": "ICML 2026 · Abstract、benchmark design",
-        "sourceUrl": "https://proceedings.mlr.press/v306/abramovich26a.html",
-        "excerpt": "构建语义多样性定性 split 和跨并发吞吐 split，对接 vLLM/TensorRT-LLM。作者展示合成输入高估实际吞吐、最优 K 随 batch 改变以及词表剪枝的任务偏差；该基准用于评测，不是加速算法。",
-        "kind": "已有解读摘要"
+        "section": "§5 Algorithm1",
+        "excerpt": "greedy选取与local swap，降低样本间embedding相似。",
+        "sourceUrl": "https://arxiv.org/html/2604.09557v2",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract / benchmark design",
-        "sourceUrl": "https://proceedings.mlr.press/v306/abramovich26a.html",
-        "excerpt": "区分定性质量/接受行为与吞吐评估，接入生产推理系统；合成工作负载可能夸大性能，草稿长度及词表裁剪需考虑。",
+        "section": "§6–7",
+        "excerpt": "固定ISL/难度数据及统一engine测量。",
+        "sourceUrl": "https://arxiv.org/html/2604.09557v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§8.4–8.5 / Appendices E/G/H",
+        "excerpt": "合成输入偏差，长ISL训练与YaRN影响。",
+        "sourceUrl": "https://arxiv.org/html/2604.09557v2",
         "kind": "原文数据摘要"
       }
     ],
@@ -2449,19 +2455,23 @@ export const specDecEvidence = {
       "impact": "随机输入或少量任务可能掩盖接受长度与负载差异。",
       "designs": [
         {
-          "title": "语义 split",
-          "mechanism": "组织多样化真实生成任务"
+          "title": "语义多样性",
+          "mechanism": "在embedding空间贪心选低相似样本，再局部交换降低组内相似度；不是简单均匀抽样。"
         },
         {
-          "title": "吞吐 split",
-          "mechanism": "扫描负载和配置，并连接推理框架。"
+          "title": "吞吐数据",
+          "mechanism": "固定输入长度桶1k–32k及三种难度，每桶支持高达512样本。"
+        },
+        {
+          "title": "诊断偏差",
+          "mechanism": "随机输入可能诱发重复回答、topic latching及MoE expert不平衡；真实step时间和接受长度共同影响加速。"
         }
       ],
       "engineering": "作为可复用评测入口，不是加速机制；跨后端应统一指标和 baseline。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "v2 §§5–8与Appendices E/G/H：数据选取、指标及偏差"
     }
   },
   "paper:Speculative Decoding: Performance or Illusion?": {
@@ -3148,11 +3158,11 @@ export const specDecEvidence = {
     "href": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
     "summary": "按草稿实际访问分布改善目标对齐。",
     "problem": "一般语言建模训练与投机草稿访问的前缀和采样分布不完全一致。",
-    "method": "使用草稿 on-policy 数据蒸馏，针对任务及解码策略选择散度函数。",
-    "outcome": "作者报告在标准任务中相对普通 speculative decoding 提升10–45%，覆盖 greedy 与非贪心采样。另有6–10×加速组合包含目标模型蒸馏及质量折中，不是保持同一目标的独立草稿收益。",
-    "locator": "ICLR 2024 · Abstract",
+    "method": "以draft自产序列做on-policy KD，优化与target的分布对齐；TVD与单步接受率有直接关系，但实际蒸馏divergence和解码策略需联合选择。",
+    "outcome": "GSM8K蒸馏后迁移23个BBH reasoning任务，greedy速度比1.93→2.21×，non-greedy1.78→2.02×；T5-Small迁移T5-XXL较标准SD快7–37%。。TVD理论与块效率的iid近似不总一致；有损SD和更换/蒸馏target的收益不能列为无损draft训练增益。",
+    "locator": "§4 Theorem4.1；§5.1 Fig3；§5.2–5.3",
     "venue": "ICLR 2024",
-    "readDepth": "摘要核查",
+    "readDepth": "论文机制与实验",
     "authors": [
       "Yongchao Zhou",
       "Kaifeng Lyu",
@@ -3165,21 +3175,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "DistillSpec: Improving Speculative Decoding via Knowledge Distillation",
     "review": {
-      "result": "标准任务相对普通speculative decoding +10–45%；另有6–10×组合。",
-      "conditions": "greedy及非贪心采样。",
-      "limits": "6–10×包含目标模型蒸馏及质量折中，非保持同一目标的独立草稿收益。"
+      "result": "GSM8K蒸馏后迁移23个BBH reasoning任务，greedy速度比1.93→2.21×，non-greedy1.78→2.02×；T5-Small迁移T5-XXL较标准SD快7–37%。",
+      "conditions": "原始预印本；T5模型、多个任务，target logits白盒蒸馏。",
+      "limits": "TVD理论与块效率的iid近似不总一致；有损SD和更换/蒸馏target的收益不能列为无损draft训练增益。"
     },
     "evidenceRefs": [
       {
-        "section": "ICLR 2024 · Abstract",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
-        "excerpt": "作者报告在标准任务中相对普通 speculative decoding 提升10–45%，覆盖 greedy 与非贪心采样。另有6–10×加速组合包含目标模型蒸馏及质量折中，不是保持同一目标的独立草稿收益。",
-        "kind": "已有解读摘要"
+        "section": "§4 Theorem4.1",
+        "excerpt": "on-policy data的接受率下界与TVD。",
+        "sourceUrl": "https://arxiv.org/abs/2310.08461",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "on-policy蒸馏与针对任务/采样的散度选择，标准投机基线提速10–45%；6–10×是额外目标蒸馏组合，含质量折中。",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
+        "section": "§5.1 Fig3",
+        "excerpt": "target/draft生成训练数据，BBH迁移。",
+        "sourceUrl": "https://arxiv.org/abs/2310.08461",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.2–5.3",
+        "excerpt": "divergence按任务调参；区分lossy lenience。",
+        "sourceUrl": "https://arxiv.org/abs/2310.08461",
         "kind": "原文数据摘要"
       }
     ],
@@ -3188,19 +3204,23 @@ export const specDecEvidence = {
       "impact": "普通训练分布与实际草稿前缀、目标采样不一致。",
       "designs": [
         {
-          "title": "On-policy 蒸馏",
-          "mechanism": "使用草稿自身访问的数据"
+          "title": "对齐目标",
+          "mechanism": "单步接受质量Σmin(p,q)=1−TVD；训练目标是draft-target兼容性而非draft独立任务分数。"
         },
         {
-          "title": "散度选择",
-          "mechanism": "根据任务及解码策略匹配蒸馏目标。"
+          "title": "On-policy",
+          "mechanism": "小draft生成训练前缀，target提供logits；Theorem4.1以on-policy TVD loss约束sequence-level接受率。"
+        },
+        {
+          "title": "训练配方",
+          "mechanism": "按任务、greedy/non-greedy选择divergence；实验直接优化TVD通常并非最好，分别比较有损宽松验证。"
         }
       ],
       "engineering": "适用于可重新训练的草稿；目标也被蒸馏的组合不等于固定目标无损收益。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICLR正式摘要"
+      "level": "原始预印本 §§4–5、Theorem4.1与迁移消融"
     }
   },
   "paper:REAL Loss": {
@@ -3273,11 +3293,11 @@ export const specDecEvidence = {
     "href": "https://proceedings.mlr.press/v306/chen26fm.html",
     "summary": "利用词表局部性降低草稿输出投影成本。",
     "problem": "大词表 LM Head 投影在多步草稿中重复执行，局部候选通常只需要少量词元。",
-    "method": "按上下文构造紧凑草稿词表，用异步 gather 与设备驻留状态降低选择和搬运开销。",
-    "outcome": "作者报告动态词表平均缩小超过40×至不足3K，无需额外训练；draft time 平均下降51.6%，七任务相对 EAGLE-2/3 端到端1.17–1.29×。收益来自词表选择与访存实现组合；随机验证必须匹配实际草稿分布。",
-    "locator": "ICML 2026 · Abstract",
+    "method": "每步构建极小active vocabulary，结合prompt/prefill高概率词与前轮draft tree及target验证top tokens；GPU resident滑动窗口及异步gather将稀疏weight读取转换为dense LM Head。",
+    "outcome": "早期MicroSpec v1 Table3 Llama3-8B：仅context313.3、仅动态351.4、联合无async364.1、联合async392.7 tok/s；ICML摘要报告draft time平均−51.6%，相对EAGLE2/3 1.17–1.29×。。最终会议PDF尚未直接取得，需复核版本差异；词表裁剪改变实际q，精确采样需使用裁剪后概率；稀疏gather不一定跨后端有利。",
+    "locator": "v1 §3.2 Eq3；v1 §3.3；v1 §4.5 Table3",
     "venue": "ICML 2026",
-    "readDepth": "摘要核查",
+    "readDepth": "论文机制与实验",
     "authors": [
       "Zhiyang Chen",
       "Daliang Xu",
@@ -3288,22 +3308,34 @@ export const specDecEvidence = {
     ],
     "fullTitle": "NanoSpec: Accelerating Speculative Decoding using Minimalist In-Context Vocabularies",
     "review": {
-      "result": "动态词表平均缩小超过40×至不足3K；draft time平均−51.6%；七任务端到端1.17–1.29× EAGLE-2/3。",
-      "conditions": "无需额外训练；七任务。",
-      "limits": "词表选择与访存实现联合收益；随机验证须匹配实际草稿分布。"
+      "result": "早期MicroSpec v1 Table3 Llama3-8B：仅context313.3、仅动态351.4、联合无async364.1、联合async392.7 tok/s；ICML摘要报告draft time平均−51.6%，相对EAGLE2/3 1.17–1.29×。",
+      "conditions": "v1和会议最终版标题不同；上述消融来自v1，不能默认数值在最终版不变。",
+      "limits": "最终会议PDF尚未直接取得，需复核版本差异；词表裁剪改变实际q，精确采样需使用裁剪后概率；稀疏gather不一定跨后端有利。"
     },
     "evidenceRefs": [
       {
-        "section": "ICML 2026 · Abstract",
-        "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
-        "excerpt": "作者报告动态词表平均缩小超过40×至不足3K，无需额外训练；draft time 平均下降51.6%，七任务相对 EAGLE-2/3 端到端1.17–1.29×。收益来自词表选择与访存实现组合；随机验证必须匹配实际草稿分布。",
-        "kind": "已有解读摘要"
+        "section": "v1 §3.2 Eq3",
+        "excerpt": "prompt/prefill词与动态draft/verifier候选stream。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "动态词表平均缩小超过40×至<3k；异步gather及GPU驻留状态；相对EAGLE-2/3七任务端到端1.17–1.29×，平均draft time下降51.6%。",
-        "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
+        "section": "v1 §3.3",
+        "excerpt": "async gather与GPU bitmap。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
         "kind": "原文数据摘要"
+      },
+      {
+        "section": "v1 §4.5 Table3",
+        "excerpt": "313.3/351.4/364.1/392.7 tok/s分离算法/系统增益。",
+        "sourceUrl": "https://arxiv.org/html/2605.26444v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "ICML 2026摘要",
+        "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
+        "kind": "原文数据摘要",
+        "excerpt": "正式摘要报告超过40倍词表缩减、平均draft time下降51.6%、EAGLE2/3端到端1.17–1.29×。"
       }
     ],
     "paperDetail": {
@@ -3311,19 +3343,23 @@ export const specDecEvidence = {
       "impact": "局部候选只需少量词元，完整投影造成冗余。",
       "designs": [
         {
-          "title": "紧凑词表",
-          "mechanism": "从上下文构建候选词元集合"
+          "title": "动态词表",
+          "mechanism": "维护候选token stream；加入draft tree所有不同词及target验证top-K，不只加入已接受token；滑窗保持时序局部性。"
         },
         {
-          "title": "设备执行",
-          "mechanism": "异步 gather 与驻留状态减少额外访存。"
+          "title": "设备端更新",
+          "mechanism": "GPU bitmap及无锁CUDA kernel去重与维护active index，避免CPU同步。"
+        },
+        {
+          "title": "异步投影",
+          "mechanism": "在draft backbone计算期间收集所需W_head行到连续缓冲，再dense GEMM；与naive indexed GEMM区分。"
         }
       ],
       "engineering": "词表映射与实际 proposal distribution 必须一致；不同硬件实现需验证。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICML正式摘要"
+      "level": "同作者早期预印本MicroSpec v1 §§3–4.5；ICML最终版摘要"
     }
   },
   "paper:Saguaro": {
@@ -3332,11 +3368,11 @@ export const specDecEvidence = {
     "href": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
     "summary": "预测验证结果，提前生成下一轮候选。",
     "problem": "下一轮草稿依赖当前目标验证结果，草稿内部并行并不能消除轮间依赖。",
-    "method": "验证期间预测可能提交路径并提前生成下一轮草稿，命中复用，否则回退；预算限制提前计算。",
-    "outcome": "作者报告相对优化推测解码基线最高2×、相对开源推理引擎普通解码最高5×；提前计算增加候选、缓存与资源竞争，不等同于同设备草稿和验证无条件重叠。",
-    "locator": "官方会议摘要",
+    "method": "在独立draft设备上预测target验证的接受长度及bonus，预先生成各可能结果后的下一轮草稿；命中cache即返回，miss按batch选择fallback。",
+    "outcome": "原文报告最高2×优化SD、5× AR；不同温度比较几何与均匀fan-out，平均相对最强SD约+30%。。额外GPU和缓存构建消耗必须计入；概率最优fan-out依赖power-law/iid近似；采样downweight不能沿用未变更的q。",
+    "locator": "§4.1 Theorem12；§4.2 Definition14/Theorem15；§4.3 Theorem17 / §5",
     "venue": "ICLR 2026",
-    "readDepth": "摘要核查",
+    "readDepth": "论文机制与实验",
     "authors": [
       "Tanishq Kumar",
       "Tri Dao",
@@ -3344,21 +3380,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Speculative Speculative Decoding",
     "review": {
-      "result": "相对优化投机基线最高2×，相对开源引擎普通解码最高5×。",
-      "conditions": "官方会议摘要；提前计算候选。",
-      "limits": "候选、缓存、资源竞争增加；不等同同设备无条件重叠。"
+      "result": "原文报告最高2×优化SD、5× AR；不同温度比较几何与均匀fan-out，平均相对最强SD约+30%。",
+      "conditions": "独立draft硬件；主实验Llama3.1-70B TP4 H100、Llama3.2-1B独立H100，四任务；另扫batch/温度。",
+      "limits": "额外GPU和缓存构建消耗必须计入；概率最优fan-out依赖power-law/iid近似；采样downweight不能沿用未变更的q。"
     },
     "evidenceRefs": [
       {
-        "section": "官方会议摘要",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
-        "excerpt": "作者报告相对优化推测解码基线最高2×、相对开源推理引擎普通解码最高5×；提前计算增加候选、缓存与资源竞争，不等同于同设备草稿和验证无条件重叠。",
-        "kind": "已有解读摘要"
+        "section": "§4.1 Theorem12",
+        "excerpt": "几何fan-out与全接受端点。",
+        "sourceUrl": "https://arxiv.org/html/2603.03251v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "预测验证结果并预先为各可能提交路径草拟；实际结果命中则立即复用。相对优化SD最高2×、相对开源引擎AR最高5×。",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
+        "section": "§4.2 Definition14/Theorem15",
+        "excerpt": "top-F概率downweight与残差命中。",
+        "sourceUrl": "https://arxiv.org/html/2603.03251v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 Theorem17 / §5",
+        "excerpt": "batch相关fallback与实际设备对照。",
+        "sourceUrl": "https://arxiv.org/html/2603.03251v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -3367,19 +3409,23 @@ export const specDecEvidence = {
       "impact": "轮内并行仍无法消除下一轮草稿等待。",
       "designs": [
         {
-          "title": "提前草拟",
-          "mechanism": "预测可能提交路径，在当前验证期间生成下一轮候选"
+          "title": "验证结果缓存",
+          "mechanism": "按接受长度k分配预测bonus fan-out，几何衰减且全接受端点特殊；在假设下优化命中率，不增加当前target验证树。"
         },
         {
-          "title": "命中与回退",
-          "mechanism": "命中复用，否则回退并限制预算。"
+          "title": "Cache-aware采样",
+          "mechanism": "降低top-F已缓存词的proposal概率，增加其残差质量及bonus命中率；实际q参与精确RS，acceptance与cache hit权衡。"
+        },
+        {
+          "title": "Fallback",
+          "mechanism": "低batch可用精确较慢primary，超过b*选择快速backup，避免大batch单miss使所有请求等待。"
         }
       ],
       "engineering": "依赖可管理的额外计算及缓存；不等同跨请求流水。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICLR正式摘要"
+      "level": "v1 §§3–5、Theorems12/15/17和系统边界"
     }
   },
   "paper:WISP": {
@@ -3756,26 +3802,32 @@ export const specDecEvidence = {
     ],
     "summary": "面向高并发的深宽预算调度。",
     "problem": "静态树浪费验证容量，动态树的判断误差与 kernel 适配会抵消收益。",
-    "method": "在 SGLang 中将批内请求组织成统一 super-tree，借助 sparse confidence gating 在深度与宽度之间动态分配预算。",
-    "outcome": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
-    "locator": "PMLR 306, pp.45636–45656 · Abstract",
-    "readDepth": "原文摘要核验",
+    "method": "把batch候选树看作super-tree，固定验证预算；在离线标定AUC高的少数depth做置信门控，低负载截深扩宽，高负载让出预算给其他高置信请求。",
+    "outcome": "§5.3 Llama3.1-8B B256 dense gating10978 vs sparse11551 tok/s；Qwen3-235B固定阈值3046→depth-aware3207 tok/s（+5.3%）。。离线阈值和置信漂移可能影响泛化；稀疏门控不是学习真实条件proposal分布；峰值5.35×非所有负载。",
+    "locator": "§3.2 Eqs5–6；§3.3 Algorithm1；§5.3 Fig5",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "最高5.35× walltime加速，相对强基线提升超过20%。",
-      "conditions": "含Qwen3-235B；摘要口径。",
-      "limits": "峰值不能视为任意负载的goodput，各实验配置仍需核查。"
+      "result": "§5.3 Llama3.1-8B B256 dense gating10978 vs sparse11551 tok/s；Qwen3-235B固定阈值3046→depth-aware3207 tok/s（+5.3%）。",
+      "conditions": "v1预印本，SGLang EAGLE3 backbone；重实现OPT-Tree/DDD作为对照；warmup按model-dataset标定。",
+      "limits": "离线阈值和置信漂移可能影响泛化；稀疏门控不是学习真实条件proposal分布；峰值5.35×非所有负载。"
     },
     "evidenceRefs": [
       {
-        "section": "PMLR 306, pp.45636–45656 · Abstract",
-        "sourceUrl": "https://proceedings.mlr.press/v306/hu26ar.html",
-        "excerpt": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
-        "kind": "已有解读摘要"
+        "section": "§3.2 Eqs5–6",
+        "excerpt": "max path score与AUC校准depth。",
+        "sourceUrl": "https://arxiv.org/html/2604.09603v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "统一super-tree按稀疏置信度在深度/宽度分配共享预算；含Qwen3-235B，多模型规模，最高5.35× walltime speedup、相对最强基线超过20%。",
-        "sourceUrl": "https://proceedings.mlr.press/v306/hu26ar.html",
+        "section": "§3.3 Algorithm1",
+        "excerpt": "固定预算与优先级，低负载扩宽、高负载跨请求。",
+        "sourceUrl": "https://arxiv.org/html/2604.09603v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.3 Fig5",
+        "excerpt": "dense gate与fixed threshold的独立消融。",
+        "sourceUrl": "https://arxiv.org/html/2604.09603v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -3784,19 +3836,23 @@ export const specDecEvidence = {
       "impact": "静态树浪费预算，复杂动态树可能增加调度成本。",
       "designs": [
         {
-          "title": "统一 super-tree",
-          "mechanism": "组织批内请求的候选节点"
+          "title": "稀疏门控",
+          "mechanism": "累积路径log q，层confidence为exp(max path score)；warmup用accept/reject AUC选sweet spots并按depth标定阈值。"
         },
         {
-          "title": "Sparse confidence gating",
-          "mechanism": "根据置信度在深度与宽度间分配资源。"
+          "title": "弹性分配",
+          "mechanism": "优先延伸高置信请求，余量再扩宽截断树；满载时跨请求转移预算，低载时请求内扩宽。"
+        },
+        {
+          "title": "执行约束",
+          "mechanism": "固定总验证预算控制compute-bound开销，集成SGLang；区别于生成完整树再裁剪。"
         }
       ],
       "engineering": "作者使用 SGLang；其他后端需支持相应树形执行布局。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICML正式摘要"
+      "level": "v1 §§3–5，Algorithm1、深度门控和消融"
     }
   },
   "paper:D-cut": {
@@ -4038,26 +4094,32 @@ export const specDecEvidence = {
     ],
     "summary": "跨请求批的草稿与验证流水。",
     "problem": "同一请求的草稿与验证串行依赖使草稿耗时暴露在整轮关键路径。",
-    "method": "维护两个请求批，在一批验证期间为另一批草拟；以 vLLM plugin 接入。",
-    "outcome": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
-    "locator": "PMLR 306, pp.119206–119233 · Abstract",
-    "readDepth": "原文摘要核验",
+    "method": "将请求拆为两批，独立draft GPU与target GPU组交替执行草稿和验证；在另一批验证时并行草稿，降低阶段串行等待，需处理批平衡与请求生命周期。",
+    "outcome": "Fig3 Qwen3-32B 0.6/1.7/4B draft配置相对标准SD最大平均增益57.95–75.68%；相对最佳baseline平均38.62–65.02%；Fig4与EAGLE组合最大平均+22.09%。。不是同卡/同总设备预算加速；Fig5部分标准SD因HBM OOM，不能算速度比；chunked prefill禁用，draft>verify时流水受限。",
+    "locator": "§3–5；§6 Figs3–5；Appendix B profiling / Q&A",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "相对标准投机吞吐最高+75%、端到端时延最高−39%。",
-      "conditions": "跨请求批草稿与验证流水；摘要口径。",
-      "limits": "计入两批等待、资源竞争、容量及SLO；非同请求跨轮投机。"
+      "result": "Fig3 Qwen3-32B 0.6/1.7/4B draft配置相对标准SD最大平均增益57.95–75.68%；相对最佳baseline平均38.62–65.02%；Fig4与EAGLE组合最大平均+22.09%。",
+      "conditions": "五张L40或H100，TP4+独立draft GPU；ShareGPT/Arena/SpecBench/Tough，多个model setting；作者实现vLLM plugin。",
+      "limits": "不是同卡/同总设备预算加速；Fig5部分标准SD因HBM OOM，不能算速度比；chunked prefill禁用，draft>verify时流水受限。"
     },
     "evidenceRefs": [
       {
-        "section": "PMLR 306, pp.119206–119233 · Abstract",
-        "sourceUrl": "https://proceedings.mlr.press/v306/tang26w.html",
-        "excerpt": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
-        "kind": "已有解读摘要"
+        "section": "§3–5",
+        "excerpt": "两批流水与额外GPU配置。",
+        "sourceUrl": "https://arxiv.org/html/2603.18016v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "两独立请求批跨批draft/verify重叠；vLLM plugin实现。作者相对标准SD报告最高+75%吞吐、−39%端到端时延。",
-        "sourceUrl": "https://proceedings.mlr.press/v306/tang26w.html",
+        "section": "§6 Figs3–5",
+        "excerpt": "吞吐对照及标准SD OOM。",
+        "sourceUrl": "https://arxiv.org/html/2603.18016v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Appendix B profiling / Q&A",
+        "excerpt": "draft65.75ms vs verify50.70ms示例；禁用chunked prefill。",
+        "sourceUrl": "https://arxiv.org/html/2603.18016v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -4066,15 +4128,23 @@ export const specDecEvidence = {
       "impact": "同请求串行依赖使草稿成本直接暴露。",
       "designs": [
         {
-          "title": "跨批流水",
-          "mechanism": "一批执行目标验证时为另一批生成草稿。"
+          "title": "Batch parallelism",
+          "mechanism": "两批交替draft/verify，每批依赖仍成立；不同批间用流水重叠，区别于同请求未来分支缓存。"
+        },
+        {
+          "title": "资源配置",
+          "mechanism": "target TP4，额外一张GPU独立服务draft；改善HBM contention但增加总设备数。"
+        },
+        {
+          "title": "调度约束",
+          "mechanism": "实测draft/verify时长决定流水平衡，较大drafter可能反成瓶颈；当前实现假设禁用chunked prefill。"
         }
       ],
       "engineering": "作者以 vLLM plugin 接入；需核算两批资源竞争、等待和 SLO。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICML正式摘要"
+      "level": "v1 §§3–6、Appendix B及implementation限制"
     }
   },
   "paper:SpecSearch": {
