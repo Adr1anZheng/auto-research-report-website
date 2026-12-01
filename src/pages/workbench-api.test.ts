@@ -1,11 +1,186 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WorkbenchApi, WorkbenchError, TimeoutError, isTimeout, isAbort, parseJob, workbenchEntry, validUsageDay } from "./workbench-api";
+import { WorkbenchApi, WorkbenchError, TimeoutError, isTimeout, isAbort, parseJob, parseMember, parseAdminRecord, parseAdminReport, workbenchEntry, workbenchLoginEntry, validUsageDay } from "./workbench-api";
 const member = { user_id: "a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const session = { authenticated: true, member, csrf_token: "test-csrf", expires_at: "2099-01-01T00:00:00Z" };
 const study = { id: "s1", name: "测试研究", description: "", createdAt: "2026-11-28T00:00:00Z", updatedAt: "2026-11-28T00:00:00Z", reportCount: 0, activeJobCount: 0 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-29T00:00:00Z")); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+describe("unified local authentication contract", () => {
+  const local = { ...member, auth_provider: "local", github_id: null, github_login: null, username: "Alice.dev_1", display_name: "Alice" };
+  const localSession = { ...session, member: local, csrf_token: "a".repeat(64) };
+  it.each(["\uFEFF", "   ", "", "\u200B\u200C\u200D\u2060", "\u200E", "\u2061", "\u034F", "\u00A0", "\u3000"])("falls back to username for visually empty member display name %j", async display_name => {
+    const raw = { ...local, display_name };
+    expect(parseMember(raw).display_name).toBe(local.username);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ members: [raw] })));
+    expect((await new WorkbenchApi().members()).items[0].display_name).toBe(local.username);
+  });
+  it.each(["login", "register"])("supersedes a slow %s without letting its late response replace the new credentials", async kind => {
+    let resolveOld!: (value: Response) => void;
+    const bob = { ...localSession, member: { ...local, user_id: "bob", username: "Bob", display_name: "Bob" }, csrf_token: "bob-csrf" };
+    const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>(done => { resolveOld = done; }))
+      .mockResolvedValueOnce(json(bob, 201)).mockResolvedValueOnce(json(study));
+    vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi();
+    const old = kind === "login" ? api.localLogin("Alice", "password") : api.localRegister("Alice", "password");
+    const rejected = expect(old).rejects.toMatchObject({ name: "AbortError" });
+    expect((await api.localRegister("Bob", "password")).member.username).toBe("Bob");
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    resolveOld(json(localSession)); await rejected;
+    await api.createStudy("测试研究", "", "operation");
+    expect(fetcher.mock.calls[2][1].headers["X-CSRF-Token"]).toBe("bob-csrf");
+  });
+  it.each(["cancelAuth", "caller"])("rejects late auth after %s cancellation without restoring credentials", async cancellation => {
+    for (const kind of ["login", "register"]) {
+      let resolve!: (value: Response) => void;
+      const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(done => { resolve = done; })); vi.stubGlobal("fetch", fetcher);
+      const api = new WorkbenchApi(), controller = new AbortController();
+      const pending = kind === "login" ? api.localLogin("Alice", "password", controller.signal) : api.localRegister("Alice", "password", "Alice", controller.signal);
+      const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      if (cancellation === "cancelAuth") api.cancelAuth(); else controller.abort();
+      api.clear(); resolve(json(localSession)); await rejected;
+      expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+      await expect(api.createStudy("测试研究", "", "operation")).rejects.toMatchObject({ code: "authentication_required" });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }
+  });
+  it("keeps the newer auth controller cancellable after an older request finishes", async () => {
+    const resolves: ((value: Response) => void)[] = [];
+    const fetcher = vi.fn().mockImplementation(() => new Promise<Response>(done => resolves.push(done))); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi();
+    const alice = expect(api.localLogin("Alice", "password")).rejects.toMatchObject({ name: "AbortError" });
+    const bob = expect(api.localRegister("Bob", "password")).rejects.toMatchObject({ name: "AbortError" });
+    await alice;
+    api.cancelAuth(); await bob;
+    expect(fetcher.mock.calls[1][1].signal.aborted).toBe(true);
+    resolves.forEach(resolve => resolve(json(localSession)));
+    await expect(api.logout()).rejects.toMatchObject({ code: "authentication_required" });
+  });
+  it.each(["login", "register"])("does not send %s when the caller signal is already aborted", async kind => {
+    const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi(), controller = new AbortController(); controller.abort();
+    await expect(kind === "login" ? api.localLogin("Alice", "password", controller.signal) : api.localRegister("Alice", "password", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it.each(["clear", "cancelPending"] as const)("keeps local auth independent from %s during an anonymous session check", async operation => {
+    let resolve!: (value: Response) => void;
+    const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; })).mockResolvedValueOnce(json(study)); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi(), pending = api.localLogin("Alice", "password");
+    api[operation](); expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false);
+    resolve(json(localSession)); await pending; await api.createStudy("测试研究", "", "operation");
+    expect(fetcher.mock.calls[1][1].headers["X-CSRF-Token"]).toBe(localSession.csrf_token);
+  });
+  it("parses local, legacy GitHub and unlogged GitHub member identities", () => {
+    expect(parseMember(local)).toMatchObject(local);
+    expect(parseMember({ ...local, display_name: undefined }).display_name).toBe("Alice.dev_1");
+    expect(parseMember(member)).toMatchObject({ auth_provider: "github", username: member.github_login, display_name: member.github_login });
+    expect(parseMember({ ...member, auth_provider: "github", github_login: "", username: "legacy" }).username).toBe("legacy");
+    expect(parseMember({ ...member, auth_provider: "github", github_login: "", username: "", display_name: "" })).toMatchObject({ auth_provider: "github", github_id: 11, github_login: "", username: "", display_name: "" });
+    for (const value of [{ ...local, username: "" }, { ...local, username: undefined }, { ...local, github_id: 12 }, { ...member, github_id: 0 }, { ...member, github_id: -1 }, { ...member, github_login: "" }, { ...local, auth_provider: "other" }, { ...local, auth_provider: null }, {}]) expect(() => parseMember(value)).toThrow(WorkbenchError);
+  });
+  it.each(["github", "local"] as const)("accepts the v3 auth_kind mirror for %s members", provider => {
+    const raw = provider === "local" ? local : member;
+    expect(parseMember({ ...raw, auth_provider: provider, auth_kind: provider })).toMatchObject({ auth_provider: provider, auth_kind: provider });
+    expect(parseMember({ ...raw, auth_provider: provider })).toMatchObject({ auth_provider: provider, auth_kind: provider });
+  });
+  it.each(["github", "local"] as const)("accepts an auth_kind-only %s identity", provider => {
+    const raw: Record<string, unknown> = { ...(provider === "local" ? local : member), auth_kind: provider };
+    delete raw.auth_provider;
+    expect(parseMember(raw)).toMatchObject({ auth_provider: provider, auth_kind: provider, github_id: raw.github_id, github_login: raw.github_login });
+  });
+  it.each([null, "", "unknown", 0, true, {}, []])("rejects invalid auth metadata %j even with another valid provider", invalid => {
+    expect(() => parseMember({ ...local, auth_kind: invalid })).toThrowError(expect.objectContaining({ code: "invalid_response" }));
+    expect(() => parseMember({ ...local, auth_kind: "local", auth_provider: invalid })).toThrowError(expect.objectContaining({ code: "invalid_response" }));
+  });
+  it.each(["github", "local"] as const)("rejects a mismatched auth_kind for a valid %s identity", provider => {
+    const raw = provider === "local" ? local : member;
+    expect(() => parseMember({ ...raw, auth_provider: provider, auth_kind: provider === "local" ? "github" : "local" }))
+      .toThrowError(expect.objectContaining({ code: "invalid_response" }));
+  });
+  it.each(["login", "register"])("%s sends only frozen fields without CSRF, preserves password spaces and authenticates future writes", async kind => {
+    const fetcher = vi.fn().mockResolvedValueOnce(json(localSession, kind === "register" ? 201 : 200)).mockResolvedValueOnce(new Response(null, { status: 204 })); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi();
+    const result = kind === "register" ? await api.localRegister("Alice.dev_1", "  secret password  ", " Alice ") : await api.localLogin("Alice.dev_1", "  secret password  ");
+    expect(result.member).toMatchObject(local);
+    expect(fetcher.mock.calls[0][0]).toBe(`/auth/local/${kind}`);
+    expect(fetcher.mock.calls[0][1]).toMatchObject({ method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" } });
+    expect(fetcher.mock.calls[0][1].headers["X-CSRF-Token"]).toBeUndefined();
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ username: "Alice.dev_1", password: "  secret password  ", ...(kind === "register" ? { displayName: "Alice" } : {}) });
+    await api.logout(); expect(fetcher.mock.calls[1][1].headers["X-CSRF-Token"]).toBe(localSession.csrf_token);
+  });
+  it("omits blank display names and exposes the distinct /auth/me endpoint", async () => {
+    const fetcher = vi.fn().mockImplementation(async () => json(localSession)); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi(); await api.localRegister("Alice.dev_1", "password", "   ");
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ username: "Alice.dev_1", password: "password" });
+    await api.me(); expect(fetcher.mock.calls[1][0]).toBe("/auth/me");
+    await api.session(); expect(fetcher.mock.calls[2][0]).toBe("/api/session");
+  });
+  it.each([[400,"invalid_input"], [401,"invalid_credentials"], [403,"member_disabled"], [403,"origin_rejected"], [409,"username_taken"], [413,"input_too_large"], [413,"request_too_large"], [415,"json_required"], [429,"account_locked"], [429,"rate_limited"], [503,"auth_unavailable"]])("returns safe form errors for %s %s without rejecting the current session", async (status, code) => {
+    const fetcher = vi.fn().mockImplementation(async () => json({ detail: { code, message: "Traceback token=SECRET" } }, Number(status))); vi.stubGlobal("fetch", fetcher);
+    for (const kind of ["login", "register"]) {
+      const api = new WorkbenchApi(), rejected = vi.fn(); api.onSessionRejected = rejected;
+      const failure = await (kind === "login" ? api.localLogin("Alice.dev_1", "password") : api.localRegister("Alice.dev_1", "password")).catch(error => error);
+      expect(failure).toMatchObject({ code, status, uncertain: false }); expect(failure.message).toMatch(/[\u4e00-\u9fff]/); expect(failure.message).not.toMatch(/Traceback|SECRET/); expect(rejected).not.toHaveBeenCalled();
+    }
+  });
+  it.each(["60", "Sun, 29 Nov 2026 00:01:00 GMT"])("renders a safe Retry-After hint for %s", async retry => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: { code: "account_locked" } }), { status: 429, headers: { "Retry-After": retry } })));
+    await expect(new WorkbenchApi().localLogin("Alice.dev_1", "password")).rejects.toThrow("60 秒后重试");
+  });
+  it("never reports malformed local responses as a session rejection", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("Traceback SECRET", { status: 403 })));
+    const api = new WorkbenchApi(), rejected = vi.fn(); api.onSessionRejected = rejected;
+    await expect(api.localLogin("Alice", "password")).rejects.toMatchObject({ code: "invalid_response" }); expect(rejected).not.toHaveBeenCalled();
+  });
+  it.each(["login", "register", "me"])("%s validates expiry, active membership and successful payloads", async kind => {
+    const api = new WorkbenchApi();
+    const request = () => kind === "me" ? api.me() : kind === "login" ? api.localLogin("Alice", "password") : api.localRegister("Alice", "password");
+    for (const [payload, code] of [[{ ...localSession, expires_at: "2000-01-01T00:00:00Z" }, "session_expired"], [{ ...localSession, member: { ...local, status: "disabled" } }, "member_disabled"], [{ ...localSession, csrf_token: "" }, "invalid_response"], [{ ...localSession, authenticated: false }, "invalid_response"], [{ ...localSession, member: {} }, "invalid_response"]] as const) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json(payload))); await expect(request()).rejects.toMatchObject({ code });
+    }
+  });
+  it("cancels an earlier anonymous check and private reads when local login adopts a new owner", async () => {
+    let resolve!: (value: Response) => void;
+    const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>(done => { resolve = done; })).mockResolvedValueOnce(json(localSession)); vi.stubGlobal("fetch", fetcher);
+    const api = new WorkbenchApi(); const old = api.session(); const rejected = expect(old).rejects.toMatchObject({ name: "AbortError" });
+    await api.localLogin("Alice.dev_1", "password"); resolve(json(session)); await rejected;
+  });
+  describe.each(["login", "register"])("session checks superseded by local %s", kind => {
+    it.each([200, 401, 403])("cancels a stale %s before authentication finishes", async status => {
+      let resolveCheck!: (response: Response) => void, resolveAuth!: (response: Response) => void;
+      const fetcher = vi.fn().mockImplementationOnce(() => new Promise<Response>(done => { resolveCheck = done; }))
+        .mockImplementationOnce(() => new Promise<Response>(done => { resolveAuth = done; }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      vi.stubGlobal("fetch", fetcher);
+      const api = new WorkbenchApi(), rejected = vi.fn(); api.onSessionRejected = rejected;
+      const stale = expect(api.session()).rejects.toMatchObject({ name: "AbortError" });
+      const auth = kind === "login" ? api.localLogin("Alice", "password") : api.localRegister("Alice", "password");
+      resolveCheck(status === 200 ? json(session) : json({ detail: { code: status === 401 ? "authentication_required" : "member_disabled" } }, status));
+      await stale;
+      expect(rejected).not.toHaveBeenCalled();
+      resolveAuth(json(localSession)); await auth; await api.logout();
+      expect(fetcher.mock.calls[2][1].headers["X-CSRF-Token"]).toBe(localSession.csrf_token);
+    });
+  });
+  it("uses the same origin allowlist for public login entry", () => {
+    expect(workbenchLoginEntry("https://research.example.org")).toBe("https://research.example.org/#/login");
+    for (const value of [undefined, "http://example.org", "//example.org", "https://user:pass@example.org", "https://example.org/path", "https://example.org/?secret=x", "https://a.trycloudflare.com"]) expect(workbenchLoginEntry(value)).toBeUndefined();
+  });
+  it.each(["https:///example.org", "https://\\example.org", "https://example.org/a/..", "https://example.org//", "https://a.trycloudflare.com.", "https:evil.com", "https://example.org.\n", "https://example.org\u0000", "https://example.org.", "https://trycloudflare.com", "https://trycloudflare.com.", "https://exam\tple.org"])("rejects malformed or temporary workbench origin %j", origin => {
+    expect(workbenchEntry(origin)).toBeUndefined(); expect(workbenchLoginEntry(origin)).toBeUndefined();
+  });
+  it("projects nullable GitHub identities and local usernames through every admin response", async () => {
+    const identity = { userId: "local-user", githubLogin: null, username: "Alice.dev_1" }, date = "2026-11-28T00:00:00Z";
+    const record = { ...identity, id: "job", studyId: "study", number: 1, query: "test", days: 30, status: "complete", createdAt: date };
+    const report = { ...record, reportId: "job", jobId: "job", finishedAt: date, userReadableUntil: new Date(Date.parse(date) + 30 * 86400000).toISOString(), reportArchived: false, contentState: "ready", reportVersion: "1", formats: {} };
+    expect(parseAdminRecord(record)).toMatchObject(identity); expect(parseAdminReport(report)).toMatchObject(identity);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(json({ total: 1, jobs: [{ ...record, status: "queued" }] })).mockResolvedValueOnce(json({ day: "2026-11-28", usage: [identity] })).mockResolvedValueOnce(json({ events: [{ action: "local.login", actorUserId: "local-user", actorGithubLogin: null, actorUsername: identity.username, targetUserId: "target", targetGithubLogin: null, targetUsername: "Bob.dev_1" }] })));
+    const api = new WorkbenchApi(); expect((await api.queue()).items[0]).toMatchObject({ githubLogin: null, username: identity.username });
+    expect((await api.adminUsage("2026-11-28")).items[0]).toMatchObject(identity);
+    expect((await api.audit()).items[0]).toMatchObject({ actorGithubLogin: null, actorUsername: identity.username, targetGithubLogin: null, targetUsername: "Bob.dev_1" });
+    expect(parseAdminRecord({ ...record, username: "unsafe/name" }).username).toBeUndefined();
+  });
+});
 describe("same-origin workbench client", () => {
   it("rejects missing identity before a write and uses CSRF and a stable operation key once authenticated", async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(json(session)).mockResolvedValueOnce(json(study)); vi.stubGlobal("fetch", fetcher);

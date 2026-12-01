@@ -3,7 +3,7 @@ import { useHref, useLocation, useSearchParams } from "react-router-dom";
 import { Check, CheckCircle2, ChevronDown, Circle, Clock3, Copy, Download, ExternalLink, FileText, LoaderCircle, TriangleAlert } from "lucide-react";
 import { researchTaskHref, type ResearchJob, type ResearchStage } from "./research-api";
 import ResearchWorkbench from "./ResearchWorkbench";
-import { workbenchEntry } from "./workbench-api";
+import { workbenchEntry, workbenchLoginEntry } from "./workbench-api";
 import "./research-query.css";
 
 const statusText = {
@@ -192,9 +192,10 @@ export default function ResearchQuery() {
   if (pathname !== "/research/admin" && parameters.has("task")) return <section className="research-query"><h1>研究查询</h1><p role="status">旧匿名任务不在个人工作台中提供访问，也不会自动归入当前账号。请从研究查询入口登录并查看本人的研究。</p></section>;
   if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return <ResearchWorkbench />;
   const entry = workbenchEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
+  const loginEntry = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
   return <section className="research-query research-query-gateway" aria-labelledby="research-title">
     <header className="research-query-heading"><h1 id="research-title">研究查询</h1><p>在个人研究中生成多份报告，登录后可跨设备找回研究和生成记录。</p></header>
-    <div className="research-query-feedback"><h2>个人研究工作台</h2><p>研究查询须由管理员开通，访客无权限使用。</p>
-      {entry ? <a className="research-query-new-task" href={entry}>进入研究工作台</a> : <p role="status">登录暂不可用，请联系管理员。</p>}
+    <div className="research-query-feedback"><h2>个人研究工作台</h2><p>开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。</p>
+      {entry ? <div className="research-query-gateway-links"><a className="research-query-new-task" href={entry}>进入研究工作台</a><a className="research-query-login-link" href={loginEntry}>登录 / 注册</a></div> : <p role="status">登录暂不可用，请联系管理员。</p>}
     </div></section>;
 }

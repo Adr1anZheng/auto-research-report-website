@@ -402,3 +402,6 @@
     grid-template-columns: 1fr;
   }
 }
+
+.research-query-gateway-links { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+.research-query-login-link { color: var(--brand-primary); font-weight: 600; text-underline-offset: .2rem; }
