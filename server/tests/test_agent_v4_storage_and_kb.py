@@ -5,14 +5,16 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
+from itertools import combinations
 from uuid import uuid4
 
 import pytest
@@ -57,7 +59,12 @@ from research_workbench.agent_storage import (
 from research_workbench.agent_storage import cold_retention as cold_module
 from research_workbench.agent_storage import control_schema as control_module
 from research_workbench.agent_storage import user_kb_store as kb_module
-from research_workbench.archive_contract import ARCHIVE_SCHEMA_VERSION, EXPECTED_WEBSITE_TABLES
+from research_workbench.agent_storage.control_schema import LEGACY_WEBSITE_TABLES, WORKSPACE_TABLES
+from research_workbench.archive_contract import (
+    ARCHIVE_SCHEMA_VERSION,
+    EXPECTED_WEBSITE_TABLES,
+    OPTIONAL_PRE_LOCAL_AUTH_TABLES,
+)
 from research_workbench.auth import AuthStore
 
 NOW = 1_800_000_000.0
@@ -65,6 +72,22 @@ OWNER = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 ADMIN = "33333333-3333-4333-8333-333333333333"
 REPORT = "44444444-4444-4444-8444-444444444444"
+WORKSPACE_INDEXES = ["wb_conversations_owner", "wb_conversation_jobs"] if WORKSPACE_TABLES else []
+WORKSPACE_CONSTRAINTS = (
+    [
+        ("wb_research_conversations", "CHECK(project_id IS NULL OR project_id=storage_study_id)"),
+        ("wb_research_conversations", "UNIQUE(id,owner_user_id)"),
+        ("wb_research_conversations", "REFERENCES wb_research_studies(id) ON DELETE CASCADE"),
+        ("wb_research_independent_roots", "UNIQUE"),
+        ("wb_research_independent_roots", "REFERENCES wb_research_studies(id) ON DELETE CASCADE"),
+        (
+            "wb_research_conversation_jobs",
+            "REFERENCES wb_research_conversations(id) ON DELETE CASCADE",
+        ),
+    ]
+    if WORKSPACE_TABLES
+    else []
+)
 
 
 def sha(text):
@@ -75,6 +98,52 @@ def baseline(path, version=3):
     production_database(path, min(version, 2))
     if version == 3:
         AuthStore(path).initialize()
+
+
+def current_baseline(path):
+    from research_workbench.research import ResearchStore
+
+    auth = AuthStore(path)
+    auth.initialize()
+    ResearchStore(path, member_resolver=auth.require_active_member, clock=lambda: NOW)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT)")
+        db.execute("PRAGMA user_version=73")
+        db.commit()
+
+
+@pytest.fixture
+def workspace_baseline(tmp_path):
+    if not WORKSPACE_TABLES:
+        pytest.skip("workspace schema requires PR #111")
+    path = tmp_path / "workspace.sqlite3"
+    current_baseline(path)
+    assert snapshot(path).keys() == EXPECTED_WEBSITE_TABLES
+    return path
+
+
+def assert_readonly_rejection(path, monkeypatch, *, match, v4=False):
+    contents, state = path.read_bytes(), snapshot(path)
+    original = control_module._open_control
+    opens = []
+
+    @contextmanager
+    def readonly_only(database_path, *, readonly=False):
+        opens.append(readonly)
+        assert readonly, "invalid baseline reached writable open"
+        with original(database_path, readonly=True) as db:
+            yield db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(control_module, "_open_control", readonly_only)
+        actions = [migrate_control_plane_to_v4]
+        if v4:
+            actions.append(verify_control_plane_v4)
+        for action in actions:
+            with pytest.raises(ControlSchemaError, match=match):
+                action(path)
+            assert path.read_bytes() == contents and snapshot(path) == state
+    assert opens and all(opens)
 
 
 @pytest.fixture
@@ -176,12 +245,22 @@ def test_lossless_real_baselines_and_byte_identical_reentry(tmp_path, version):
     path = tmp_path / "workbench.sqlite3"
     baseline(path, version)
     before = snapshot(path)
-    assert len(before) == (19 if version == 1 else 20)
+    assert before.keys() == (
+        LEGACY_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES
+        if version == 1
+        else LEGACY_WEBSITE_TABLES
+    )
     result = migrate_control_plane_to_v4(path)
     assert result.upgraded and result.status.tables == EXPECTED_WEBSITE_V4_TABLES
-    assert len(CONTROL_PLANE_V4_TABLES) == 12 and len(EXPECTED_WEBSITE_V4_TABLES) == 32
-    assert ARCHIVE_SCHEMA_VERSION == 3 and len(EXPECTED_WEBSITE_TABLES) == 20
+    assert len(CONTROL_PLANE_V4_TABLES) == 12
+    assert EXPECTED_WEBSITE_V4_TABLES == EXPECTED_WEBSITE_TABLES | CONTROL_PLANE_V4_TABLES
+    assert ARCHIVE_SCHEMA_VERSION == 3
+    assert EXPECTED_WEBSITE_TABLES == LEGACY_WEBSITE_TABLES | WORKSPACE_TABLES
     after = snapshot(path)
+    assert after.keys() == EXPECTED_WEBSITE_V4_TABLES
+    if WORKSPACE_TABLES:
+        assert after["wb_workspace_meta"] == [(1,)]
+        assert all(after[table] == [] for table in WORKSPACE_TABLES - {"wb_workspace_meta"})
     for table, rows in before.items():
         if table not in {
             "wb_auth_schema",
@@ -1321,28 +1400,193 @@ def test_private_journal_corruption_is_fail_closed(kb, tmp_path, damage):
 
 
 def test_actual_current_research_schema_migrates_without_rebuilding_content(tmp_path):
-    from research_workbench.research import ResearchStore
-
     path = tmp_path / "current.sqlite3"
-    auth = AuthStore(path)
-    auth.initialize()
-    ResearchStore(path, member_resolver=auth.require_active_member, clock=lambda: NOW)
-    with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT)")
-        db.execute("PRAGMA user_version=73")
-        db.commit()
+    current_baseline(path)
     before = snapshot(path)
-    assert len(before) == 20
+    assert before.keys() == EXPECTED_WEBSITE_TABLES
     migrate_control_plane_to_v4(path)
     after = snapshot(path)
+    assert after.keys() == EXPECTED_WEBSITE_V4_TABLES
     assert all(
         after[t] == rows
         for t, rows in before.items()
-        if t.startswith("wb_research_") or t == "wb_artifact_operations"
+        if t.startswith("wb_research_") or t in WORKSPACE_TABLES | {"wb_artifact_operations"}
     )
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 73
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_populated_workspace_migrates_losslessly_and_reentry_is_byte_identical(workspace_baseline):
+    path = workspace_baseline
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        for study in ("independent-root", "project"):
+            db.execute(
+                "INSERT INTO wb_research_studies(id,owner_user_id,name,description,created_at,updated_at) VALUES(?,?,?,'',?,?)",
+                (study, OWNER, study, NOW, NOW),
+            )
+        db.execute(
+            "INSERT INTO wb_research_independent_roots VALUES(?,?)", (OWNER, "independent-root")
+        )
+        for conversation, study, project in (
+            ("independent", "independent-root", None),
+            ("in-project", "project", "project"),
+        ):
+            db.execute(
+                "INSERT INTO wb_research_conversations VALUES(?,?,?,?,?,?,?)",
+                (conversation, OWNER, study, project, "Conversation", NOW, NOW + 1),
+            )
+            # PR #111 intentionally retains these links after job history cleanup.
+            db.execute(
+                "INSERT INTO wb_research_conversation_jobs VALUES(?,?)",
+                ("archived-job-" + conversation, conversation),
+            )
+        db.commit()
+    before = snapshot(path)
+    assert before.keys() == EXPECTED_WEBSITE_TABLES
+    assert all(before[table] for table in WORKSPACE_TABLES)
+    assert migrate_control_plane_to_v4(path).status.tables == EXPECTED_WEBSITE_V4_TABLES
+    after = snapshot(path)
+    assert all(
+        after[table] == before[table] for table in WORKSPACE_TABLES | {"wb_research_studies"}
+    )
+    contents = path.read_bytes()
+    assert not migrate_control_plane_to_v4(path).upgraded
+    assert verify_control_plane_v4(path).tables == EXPECTED_WEBSITE_V4_TABLES
+    assert path.read_bytes() == contents and snapshot(path) == after
+
+
+@pytest.mark.skipif(not WORKSPACE_TABLES, reason="workspace schema requires PR #111")
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_workspace_with_all_auth_baselines(tmp_path, version):
+    path = tmp_path / "workspace-auth.sqlite3"
+    baseline(path, version)
+    with closing(sqlite3.connect(path)) as db:
+        control_module._execute_schema(db, control_module.WORKSPACE_SCHEMA)
+        db.commit()
+    assert snapshot(path).keys() == (
+        EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES
+        if version == 1
+        else EXPECTED_WEBSITE_TABLES
+    )
+    assert migrate_control_plane_to_v4(path).status.tables == EXPECTED_WEBSITE_V4_TABLES
+
+
+@pytest.mark.parametrize(
+    "retained",
+    [subset for size in (1, 2, 3) for subset in combinations(sorted(WORKSPACE_TABLES), size)],
+)
+def test_partial_workspace_rejected_before_writable_open(workspace_baseline, monkeypatch, retained):
+    with closing(sqlite3.connect(workspace_baseline)) as db:
+        for table in WORKSPACE_TABLES - set(retained):
+            db.execute(f'DROP TABLE "{table}"')
+        db.commit()
+    assert_readonly_rejection(
+        workspace_baseline, monkeypatch, match="unexpected baseline table set"
+    )
+
+
+def test_workspace_with_unknown_table_rejected_before_writable_open(
+    workspace_baseline, monkeypatch
+):
+    with closing(sqlite3.connect(workspace_baseline)) as db:
+        db.execute("CREATE TABLE unexpected(secret TEXT)")
+        db.commit()
+    assert_readonly_rejection(
+        workspace_baseline, monkeypatch, match="unexpected baseline table set"
+    )
+
+
+@pytest.mark.parametrize("v4", [False, True])
+@pytest.mark.parametrize("versions", [[], [0], [2], [1, 1]])
+def test_invalid_workspace_version_is_byte_identical_rejection(
+    workspace_baseline, monkeypatch, versions, v4
+):
+    path = workspace_baseline
+    if v4:
+        migrate_control_plane_to_v4(path)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("DELETE FROM wb_workspace_meta")
+        db.executemany("INSERT INTO wb_workspace_meta VALUES(?)", [(v,) for v in versions])
+        db.commit()
+    assert_readonly_rejection(path, monkeypatch, match="Workspace v1 required", v4=v4)
+
+
+@pytest.mark.parametrize("index", WORKSPACE_INDEXES)
+def test_workspace_baseline_indexes_required_before_writable_open(
+    workspace_baseline, monkeypatch, index
+):
+    with closing(sqlite3.connect(workspace_baseline)) as db:
+        db.execute(f'DROP INDEX "{index}"')
+        db.commit()
+    assert_readonly_rejection(workspace_baseline, monkeypatch, match="missing or malformed index")
+
+
+def remove_schema_fragment(sql, fragment):
+    pattern = re.escape(fragment).replace(r"\ ", r"\s+")
+    if fragment.startswith(("CHECK(", "UNIQUE(")):
+        pattern = r",\s*" + pattern
+    changed, count = re.subn(pattern, "", sql, count=1)
+    assert count == 1
+    return changed
+
+
+@pytest.mark.parametrize("table,fragment", WORKSPACE_CONSTRAINTS)
+def test_workspace_baseline_constraints_required_before_writable_open(
+    workspace_baseline, monkeypatch, table, fragment
+):
+    with closing(sqlite3.connect(workspace_baseline)) as db:
+        sql = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+        indexes = list(
+            db.execute(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+                (table,),
+            )
+        )
+        db.execute(f'DROP TABLE "{table}"')
+        db.execute(remove_schema_fragment(sql, fragment))
+        for (index_sql,) in indexes:
+            db.execute(index_sql)
+        db.commit()
+    assert_readonly_rejection(
+        workspace_baseline, monkeypatch, match="missing (CHECK|UNIQUE|foreign key)"
+    )
+
+
+@pytest.mark.parametrize("table", sorted(WORKSPACE_TABLES))
+def test_workspace_baseline_columns_are_not_legacy_optional(workspace_baseline, monkeypatch, table):
+    corrupt_table_definition(workspace_baseline, table, lambda sql: sql.replace("NOT NULL", "", 1))
+    assert_readonly_rejection(workspace_baseline, monkeypatch, match="invalid column definitions")
+
+
+@pytest.mark.skipif(not WORKSPACE_TABLES, reason="workspace schema requires PR #111")
+def test_workspace_upgrade_is_atomic_and_skips_comment_only_fragments(tmp_path, monkeypatch):
+    path = tmp_path / "rollback.sqlite3"
+    baseline(path)
+    contents, state = path.read_bytes(), snapshot(path)
+    original = control_module._verify
+
+    def fail_after_workspace_creation(db):
+        assert db.in_transaction
+        assert original(db).tables == EXPECTED_WEBSITE_V4_TABLES
+        raise RuntimeError("injected migration failure")
+
+    schema = (
+        "-- comment-only prefix;\n" + control_module.WORKSPACE_SCHEMA + "; /* comment-only tail */"
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(control_module, "WORKSPACE_SCHEMA", schema)
+        control_module._schema_contract.cache_clear()
+        try:
+            with patch.context() as failing:
+                failing.setattr(control_module, "_verify", fail_after_workspace_creation)
+                with pytest.raises(RuntimeError, match="injected migration failure"):
+                    migrate_control_plane_to_v4(path)
+            assert snapshot(path) == state and path.read_bytes() == contents
+            assert migrate_control_plane_to_v4(path).status.tables == EXPECTED_WEBSITE_V4_TABLES
+        finally:
+            control_module._schema_contract.cache_clear()
 
 
 @pytest.mark.parametrize("limit", [0, 33, True, 1.5])
@@ -1532,7 +1776,7 @@ def test_unknown_workbench_version_is_byte_identical_rejection(tmp_path, marker)
     assert path.read_bytes() == before
 
 
-def test_32_junk_tables_cannot_impersonate_v4(tmp_path):
+def test_exact_table_names_with_junk_columns_cannot_impersonate_v4(tmp_path):
     path = tmp_path / "junk.sqlite3"
     with closing(sqlite3.connect(path)) as db:
         for table in EXPECTED_WEBSITE_V4_TABLES:
@@ -2622,9 +2866,10 @@ def test_private_checkout_and_new_pool_preserve_real_posix_record_locks(kb, suff
             "wb_research_jobs",
             ", FOREIGN KEY(study_id,owner_user_id) REFERENCES wb_research_studies(id,owner_user_id) ON DELETE CASCADE",
         ),
-    ],
+    ]
+    + WORKSPACE_CONSTRAINTS,
 )
-def test_full_baseline_constraints_verified(control, tmp_path, table, fragment):
+def test_full_baseline_constraints_verified(control, tmp_path, monkeypatch, table, fragment):
     store, _ = control
     with store.connection() as db:
         statements = list(db.iterdump())
@@ -2633,13 +2878,11 @@ def test_full_baseline_constraints_verified(control, tmp_path, table, fragment):
     with closing(sqlite3.connect(damaged)) as db:
         for sql in statements:
             if sql.startswith((f"CREATE TABLE {table} ", f'CREATE TABLE "{table}" ')):
-                assert fragment in sql
-                sql = sql.replace(fragment, "", 1)
+                sql = remove_schema_fragment(sql, fragment)
                 changed = True
             db.execute(sql)
     assert changed
-    with pytest.raises(ControlSchemaError):
-        verify_control_plane_v4(damaged)
+    assert_readonly_rejection(damaged, monkeypatch, match="missing", v4=True)
 
 
 @pytest.mark.parametrize(
@@ -2661,7 +2904,8 @@ def test_full_baseline_constraints_verified(control, tmp_path, table, fragment):
         "wb_auth_session_user",
         "wb_auth_audit_created_event",
         "wb_auth_audit_action_created",
-    ],
+    ]
+    + WORKSPACE_INDEXES,
 )
 def test_all_baseline_named_indexes_are_required(control, index):
     store, _ = control

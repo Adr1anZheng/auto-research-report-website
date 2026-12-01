@@ -16,6 +16,7 @@ import re
 import threading
 import time
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal
@@ -31,6 +32,7 @@ _SAFE_ID = re.compile(r"[A-Za-z0-9_.:/-]{1,160}\Z")
 
 
 _LOG_GUARD_LOCK = threading.RLock()
+_TRANSPORT_LOGGERS = (logging.getLogger("httpx"), logging.getLogger("httpcore"))
 
 
 def _transport_logger(name: str) -> bool:
@@ -53,6 +55,40 @@ class _TransportLogGuard(logging.Filter):
 _TRANSPORT_LOG_GUARD = _TransportLogGuard()
 
 
+@contextmanager
+def _logging_registry_lock():
+    lock = getattr(logging, "_lock", None)
+    if callable(getattr(lock, "__enter__", None)) and callable(getattr(lock, "__exit__", None)):
+        with lock:
+            yield
+        return
+    acquire = getattr(logging, "_acquireLock", None)
+    release = getattr(logging, "_releaseLock", None)
+    if callable(acquire) and callable(release):
+        acquire()
+        try:
+            yield
+        finally:
+            release()
+        return
+    # Alternative runtimes may expose neither private locking API. The factory
+    # protects new records before we snapshot and filter existing loggers.
+    yield
+
+
+def _logging_registry_snapshot():
+    registry = logging.Logger.manager.loggerDict
+    for _ in range(3):
+        try:
+            return tuple(registry.values())
+        except RuntimeError:
+            # A concurrent logger registration can invalidate an unlocked view.
+            pass
+    # loggerDict is a dict; copy its storage without a Python-level iterator so
+    # persistent churn cannot cause unbounded retries or skip existing loggers.
+    return tuple(dict.copy(registry).values())
+
+
 def _install_log_guard() -> None:
     """Protect emitting loggers and future sub-loggers before any handler runs.
 
@@ -60,7 +96,9 @@ def _install_log_guard() -> None:
     covers future httpcore/httpx loggers; emitting filters also cover records
     created before installation. Installation is idempotent across clients.
     """
-    with _LOG_GUARD_LOCK:
+    # Always take logging's lock first: logging callbacks may already hold it
+    # when constructing a client. No path holds our lock while waiting for it.
+    with _logging_registry_lock(), _LOG_GUARD_LOCK:
         factory = logging.getLogRecordFactory()
         if not getattr(factory, "_systemone_guard", False):
 
@@ -72,15 +110,11 @@ def _install_log_guard() -> None:
 
             guarded_factory._systemone_guard = True
             logging.setLogRecordFactory(guarded_factory)
-        # Take a snapshot under logging's own registry lock.
-        logging._acquireLock()
-        try:
-            names = {"httpx", "httpcore", *logging.Logger.manager.loggerDict}
-            for name in names:
-                if _transport_logger(name):
-                    logging.getLogger(name).addFilter(_TRANSPORT_LOG_GUARD)
-        finally:
-            logging._releaseLock()
+        for logger in (*_TRANSPORT_LOGGERS, *_logging_registry_snapshot()):
+            if isinstance(logger, logging.Logger) and _transport_logger(logger.name):
+                # Avoid getLogger here: on older Python its implementation itself
+                # requires the removed private APIs, including in fallback tests.
+                logger.addFilter(_TRANSPORT_LOG_GUARD)
 
 
 @dataclass(frozen=True, slots=True)

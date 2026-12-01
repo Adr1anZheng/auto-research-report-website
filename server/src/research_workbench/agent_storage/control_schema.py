@@ -23,13 +23,19 @@ from pathlib import Path
 from time import time
 from uuid import uuid4
 
+from .. import archive_contract
 from ..archive_contract import (
     ARCHIVE_SCHEMA_VERSION,
     EXPECTED_WEBSITE_TABLES,
     OPTIONAL_PRE_LOCAL_AUTH_TABLES,
 )
 from ..auth.store import AUTH_SCHEMA_VERSION
+from ..research import schema as research_schema
 from ..research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
+
+WORKSPACE_TABLES = getattr(archive_contract, "WORKSPACE_TABLES", frozenset())
+LEGACY_WEBSITE_TABLES = getattr(archive_contract, "LEGACY_WEBSITE_TABLES", EXPECTED_WEBSITE_TABLES)
+WORKSPACE_SCHEMA = getattr(research_schema, "WORKSPACE_SCHEMA", "")
 
 WORKBENCH_SCHEMA_VERSION = 4
 NUSD_PER_USD = 1_000_000_000
@@ -268,8 +274,16 @@ def _foreign_keys(db, table):
     return {tuple(sorted(rows)) for rows in groups.values()}
 
 
-@lru_cache(maxsize=4)
-def _schema_contract(auth_version, v4):
+def _execute_schema(db, ddl):
+    # These trusted schema constants have no semicolons inside SQL literals.
+    # executescript would implicitly commit the caller's migration transaction.
+    for statement in ddl.split(";"):
+        if _sql_tokens(statement):
+            db.execute(statement)
+
+
+@lru_cache(maxsize=16)
+def _schema_contract(auth_version, v4, workspace=False):
     with closing(sqlite3.connect(":memory:")) as reference:
         if auth_version == 3:
             members = _AUTH_MEMBERS.replace("wb_auth_members_v4_upgrade", "wb_auth_members")
@@ -283,6 +297,8 @@ def _schema_contract(auth_version, v4):
                 else ",auth_kind TEXT NOT NULL DEFAULT 'github' CHECK(auth_kind IN ('github','local')),CHECK((auth_kind='github' AND github_id IS NOT NULL AND github_id>0) OR (auth_kind='local' AND github_id IS NULL))",
             )
         ddl = _AUTH_BASE_DDL + members + ";" + SCHEMA + DELIVERY_SCHEMA + CATALOG_SCHEMA
+        if workspace and WORKSPACE_SCHEMA:
+            ddl += WORKSPACE_SCHEMA
         if auth_version >= 2:
             credentials = _AUTH_CREDENTIALS
             if auth_version == 2:
@@ -299,9 +315,7 @@ ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0
 """
                 + CONTROL_DDL
             )
-        for statement in ddl.split(";"):
-            if statement.strip():
-                reference.execute(statement)
+        _execute_schema(reference, ddl)
         return {
             table: (
                 _column_definitions(reference, table),
@@ -315,12 +329,12 @@ ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0
         }
 
 
-def _verify_definitions(db, auth_version, *, v4):
-    contract = _schema_contract(auth_version, v4)
+def _verify_definitions(db, auth_version, *, v4, workspace=False):
+    contract = _schema_contract(auth_version, v4, workspace)
     for table, (columns, checks, indexes, fks) in contract.items():
         actual = _column_definitions(db, table)
         required = columns
-        if table not in CONTROL_PLANE_V4_TABLES:
+        if table not in CONTROL_PLANE_V4_TABLES | WORKSPACE_TABLES:
             required = {
                 k: v for k, v in columns.items() if k not in _LEGACY_OPTIONAL_COLUMNS.get(table, ())
             }
@@ -328,6 +342,8 @@ def _verify_definitions(db, auth_version, *, v4):
             raise ControlSchemaError(f"invalid column definitions: {table}")
         if table in CONTROL_PLANE_V4_TABLES and actual != columns:
             raise ControlSchemaError(f"unexpected v4 columns: {table}")
+        if table in WORKSPACE_TABLES and actual != columns:
+            raise ControlSchemaError(f"unexpected workspace columns: {table}")
         # Validate optional legacy columns whenever present, too.
         if any(actual[k] != columns[k] for k in actual.keys() & columns.keys()):
             raise ControlSchemaError(f"invalid optional column definitions: {table}")
@@ -345,7 +361,12 @@ def _verify_definitions(db, auth_version, *, v4):
                         continue
                     raise ControlSchemaError(f"missing UNIQUE constraint: {table}")
             elif actual_indexes.get(name) != signature:
-                if legacy and name in _LEGACY_ADDITIVE_INDEXES and name not in actual_indexes:
+                if (
+                    legacy
+                    and table not in WORKSPACE_TABLES
+                    and name in _LEGACY_ADDITIVE_INDEXES
+                    and name not in actual_indexes
+                ):
                     continue
                 raise ControlSchemaError(f"missing or malformed index: {name}")
         missing_fks = fks - _foreign_keys(db, table)
@@ -428,17 +449,21 @@ def _workbench_marker(db):
 
 
 def _verify_baseline(db):
-    if _tables(db) not in (
-        EXPECTED_WEBSITE_TABLES,
-        EXPECTED_WEBSITE_TABLES - OPTIONAL_PRE_LOCAL_AUTH_TABLES,
-    ):
+    tables = _tables(db)
+    has_workspace = bool(WORKSPACE_TABLES & tables)
+    expected = (
+        LEGACY_WEBSITE_TABLES if WORKSPACE_TABLES and not has_workspace else EXPECTED_WEBSITE_TABLES
+    )
+    if tables not in (expected, expected - OPTIONAL_PRE_LOCAL_AUTH_TABLES):
         raise ControlSchemaError("unexpected baseline table set")
     if db.execute("SELECT version FROM wb_research_meta").fetchall() != [(3,)]:
         raise ControlSchemaError("Archive v3 required")
     versions = db.execute("SELECT version FROM wb_auth_schema").fetchall()
     if versions not in ([(1,)], [(2,)], [(3,)]):
         raise ControlSchemaError("unsupported auth version")
-    _verify_definitions(db, versions[0][0], v4=False)
+    if has_workspace and list(db.execute("SELECT version FROM wb_workspace_meta")) != [(1,)]:
+        raise ControlSchemaError("Workspace v1 required")
+    _verify_definitions(db, versions[0][0], v4=False, workspace=has_workspace)
     if db.execute("PRAGMA foreign_key_check").fetchall():
         raise ControlSchemaError("foreign key check failed")
 
@@ -588,7 +613,10 @@ def _verify(db):
     tables = _tables(db)
     if tables != EXPECTED_WEBSITE_V4_TABLES:
         raise ControlSchemaError("unexpected Control-Plane table set")
-    _verify_definitions(db, 3, v4=True)
+    _verify_definitions(db, 3, v4=True, workspace=bool(WORKSPACE_TABLES))
+    if "wb_workspace_meta" in EXPECTED_WEBSITE_TABLES:
+        if list(db.execute("SELECT version FROM wb_workspace_meta")) != [(1,)]:
+            raise ControlSchemaError("Workspace v1 required")
     if list(db.execute("SELECT version FROM wb_research_meta")) != [(ARCHIVE_SCHEMA_VERSION,)]:
         raise ControlSchemaError("Archive v3 required")
     if list(db.execute("SELECT version FROM wb_auth_schema")) != [(AUTH_SCHEMA_VERSION,)]:
@@ -639,6 +667,8 @@ def migrate_control_plane_to_v4(database_path):
                     db.rollback()
                     return ControlPlaneMigrationResult(False, status)
                 _verify_baseline(db)
+                if WORKSPACE_TABLES and WORKSPACE_SCHEMA and not WORKSPACE_TABLES <= tables:
+                    _execute_schema(db, WORKSPACE_SCHEMA)
                 if list(db.execute("SELECT version FROM wb_research_meta")) != [
                     (ARCHIVE_SCHEMA_VERSION,)
                 ]:

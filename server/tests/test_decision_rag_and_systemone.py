@@ -19,6 +19,7 @@ import threading
 import time
 import tracemalloc
 from collections import Counter
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -1635,7 +1636,7 @@ def test_note_field_retention_depends_on_report_target_and_ignores_overrides(rep
 
 
 def test_sqlite_highlight_notes_rows_preserve_serialized_target_and_stable_ids():
-    with sqlite3.connect(":memory:") as connection:
+    with closing(sqlite3.connect(":memory:")) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("""
             CREATE TABLE highlight_notes (
@@ -3989,13 +3990,116 @@ def test_m8_secure_delete_removes_sensitive_bytes_from_entire_sqlite_image(index
 def test_h6_logging_guard_installation_is_thread_safe_and_idempotent():
     from concurrent.futures import ThreadPoolExecutor
 
+    loggers = [
+        logging.getLogger(name)
+        for name in ("httpx", "httpcore", "httpcore.http11", "httpcore.http2")
+    ]
     systemone_client._install_log_guard()
     factory = logging.getLogRecordFactory()
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(lambda _: systemone_client._install_log_guard(), range(32)))
     assert logging.getLogRecordFactory() is factory
-    for name in ("httpx", "httpcore", "httpcore.http11", "httpcore.http2"):
-        assert logging.getLogger(name).filters.count(systemone_client._TRANSPORT_LOG_GUARD) == 1
+    for logger in loggers:
+        assert logger.filters.count(systemone_client._TRANSPORT_LOG_GUARD) == 1
+
+
+@pytest.mark.parametrize("api", ["registry_lock", "legacy_helpers", "unlocked"])
+@pytest.mark.parametrize("churn", [0, 2, 100])
+def test_logging_guard_private_api_compatibility_preserves_complete_redaction(
+    monkeypatch, caplog, api, churn
+):
+    caplog.set_level(logging.DEBUG)
+    names = ("httpx", "httpcore", "httpx.compat.existing", "httpcore.compat.existing")
+    loggers = [logging.getLogger(name) for name in names]
+    guard = systemone_client._TRANSPORT_LOG_GUARD
+    registry_lock = logging._lock
+
+    class ChurningRegistry(dict):
+        attempts = 0
+
+        def values(self):
+            self.attempts += 1
+            if self.attempts <= churn:
+                # Invalidate a snapshot after iteration starts, as a concurrent
+                # logger registration can do when no registry lock is exposed.
+                yield next(iter(super().values()))
+                raise RuntimeError("dictionary changed size during iteration")
+            yield from super().values()
+
+    registry = ChurningRegistry(logging.Logger.manager.loggerDict)
+    with monkeypatch.context() as patch:
+        patch.setattr(logging, "_logRecordFactory", logging.LogRecord)
+        patch.setattr(logging.Logger.manager, "loggerDict", registry)
+        for logger in loggers:
+            patch.setattr(logger, "filters", [])
+        records = [
+            logging.LogRecord(
+                logger.name,
+                logging.DEBUG,
+                __file__,
+                1,
+                "Authorization=%s body=%s",
+                (API_KEY, PRIVATE_STATE),
+                (ValueError, ValueError(PRIVATE_ERROR), None),
+                sinfo=PRIVATE_INSTRUCTIONS,
+            )
+            for logger in loggers
+        ]
+        for record in records:
+            record.exc_text = PRIVATE_ERROR
+        patch.delattr(logging, "_acquireLock", raising=False)
+        patch.delattr(logging, "_releaseLock", raising=False)
+        if api != "registry_lock":
+            patch.delattr(logging, "_lock")
+        if api == "legacy_helpers":
+            patch.setattr(logging, "_acquireLock", registry_lock.acquire, raising=False)
+            patch.setattr(logging, "_releaseLock", registry_lock.release, raising=False)
+
+        systemone_client._install_log_guard()
+        assert registry.attempts <= 3
+        factory = logging.getLogRecordFactory()
+        attempts = registry.attempts
+        systemone_client._install_log_guard()
+        assert registry.attempts - attempts <= 3
+        assert logging.getLogRecordFactory() is factory
+        for logger, record in zip(loggers, records, strict=True):
+            assert logger.filters.count(guard) == 1
+            logger.handle(record)  # Records created before installation use the filter.
+        for name in ("httpx.compat.future", "httpcore.compat.future"):
+            record = factory(
+                name, logging.DEBUG, __file__, 1, "%s %s", (API_KEY, PRIVATE_STATE), None
+            )
+            assert record.msg == "http_transport_event" and record.args == ()
+            records.append(record)
+            caplog.handler.handle(record)  # A direct handler must see only sanitized data.
+        assert len(caplog.records) == len(records)
+        assert all(record.msg == "http_transport_event" and record.args == () for record in records)
+        assert all(
+            record.exc_info is record.exc_text is record.stack_info is None for record in records
+        )
+        assert_no_leak(caplog.text, *(repr(record.__dict__) for record in records))
+
+
+def test_logging_guard_takes_registry_lock_before_installation_lock(monkeypatch):
+    registry_held = []
+
+    @contextmanager
+    def registry_lock():
+        with logging._lock:
+            registry_held.append(True)
+            try:
+                yield
+            finally:
+                registry_held.pop()
+
+    @contextmanager
+    def installation_lock():
+        assert registry_held, "lock inversion could deadlock a logging callback"
+        yield
+
+    monkeypatch.setattr(systemone_client, "_logging_registry_lock", registry_lock)
+    monkeypatch.setattr(systemone_client, "_LOG_GUARD_LOCK", installation_lock())
+    systemone_client._install_log_guard()
 
 
 @pytest.mark.parametrize(
