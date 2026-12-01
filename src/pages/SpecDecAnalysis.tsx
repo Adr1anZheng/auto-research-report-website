@@ -21,14 +21,23 @@ export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
   return specDecProblems.map(problem => {
     const context = [problem.id, problem.title, problem.background, problem.limitations, problem.opportunity,
       ...(specDecBaselineSources[problem.id] ?? []).flatMap(source => [source.title, source.note])].join(" ");
-    const evidence = problem.evidence.filter(card => {
-      const haystack = [context, cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
+    const candidates = problem.evidence.filter(card => kind === "all" || card.kind === kind);
+    const contextText = context.toLowerCase();
+    const contextMatches = terms.every(term => contextText.includes(term));
+    const searchable = candidates.map(card => ({
+      card,
+      text: [cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
         card.outcome, card.locator, card.venue, card.repository, card.status, card.readDepth, card.platform?.label,
         card.platform?.basis, card.paperDetail?.scenario, card.paperDetail?.impact, card.paperDetail?.engineering,
-        ...(card.paperDetail?.designs.flatMap(d => [d.title, d.mechanism]) ?? []), specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").toLowerCase();
-      return (kind === "all" || card.kind === kind) && terms.every(term => haystack.includes(term));
-    });
-    return { problem, evidence, contextMatches: terms.every(term => context.toLowerCase().includes(term)) };
+        ...(card.paperDetail?.designs.flatMap(d => [d.title, d.mechanism]) ?? []),
+        ...(card.evidenceRefs?.flatMap(ref => [ref.section, ref.excerpt]) ?? []),
+        specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").toLowerCase(),
+    }));
+    // Prefer material-level matches; problem text is a fallback for broader topic searches.
+    const direct = searchable.filter(row => terms.every(term => row.text.includes(term)));
+    const evidence = (direct.length ? direct : searchable.filter(row =>
+      terms.every(term => row.text.includes(term) || contextText.includes(term)))).map(row => row.card);
+    return { problem, evidence, contextMatches };
   }).filter(row => row.evidence.length > 0 || (kind === "all" && row.contextMatches));
 }
 
@@ -129,7 +138,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
             </li>)}</ol>
           </details>
         </section>
-        <footer><span>原始证据定位：{card.locator}</span>{card.sourceReview && <span>原文复核：{card.sourceReview.date} · {card.sourceReview.level}</span>}{card.checkedAt && <span>PR 状态核查：{card.checkedAt}</span>}
+        <footer>{refs.length === 0 && <span>原始证据定位：{card.locator}</span>}{card.sourceReview && <span>原文复核：{card.sourceReview.date} · {card.sourceReview.level}</span>}{card.checkedAt && <span>PR 状态核查：{card.checkedAt}</span>}
           {card.mergedAt && <span>合入时间：{card.mergedAt}</span>}
           {card.sourceRevision && <span>核查时 PR head：<code>{card.sourceRevision}</code></span>}
           <a href={card.href} target="_blank" rel="noreferrer">查看原始来源 ↗</a>
@@ -160,6 +169,7 @@ export default function SpecDecAnalysis() {
   const cards = [...unique.values()];
   const paperCount = cards.filter(card => card.kind === "paper").length;
   const prCount = cards.filter(card => card.kind === "pr").length;
+  const latestReview = cards.flatMap(card => [card.sourceReview?.date, card.checkedAt]).filter(Boolean).sort().at(-1);
   const visible = rows.reduce((sum, row) => sum + row.evidence.length, 0);
   const sequence = scope === "problem" && active ? allEntries.filter(entry => entry.problem.id === active.problem.id) : allEntries;
   const position = active ? sequence.findIndex(entry => entry.problem.id === active.problem.id && cardId(entry.card) === cardId(active.card)) : -1;
@@ -190,7 +200,7 @@ export default function SpecDecAnalysis() {
       <p className="specdec-guide-eyebrow">PROBLEM-DRIVEN ANALYSIS</p>
       <h2>推测解码的关键技术问题与进展</h2>
       <p>覆盖草稿生成、目标验证与状态提交，以及贯穿执行循环的服务调度、硬件效率与性能评测。先理解已有解决方案，再判断其适用边界与后续机会。</p>
-      <p className="sd-analysis-count">{specDecProblems.length} 个技术问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联 · 2026-12-01</p>
+      <p className="sd-analysis-count">{specDecProblems.length} 个技术问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联{latestReview && <> · 最近复核 {latestReview}</>}</p>
     </header>
     <div className="sd-scope-map" aria-label="推测解码技术问题定位">
       <div><strong>服务调度与运行模式</strong><span>动态预算 · 投机启停 · 容量与评测</span></div>
