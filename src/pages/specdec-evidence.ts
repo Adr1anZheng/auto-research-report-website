@@ -1278,9 +1278,9 @@ export const specDecEvidence = {
     "href": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
     "summary": "使用低成本草稿 KV 支撑长上下文推测。",
     "problem": "长上下文下目标 KV 读取昂贵，但独立草稿若也反复访问完整历史，推测开销会随之增长。",
-    "method": "使用稀疏草稿 KV 降低候选生成的历史访问，同时保持完整目标验证；扫描上下文长度和 batch size，分析不同操作区间。",
-    "outcome": "Llama-3.1-8B、8×A100、PG-19、greedy，Fig.6 展示较长上下文可使稀疏 KV 自推测重新获得收益。固定生成长度及调优 lookahead 的结果不能直接给出其他设备的并发阈值。",
-    "locator": "§§3–5.1、Fig. 6",
+    "method": "将加速比拆成预期进度Ω与draft/verify相对成本；通过固定容量StreamingLLM草稿KV使草稿历史读不随上下文增长，长序列时target读KV主导，验证成本相对增加较少。",
+    "outcome": "Llama2-7B-32K+TinyLlama1.1B B128：S1024 0.94×，S4000 1.32×，S8000 1.60×；S8000 B32为1.27×，支持长上下文高batch收益。。短序列同配置可能负收益；稀疏草稿降低成本但可能损失接受率，收益依赖模型、KV dtype与kernel。",
+    "locator": "§3 Eq.3 / Figs2–4；§4–5.2；§5.3 Table",
     "venue": "ICLR 2025",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1297,21 +1297,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding",
     "review": {
-      "result": "较长上下文可使稀疏KV自推测重新获益（Fig.6）。",
-      "conditions": "Llama-3.1-8B、8×A100、PG-19、greedy；固定生成长度、调优lookahead。",
-      "limits": "不能直接得到其他设备的并发阈值。"
+      "result": "Llama2-7B-32K+TinyLlama1.1B B128：S1024 0.94×，S4000 1.32×，S8000 1.60×；S8000 B32为1.27×，支持长上下文高batch收益。",
+      "conditions": "预印本v3，8 A100 TP8；Table分解T_D、T_V、Ω与AR时延，StreamingLLM预算256/512及不同γ单列。",
+      "limits": "短序列同配置可能负收益；稀疏草稿降低成本但可能损失接受率，收益依赖模型、KV dtype与kernel。"
     },
     "evidenceRefs": [
       {
-        "section": "§§3–5.1、Fig. 6",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
-        "excerpt": "Llama-3.1-8B、8×A100、PG-19、greedy，Fig.6 展示较长上下文可使稀疏 KV 自推测重新获得收益。固定生成长度及调优 lookahead 的结果不能直接给出其他设备的并发阈值。",
-        "kind": "已有解读摘要"
+        "section": "§3 Eq.3 / Figs2–4",
+        "excerpt": "随B/S变化的draft和verify归一化成本及预期进度。",
+        "sourceUrl": "https://arxiv.org/html/2408.11049v3",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
-        "excerpt": "利用稀疏草稿 KV 降低长上下文投机成本；Llama-3.1-8B、中长序列、batch 32–256 报告最高 2.51× 加速。不能推广到任意上下文或批量。",
+        "section": "§4–5.2",
+        "excerpt": "固定draft KV、self/standalone GQA及专门attention实现。",
+        "sourceUrl": "https://arxiv.org/html/2408.11049v3",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.3 Table",
+        "excerpt": "B128、S1k/8k分别0.94/1.60×，实际成本分项。",
+        "sourceUrl": "https://arxiv.org/html/2408.11049v3",
         "kind": "原文数据摘要"
       }
     ],
@@ -1320,19 +1326,23 @@ export const specDecEvidence = {
       "impact": "完整草稿 KV 随历史增长，可能抵消额外有效输出。",
       "designs": [
         {
-          "title": "稀疏草稿 KV",
-          "mechanism": "减少草稿侧历史访问，目标保持完整验证"
+          "title": "拐点模型",
+          "mechanism": "speedup=Ω/(γ T_D/T_T+T_V(γ)/T_T)；B,S影响draft/target算存瓶颈。"
         },
         {
-          "title": "操作区间",
-          "mechanism": "扫描 batch 与 context，比较投机的收益边界。"
+          "title": "草稿KV固定",
+          "mechanism": "self-speculation或独立GQA drafter保留sink与recent tokens；target完整KV验证不变。"
+        },
+        {
+          "title": "GQA执行",
+          "mechanism": "按head展开query、插入零K/V并修正LSE以适配优化attention路径；成本拐点依赖实际kernel。"
         }
       ],
       "engineering": "可用于选择长上下文草稿策略；设备和目标后端不同需重新确定成本曲线。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "v3 §§3–5，成本分析、稀疏draft KV与长上下文实测"
     }
   },
   "paper:LongSpec": {
@@ -1341,9 +1351,9 @@ export const specDecEvidence = {
     "href": "https://aclanthology.org/2026.acl-long.83/",
     "summary": "有界草稿 KV 与位置/验证处理。",
     "problem": "长历史下额外草稿自注意力缓存与候选共享历史验证增加内存访问。",
-    "method": "使用常量大小草稿 KV、缓解训练/推理位置失配的新位置索引，以及合并共享前缀计算和树注意力的 attention aggregation。",
-    "outcome": "五个长上下文理解数据集相对强 Flash Attention 基线最高3.26×；QwQ 四个数学推理任务墙钟时长缩短至约1/2.34。三个机制同时改变，不能全部归因于草稿 KV 窗口。",
-    "locator": "ACL 2026 · Abstract、§3、Appendix C",
+    "method": "单层草稿复用target特征并限制草稿KV，anchor-offset位置训练模拟长上下文位置分布，target验证将共享历史Flash-Decoding与小规模树mask attention精确合并。",
+    "outcome": "Fig5单轮target attention由HF实现49.92ms降至12.54ms，draft与target FFN近似；Fig4 anchor-offset训练达到同loss快3.93×。。attention消融的分母是HF实现，不能当作相对最新FA kernel端到端提升；位置训练近似及窗口适用性仍由acceptance决定。",
+    "locator": "§3.1–3.2；§3.3 / Appendix A；§4.3 Figs4–5",
     "venue": "ACL 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1357,21 +1367,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "LongSpec: Long-Context Lossless Speculative Decoding with Efficient Drafting and Verification",
     "review": {
-      "result": "相对强Flash Attention基线最高3.26×；QwQ墙钟时长约为1/2.34。",
-      "conditions": "五个长上下文理解数据集；QwQ四个数学推理任务。",
-      "limits": "三个机制同时变化，不能全部归因草稿KV窗口。"
+      "result": "Fig5单轮target attention由HF实现49.92ms降至12.54ms，draft与target FFN近似；Fig4 anchor-offset训练达到同loss快3.93×。",
+      "conditions": "arXiv预印本v1而非会议最终版；长上下文任务及QwQ-32B长输出实验。",
+      "limits": "attention消融的分母是HF实现，不能当作相对最新FA kernel端到端提升；位置训练近似及窗口适用性仍由acceptance决定。"
     },
     "evidenceRefs": [
       {
-        "section": "ACL 2026 · Abstract、§3、Appendix C",
-        "sourceUrl": "https://aclanthology.org/2026.acl-long.83/",
-        "excerpt": "五个长上下文理解数据集相对强 Flash Attention 基线最高3.26×；QwQ 四个数学推理任务墙钟时长缩短至约1/2.34。三个机制同时改变，不能全部归因于草稿 KV 窗口。",
-        "kind": "已有解读摘要"
+        "section": "§3.1–3.2",
+        "excerpt": "轻量draft与anchor-offset、模拟推测可见性。",
+        "sourceUrl": "https://arxiv.org/html/2502.17421v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://aclanthology.org/2026.acl-long.83/",
-        "excerpt": "通过长上下文专门设计，在五个任务中相对 Flash Attention 强基线报告最高 3.26× 加速；QwQ 四个数学任务报告 2.34× 墙钟加速。",
+        "section": "§3.3 / Appendix A",
+        "excerpt": "拆分历史与树attention并聚合归一化，保持mask正确性。",
+        "sourceUrl": "https://arxiv.org/html/2502.17421v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 Figs4–5",
+        "excerpt": "同loss训练3.93×；attention49.92→12.54ms。",
+        "sourceUrl": "https://arxiv.org/html/2502.17421v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -1380,23 +1396,23 @@ export const specDecEvidence = {
       "impact": "草稿缓存、位置分布失配及树验证共享历史访问均增加成本。",
       "designs": [
         {
-          "title": "有界草稿缓存",
-          "mechanism": "限制草稿侧历史状态"
+          "title": "常数草稿KV",
+          "mechanism": "单Transformer block，以target历史信息支撑预测，限制自身草稿窗口；与长历史独立drafter区分。"
         },
         {
-          "title": "位置索引",
-          "mechanism": "缓解训练与推理位置差异"
+          "title": "位置训练",
+          "mechanism": "anchor-offset近似长上下文相对位置，训练中模拟推测位置可见性，用短训练数据适配长推理。"
         },
         {
-          "title": "Attention aggregation",
-          "mechanism": "聚合共享前缀与树注意力计算。"
+          "title": "Hybrid Tree Attention",
+          "mechanism": "历史prefix与树候选分别计算attention，用各自logsumexp进行归一化合并，不对整段长历史构造密集树mask。"
         }
       ],
       "engineering": "需要对应草稿训练、位置编码和验证 kernel；三个机制的贡献需分离。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "v1 §§3–4（轻量草稿、位置训练及attention消融）"
     }
   },
   "vllm#63245": {
@@ -1682,9 +1698,9 @@ export const specDecEvidence = {
     "href": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
     "summary": "多层特征融合与训练时测试。",
     "problem": "草稿预测目标下一层特征的约束及训练时真实特征与推理时预测特征的差异，限制 token 对齐。",
-    "method": "解除特征预测约束，直接训练 token 预测；融合目标多层特征，并在训练时使用草稿自身中间表示（training-time test）。",
-    "outcome": "Llama-3.1-8B-Instruct、MT-Bench，EAGLE-2 每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。需要匹配训练数据与目标特征；不等同于消除逐步草稿成本。",
-    "locator": "§§3–4",
+    "method": "移除EAGLE的特征回归约束，融合target低中高层特征，直接预测token；训练时展开draft自身输出作为后续输入，并以tree动态构建候选。",
+    "outcome": "Table3短链vLLM对无SD，B2 EAGLE3 1.75× vs EAGLE1.30×；B32 1.36× vs0.93×；B56 1.01× vs0.71×。主实验最高6.5× AR。。训练结构与数据规模共同改变；6.5×不能代替实际batch收益；输出正确性依赖实际验证规则。",
+    "locator": "§3.1–3.2 Fig6；§4.1–4.2；§4.3 Table3",
     "venue": "NeurIPS 2025",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -1695,21 +1711,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test",
     "review": {
-      "result": "EAGLE-2每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。",
-      "conditions": "Llama-3.1-8B-Instruct、MT-Bench。",
-      "limits": "需匹配训练数据与目标特征；逐步草稿成本未被消除。"
+      "result": "Table3短链vLLM对无SD，B2 EAGLE3 1.75× vs EAGLE1.30×；B32 1.36× vs0.93×；B56 1.01× vs0.71×。主实验最高6.5× AR。",
+      "conditions": "预印本v1；聊天和推理模型、多个任务。Table3与主树实验框架不同且禁用树、最大链长2。",
+      "limits": "训练结构与数据规模共同改变；6.5×不能代替实际batch收益；输出正确性依赖实际验证规则。"
     },
     "evidenceRefs": [
       {
-        "section": "§§3–4",
-        "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
-        "excerpt": "Llama-3.1-8B-Instruct、MT-Bench，EAGLE-2 每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。需要匹配训练数据与目标特征；不等同于消除逐步草稿成本。",
-        "kind": "已有解读摘要"
+        "section": "§3.1–3.2 Fig6",
+        "excerpt": "移除feature loss，多层特征融合；训练反馈a并调整mask。",
+        "sourceUrl": "https://arxiv.org/html/2503.01840v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
-        "excerpt": "官方 NeurIPS 2025 摘要报告最高 6.5× 加速、约 1.4× EAGLE-2；SGLang batch 64 场景报告 1.38× 吞吐，摘要该句未独立列明对照配置。",
+        "section": "§4.1–4.2",
+        "excerpt": "以target生成数据训练，比较结构与训练数据；指标为speedup和acceptance。",
+        "sourceUrl": "https://arxiv.org/html/2503.01840v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 Table3",
+        "excerpt": "短链B32 EAGLE3 1.36×、EAGLE0.93×；B56 1.01×与0.71×。",
+        "sourceUrl": "https://arxiv.org/html/2503.01840v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -1718,23 +1740,23 @@ export const specDecEvidence = {
       "impact": "特征拟合限制 token 预测，训练与自回归推理输入不一致。",
       "designs": [
         {
-          "title": "直接 token 预测",
-          "mechanism": "解除上一代特征预测约束"
-        },
-        {
-          "title": "多层融合",
-          "mechanism": "为草稿提供不同深度的目标表示"
+          "title": "目标特征融合",
+          "mechanism": "融合多个target层隐状态投影为draft输入；后续步使用draft自产表示，不要求回归target顶层特征。"
         },
         {
           "title": "Training-time test",
-          "mechanism": "训练时使用自身预测表示。"
+          "mechanism": "训练中反馈预测表示，多步模拟真实draft输入；原始前缀三角mask，后续独立位置对应对角mask，避免错误跨位置关联。"
+        },
+        {
+          "title": "部署对照",
+          "mechanism": "树式单请求加速与短链批吞吐分开；后者用不同框架、最大链长2。"
         }
       ],
       "engineering": "需匹配目标 checkpoint、草稿权重和特征接口；逐步草稿仍有依赖。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "v1 §§3.1–3.2、4.1–4.3 与训练/吞吐消融"
     }
   },
   "paper:DFlash": {
@@ -2047,9 +2069,9 @@ export const specDecEvidence = {
     "href": "https://proceedings.mlr.press/v267/hou25h.html",
     "summary": "在线 bandit 配置选择。",
     "problem": "不同草稿配置的收益随生成任务变化，预先选择固定配置可能无法适应在线输入。",
-    "method": "将推测配置作为 bandit 动作，用实际反馈更新 UCBSpec 或 EXP3Spec 的选择策略，无需额外接受率预测头。",
-    "outcome": "LLaMA3 与 Qwen2 多任务评测中，作者报告接近模拟 serving 场景的最佳超参数 oracle 吞吐；停止时间 regret 的单位是投机子程序调用次数，不是 wall-clock。仍需计入探索及资源/graph 切换成本。",
-    "locator": "ICML 2025 · Abstract、stopping-time regret analysis",
+    "method": "将drafter或K作为bandit arm，按每轮实际接受进度更新UCBSpec或EXP3Spec，到EOS结束；理论优化停止轮数，不直接优化wall-time。",
+    "outcome": "Table1 Qwen2-7B DebugBench上EAGLE2 126.01 tok/s，UCBSpec151.37，EXP3Spec151.73；LLaMA3-8B UCBSpec135.34 vs119.12。。Regret针对调用轮数；各arm时延、显存、切换代价并非该理论目标；实际条件期望可能不平稳。",
+    "locator": "§3；§4 Assumption4.1 / Algorithm4；§5 Algorithm5；§6.1 Table1",
     "venue": "ICML 2025",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -2065,21 +2087,33 @@ export const specDecEvidence = {
     ],
     "fullTitle": "BanditSpec: Adaptive Speculative Decoding via Bandit Algorithms",
     "review": {
-      "result": "作者报告接近模拟serving最佳超参数oracle吞吐。",
-      "conditions": "LLaMA3、Qwen2，多任务。",
-      "limits": "stopping-time regret单位为投机子程序调用次数而非墙钟；需计入探索、资源及graph切换成本。"
+      "result": "Table1 Qwen2-7B DebugBench上EAGLE2 126.01 tok/s，UCBSpec151.37，EXP3Spec151.73；LLaMA3-8B UCBSpec135.34 vs119.12。",
+      "conditions": "LLaMA3-8B/Qwen2-7B，PLD/REST/SuffixTree/EAGLE2作为arm，四任务；另有长度选择实验。",
+      "limits": "Regret针对调用轮数；各arm时延、显存、切换代价并非该理论目标；实际条件期望可能不平稳。"
     },
     "evidenceRefs": [
       {
-        "section": "ICML 2025 · Abstract、stopping-time regret analysis",
-        "sourceUrl": "https://proceedings.mlr.press/v267/hou25h.html",
-        "excerpt": "LLaMA3 与 Qwen2 多任务评测中，作者报告接近模拟 serving 场景的最佳超参数 oracle 吞吐；停止时间 regret 的单位是投机子程序调用次数，不是 wall-clock。仍需计入探索及资源/graph 切换成本。",
-        "kind": "已有解读摘要"
+        "section": "§3",
+        "excerpt": "arm选择及EOS停止时间，优化E[ST]。",
+        "sourceUrl": "https://arxiv.org/html/2505.15141v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "sourceUrl": "https://proceedings.mlr.press/v267/hou25h.html",
-        "excerpt": "提出 UCBSpec 与 EXP3Spec，并分析 stopping-time regret；LLaMA3/Qwen2 的模拟真实工作负载实验接近最佳 oracle。不是对任意线上服务分布的收益保证。",
+        "section": "§4 Assumption4.1 / Algorithm4",
+        "excerpt": "历史条件期望固定、UCBSpec。",
+        "sourceUrl": "https://arxiv.org/html/2505.15141v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5 Algorithm5",
+        "excerpt": "importance-weighted loss与anytime EXP3。",
+        "sourceUrl": "https://arxiv.org/html/2505.15141v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6.1 Table1",
+        "excerpt": "Qwen2 DebugBench126.01→151.37/151.73 tok/s。",
+        "sourceUrl": "https://arxiv.org/html/2505.15141v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -2088,19 +2122,23 @@ export const specDecEvidence = {
       "impact": "固定配置不适应随时间变化的候选收益。",
       "designs": [
         {
-          "title": "Bandit 动作",
-          "mechanism": "将候选配置视作可选动作"
+          "title": "Stochastic模型",
+          "mechanism": "条件于历史的每arm期望进度固定，但不要求各轮独立；UCB置信半径和停止规则适配随机结束。"
         },
         {
-          "title": "反馈更新",
-          "mechanism": "UCBSpec/EXP3Spec 依据观测更新选择。"
+          "title": "Adversarial模型",
+          "mechanism": "EXP3Spec以(L+1−Y)/(L p)估计选中arm损失，学习率随t衰减，不依赖已知horizon。"
+        },
+        {
+          "title": "系统映射",
+          "mechanism": "每轮选择arm后执行合法SpecDecSub；需要维持所选草稿的状态，切换成本与时延差异在停止轮数目标外。"
         }
       ],
       "engineering": "适合能低成本切换的配置集合；要核算探索和状态、图切换成本。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "会议摘要"
+      "level": "v1 §§3–6、stopping-time regret与实验协议"
     }
   },
   "paper:SmartSpec": {
@@ -2765,9 +2803,9 @@ export const specDecEvidence = {
     "href": "https://arxiv.org/abs/2305.09781v4",
     "summary": "共享祖先的候选树与路径验证。",
     "problem": "单链首次不匹配后无法利用其他延续，独立多链重复前缀计算。",
-    "method": "将候选合并为 token tree，按祖先关系构造 attention mask 并共享前缀；分别定义贪心与多步随机验证。",
-    "outcome": "论文相对既有分布式 serving 系统报告1.5–2.8×、offloading 系统2.6–3.5×；候选共享前缀减少重复计算，仍需承担树 mask、KV 路径提交和分支验证成本。不同系统及硬件不能直接比较。",
-    "locator": "Abstract、§§3–4、Algorithm 2",
+    "method": "小模型以扩展或合并产生候选树；按树拓扑构造attention mask，在一次target forward验证共享前缀的多分支；DFS更新缓存，分别实现greedy及多步随机验证。",
+    "outcome": "Table3 LLaMA7B/68M宽5深8，Alpaca直接target sampling每轮1.87 tokens，MSS 2.38；其他任务约1.26–1.28×。Fig11树并行解码对sequence-based实现大batch最高1.8×。。MSS比较固定树的验证进度，不是端到端相同比例加速；2024分布式实现能力与现代vLLM不同，不能外推当前基线。",
+    "locator": "§§3–4.2；§4.3 Theorem4.2；§6.5–6.6 Fig11/Table3",
     "venue": "ASPLOS 2024",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -2789,21 +2827,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "SpecInfer: Accelerating Generative Large Language Model Serving with Tree-based Speculative Inference and Verification",
     "review": {
-      "result": "相对既有分布式serving 1.5–2.8×、offloading 2.6–3.5×。",
-      "conditions": "分布式与offloading系统；共享前缀树验证。",
-      "limits": "仍有树mask、KV路径提交和分支验证成本；跨系统与硬件不能直接比较。"
+      "result": "Table3 LLaMA7B/68M宽5深8，Alpaca直接target sampling每轮1.87 tokens，MSS 2.38；其他任务约1.26–1.28×。Fig11树并行解码对sequence-based实现大batch最高1.8×。",
+      "conditions": "两节点各4张A10 24GB、100Gbps网络；主树扩展配置〈1,1,3,1,1,1,1,1〉，分布式与offloading基线单独设置。",
+      "limits": "MSS比较固定树的验证进度，不是端到端相同比例加速；2024分布式实现能力与现代vLLM不同，不能外推当前基线。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract、§§3–4、Algorithm 2",
-        "sourceUrl": "https://arxiv.org/abs/2305.09781v4",
-        "excerpt": "论文相对既有分布式 serving 系统报告1.5–2.8×、offloading 系统2.6–3.5×；候选共享前缀减少重复计算，仍需承担树 mask、KV 路径提交和分支验证成本。不同系统及硬件不能直接比较。",
-        "kind": "已有解读摘要"
+        "section": "§§3–4.2",
+        "excerpt": "扩展/合并构树、拓扑mask及DFS KV更新。",
+        "sourceUrl": "https://arxiv.org/html/2305.09781v4",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "小模型候选合并为token tree，目标并行验证；相对既有系统分布式1.5–2.8×、offloading 2.6–3.5×。原文未在摘要给出逐实验硬件条件。",
-        "sourceUrl": "https://arxiv.org/abs/2305.09781v4",
+        "section": "§4.3 Theorem4.2",
+        "excerpt": "MSS按实际各小模型概率逐步验证，保证输出分布。",
+        "sourceUrl": "https://arxiv.org/html/2305.09781v4",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6.5–6.6 Fig11/Table3",
+        "excerpt": "固定树比较MSS与naive sampling；Alpaca1.87→2.38，树attention单独实验最高1.8×。",
+        "sourceUrl": "https://arxiv.org/html/2305.09781v4",
         "kind": "原文数据摘要"
       }
     ],
@@ -2812,19 +2856,23 @@ export const specDecEvidence = {
       "impact": "单链不能覆盖其他延续，独立链重复计算前缀。",
       "designs": [
         {
-          "title": "Token tree",
-          "mechanism": "将共享前缀合为树"
+          "title": "候选拓扑",
+          "mechanism": "扩展树在每层指定分叉数，或合并多个小模型生成的序列，节点共享前缀。"
         },
         {
           "title": "树验证",
-          "mechanism": "按祖先关系构造注意力，分别处理贪心和多步随机验证。"
+          "mechanism": "祖先拓扑mask使节点只依赖路径祖先；DFS复用和提交KV，避免重复验证共享前缀。"
+        },
+        {
+          "title": "MSS",
+          "mechanism": "逐个候选进行概率接受并更新剩余分布；Theorem4.2在算法前提下保证随机输出分布与target相同。"
         }
       ],
       "engineering": "后端须支持树 mask、位置索引和接受路径 KV 提交；不能仅替换候选生成器。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "原文摘要复核"
+      "level": "v4 §§3–6，tree attention、MSS定理与系统实验"
     }
   },
   "paper:Sequoia": {
@@ -2833,9 +2881,9 @@ export const specDecEvidence = {
     "href": "https://arxiv.org/abs/2402.12374v3",
     "summary": "硬件感知的树拓扑与采样验证。",
     "problem": "固定树拓扑不适应设备、验证预算与温度。",
-    "method": "动态规划分配树节点，结合设备验证成本选择宽深，并设计稳健树采样与验证规则。",
-    "outcome": "L40 offloading Llama2-70B 达0.56 s/token，对作者优化 offload AR 基线5.6 s/token；该量级依赖 offloading，不是常驻设备在线吞吐收益。",
-    "locator": "§3、Evaluation / Offloading",
+    "method": "根据离线分支接受概率做树拓扑DP，按实际target verify成本及draft深度选择size/depth；节点兄弟无放回采样并维护剩余target分布。",
+    "outcome": "Fig4固定验证算法的拓扑消融每轮token最高比独立序列多33%；固定拓扑另比较随机验证在不同温度下的收益。。离线分支概率是近似，不是每请求真实接受分布；DP保证的是该模型下期望进度，硬件优化也不是任意runtime最优。",
+    "locator": "§3.1 Algorithm1；§3.2 Algorithm2 / Appendix F.2.1；§4.1–4.2",
     "venue": "NeurIPS 2024",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -2849,21 +2897,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Sequoia: Scalable, Robust, and Hardware-aware Speculative Decoding",
     "review": {
-      "result": "A100常驻Llama2-7B/13B、Vicuna-33B最高4.04×/3.73×/2.27×；L40 offload Llama2-70B 0.56 s/token，对优化offload AR 5.6 s/token。",
-      "conditions": "A100三种常驻模型；L40 Llama2-70B offloading为独立配置，不能混作同一基线。",
-      "limits": "依赖offloading，不是常驻设备在线吞吐收益。"
+      "result": "Fig4固定验证算法的拓扑消融每轮token最高比独立序列多33%；固定拓扑另比较随机验证在不同温度下的收益。",
+      "conditions": "原文分别测试GPU常驻与offloading；设备、温度、target/draft组合需要分别标定。",
+      "limits": "离线分支概率是近似，不是每请求真实接受分布；DP保证的是该模型下期望进度，硬件优化也不是任意runtime最优。"
     },
     "evidenceRefs": [
       {
-        "section": "§3、Evaluation / Offloading",
-        "sourceUrl": "https://arxiv.org/abs/2402.12374v3",
-        "excerpt": "L40 offloading Llama2-70B 达0.56 s/token，对作者优化 offload AR 基线5.6 s/token；该量级依赖 offloading，不是常驻设备在线吞吐收益。",
-        "kind": "已有解读摘要"
+        "section": "§3.1 Algorithm1",
+        "excerpt": "DP递推及离线概率输入。",
+        "sourceUrl": "https://arxiv.org/html/2402.12374v3",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "A100上Llama2-7B/13B、Vicuna-33B分别最高4.04×/3.73×/2.27×；L40 offload Llama2-70B 0.56 s/token，对作者优化offload AR 5.6 s/token。",
-        "sourceUrl": "https://arxiv.org/abs/2402.12374v3",
+        "section": "§3.2 Algorithm2 / Appendix F.2.1",
+        "excerpt": "剩余分布与无放回采样；单候选optimal transport、cover性质。",
+        "sourceUrl": "https://arxiv.org/html/2402.12374v3",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.1–4.2",
+        "excerpt": "实测成本选择size/depth；分离拓扑和验证算法消融。",
+        "sourceUrl": "https://arxiv.org/html/2402.12374v3",
         "kind": "原文数据摘要"
       }
     ],
@@ -2872,23 +2926,23 @@ export const specDecEvidence = {
       "impact": "固定树宽深未针对执行成本及采样适配。",
       "designs": [
         {
-          "title": "动态规划",
-          "mechanism": "在节点预算内分配树结构"
+          "title": "树拓扑DP",
+          "mechanism": "T[n,b]=max_m(T[n−m,b−1]+P[b]Tmax[m])，T[1,0]=1。分支接受概率固定且共享，离线计算。"
         },
         {
-          "title": "硬件感知",
-          "mechanism": "根据验证成本选择预算"
+          "title": "设备代价优化",
+          "mechanism": "以G(n,d)/(t(n)+d c)比较树大小和深度；t(n)及c由设备实测，固定拓扑允许CUDA graph。"
         },
         {
-          "title": "树采样",
-          "mechanism": "采用相应稳健验证规则。"
+          "title": "随机验证",
+          "mechanism": "拒绝后R←norm(max(R−D,0))，移除已拒候选并重新归一化D；D为空时在未拒绝词上均匀采样。"
         }
       ],
       "engineering": "论文 offloading 加速依赖权重驻留条件；常驻设备 serving 需重新比较。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "原文摘要复核"
+      "level": "v3 §§3–4，Algorithm1–2与分离消融"
     }
   },
   "paper:DForkTree": {
@@ -3852,26 +3906,32 @@ export const specDecEvidence = {
     ],
     "summary": "硬件与批大小感知的候选树。",
     "problem": "EAGLE 类动态树主要关注候选质量，跨设备和不同 batch 的执行成本可能不同。",
-    "method": "在动态树构造中加入 GPU 配置及 batch size 的成本信息，调整树结构。",
-    "outcome": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
-    "locator": "ICLR 2026 · Abstract",
-    "readDepth": "原文摘要核验",
+    "method": "预测draft/target在(B,context,n)下的时延，扩展阶段按边际效用/成本阈值剪枝宽度，再以历史层间预测质量决定深度；reranking阶段用target代价选择最终节点数。",
+    "outcome": "Table1 B1 T0 Vicuna13B HumanEval EAGLE3 4.73→CAST5.18× AR；GSM8K4.00→3.98、Alpaca3.86→3.80。Llama3.3-70B HumanEval4.98→5.23×。。阈值选择非全局最优，部分任务退化；批padding假设不能直接解释ragged serving和EP最慢rank。",
+    "locator": "§4.1 Algorithm1；§4.2；§5.1 Table1",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "最高5.2×普通解码，通常较强方法+5–20%。",
-      "conditions": "六任务、六模型。",
-      "limits": "在目标部署重新测量成本和有效执行形状。"
+      "result": "Table1 B1 T0 Vicuna13B HumanEval EAGLE3 4.73→CAST5.18× AR；GSM8K4.00→3.98、Alpaca3.86→3.80。Llama3.3-70B HumanEval4.98→5.23×。",
+      "conditions": "arXiv v1，六任务、多模型、B1和batch实验分列；设备查表需重新标定。",
+      "limits": "阈值选择非全局最优，部分任务退化；批padding假设不能直接解释ragged serving和EP最慢rank。"
     },
     "evidenceRefs": [
       {
-        "section": "ICLR 2026 · Abstract",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7f9923be721e32592466d9a49c6364e1-Abstract-Conference.html",
-        "excerpt": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
-        "kind": "已有解读摘要"
+        "section": "§4.1 Algorithm1",
+        "excerpt": "枚举边际效用/代价，深度用历史质量比与阈值。",
+        "sourceUrl": "https://arxiv.org/html/2510.26577v1",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "GPU配置及batch size纳入动态树；六模型六任务最高5.2× AR，相对既有方法通常提升5–20%。",
-        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7f9923be721e32592466d9a49c6364e1-Abstract-Conference.html",
+        "section": "§4.2",
+        "excerpt": "target成本reranking，选择实际验证节点数。",
+        "sourceUrl": "https://arxiv.org/html/2510.26577v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.1 Table1",
+        "excerpt": "Vicuna13B HumanEval改善，GSM8K与Alpaca略退化。",
+        "sourceUrl": "https://arxiv.org/html/2510.26577v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -3880,15 +3940,23 @@ export const specDecEvidence = {
       "impact": "相同候选拓扑可能对应不同物理验证成本。",
       "designs": [
         {
-          "title": "成本感知树",
-          "mechanism": "将 GPU 配置与 batch 大小纳入树构造决策。"
+          "title": "设备画像",
+          "mechanism": "draft和target分别建立(B,c,n) lookup table；批内context以padding处理。"
+        },
+        {
+          "title": "宽深剪枝",
+          "mechanism": "Algorithm1比较所有(i,j)的增量效用/增量成本，取满足阈值的最大索引；深度依据历史置信增益ratio与成本阈值。"
+        },
+        {
+          "title": "目标验证预算",
+          "mechanism": "rerank累计路径分数，用target成本再运行选择算法；不同于仅在已生成树上固定topK。"
         }
       ],
       "engineering": "需在目标运行时重新标定成本及有效执行形状。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "ICLR正式摘要"
+      "level": "v1 §§4–5，Algorithm1与逐任务性能"
     }
   },
   "paper:MineDraft": {
