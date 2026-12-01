@@ -627,6 +627,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498/",
         "excerpt": "SpecBench 三个模型族，EXSPEC 在 batch8 达到3×吞吐、95%相对普通解码 exact match；作者将剩余差异归因于浮点非确定性。EQSPEC 付出对齐成本，EXSPEC 约束组批；不能将 greedy 一致性直接解释为随机分布等价。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498/",
+        "excerpt": "EQSPEC 通过恢复矩形批中位置与序列的不变量解决 ragged tensor；EXSPEC 以相同长度组批避免重对齐。在 SpecBench 三个模型族中，batch 8 报告最高 3× 吞吐、95% exact match；剩余差异归因于浮点非确定性。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -643,6 +649,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适用于存在 ragged tensor 布局问题的批实现；应以具体 cache layout 和数值一致性契约为准。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:Twig": {
@@ -1028,7 +1038,7 @@ export const specDecEvidence = {
     "summary": "从目标特征构造历史无关草稿。",
     "problem": "Agent 长历史不断引入外部观测，传统草稿独立历史 KV 增长且接受率可能下降。",
     "method": "以目标模型局部上下文特征替代独立历史 KV，训练局部并行预测器与轻量顺序头；利用目标已经编码的历史信息预测。",
-    "outcome": "Qwen3-4B、H800、AgentLongBench、块7，DFlash/DLite 接受长度1.14/2.51，相对 AR 0.95/2.07×（表3）。结构和训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。",
+    "outcome": "Qwen3-4B、H800、AgentLongBench、块 7，DFlash / DSpark / DLite 接受长度 1.14 / 1.84 / 2.51，相对 AR 0.95× / 1.45× / 2.07×（Table 3）。结构和训练同时变化；同训练条件的无历史、128/512 窗口对照更适合归因历史接口。",
     "locator": "Table 3",
     "venue": "arXiv 2026",
     "readDepth": "论文机制与实验",
@@ -1046,16 +1056,16 @@ export const specDecEvidence = {
     ],
     "fullTitle": "DLite: History-free Speculative Decoding for Agentic AI",
     "review": {
-      "result": "DFlash/DLite AL 1.14/2.51，相对AR 0.95/2.07×（Table 3）。",
+      "result": "DFlash / DSpark / DLite 接受长度 1.14 / 1.84 / 2.51，相对 AR 0.95× / 1.45× / 2.07×（Table 3）。",
       "conditions": "Qwen3-4B、H800、AgentLongBench、块7。",
       "limits": "结构与训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。"
     },
     "evidenceRefs": [
       {
-        "section": "Table 3",
-        "sourceUrl": "https://arxiv.org/abs/2610.23787",
-        "excerpt": "Qwen3-4B、H800、AgentLongBench、块7，DFlash/DLite 接受长度1.14/2.51，相对 AR 0.95/2.07×（表3）。结构和训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。",
-        "kind": "已有解读摘要"
+        "section": "Table 3 · AgentLongBench, Qwen3-4B",
+        "sourceUrl": "https://arxiv.org/html/2610.23787v1",
+        "excerpt": "在块长 7、H800 下，DFlash / DSpark / DLite 的接受长度分别为 1.14 / 1.84 / 2.51，相对 AR 加速为 0.95× / 1.45× / 2.07×。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1072,6 +1082,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需要匹配目标特征与训练草稿；不能将独立缓存消除推广到任意 drafter。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "方法与实验表"
     }
   },
   "paper:AgentSpec": {
@@ -1106,6 +1120,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585/",
         "excerpt": "Qwen3-8B 代码 Agent 消融：仅结构隔离、仅冗余分配、联合机制分别为1.25、1.10、1.30× AR 整体输出率。MiMo-7B USACO 任务 AR/MTP/AgentSpec 约2572/1875/3319 tok/s；指标为整段任务速率，不是 SLO goodput。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585/",
+        "excerpt": "按 Agent 工作流结构隔离草稿检索，并根据冗余度分配预算；实现于 vLLM，在五类工作负载、四个模型族上评估。摘要不支持逐项复核 Table 3 的既有数字。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1122,6 +1142,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适合可识别工作流片段且存在重复的应用；普通对话与低重复任务需独立评价。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:AsymSpec": {
@@ -1156,6 +1180,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311/",
         "excerpt": "作者报告平均保留约90%完整上下文准确率，独立文本能力评测吞吐1.3–1.7×、计算成本为0.2–0.3×。目标参照分布已改变，是质量—效率折中，不是相对原完整目标的严格无损加速。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311/",
+        "excerpt": "将草稿与目标模型的上下文非对称处理；四项能力和两个端到端基准评估，平均保留约 90% 全上下文准确率，独立文本生成吞吐为 1.3–1.7×，计算量为 0.2–0.3×。不等同于无损投机。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1172,6 +1202,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "工程上是质量—效率折中；不能作为原完整目标的无损推测替代。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:REST": {
@@ -1204,6 +1238,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://aclanthology.org/2024.naacl-long.88/",
         "excerpt": "单 A6000、HumanEval one-shot greedy，CodeLlama-7B 为11.82 ms/token，对照辅助模型推测15.90；13B 为19.53 对19.39，未获益。扩大检索库可提高进度但增加存储与查询耗时。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88/",
+        "excerpt": "基于检索生成候选，无需额外草稿模型训练；代码及文本生成的 7B/13B 模型单请求评估报告 1.62–2.36× 加速。既有逐模型时延表未在本次摘要复核中重新核验。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1220,6 +1260,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适合重复性高且检索开销可控的场景；需计入索引空间与查询成本。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:MagicDec": {
@@ -1257,6 +1301,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
         "excerpt": "Llama-3.1-8B、8×A100、PG-19、greedy，Fig.6 展示较长上下文可使稀疏 KV 自推测重新获得收益。固定生成长度及调优 lookahead 的结果不能直接给出其他设备的并发阈值。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
+        "excerpt": "利用稀疏草稿 KV 降低长上下文投机成本；Llama-3.1-8B、中长序列、batch 32–256 报告最高 2.51× 加速。不能推广到任意上下文或批量。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1273,6 +1323,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "可用于选择长上下文草稿策略；设备和目标后端不同需重新确定成本曲线。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:LongSpec": {
@@ -1307,6 +1361,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://aclanthology.org/2026.acl-long.83/",
         "excerpt": "五个长上下文理解数据集相对强 Flash Attention 基线最高3.26×；QwQ 四个数学推理任务墙钟时长缩短至约1/2.34。三个机制同时改变，不能全部归因于草稿 KV 窗口。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://aclanthology.org/2026.acl-long.83/",
+        "excerpt": "通过长上下文专门设计，在五个任务中相对 Flash Attention 强基线报告最高 3.26× 加速；QwQ 四个数学任务报告 2.34× 墙钟加速。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1327,6 +1387,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需要对应草稿训练、位置编码和验证 kernel；三个机制的贡献需分离。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "vllm#63245": {
@@ -1689,6 +1753,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
         "excerpt": "Llama-3.1-8B-Instruct、MT-Bench，EAGLE-2 每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。需要匹配训练数据与目标特征；不等同于消除逐步草稿成本。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
+        "excerpt": "官方 NeurIPS 2025 摘要报告最高 6.5× 加速、约 1.4× EAGLE-2；SGLang batch 64 场景报告 1.38× 吞吐，摘要该句未独立列明对照配置。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -1709,6 +1779,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "需匹配目标 checkpoint、草稿权重和特征接口；逐步草稿仍有依赖。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:DFlash": {
@@ -2041,6 +2115,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.mlr.press/v267/hou25h.html",
         "excerpt": "LLaMA3 与 Qwen2 多任务评测中，作者报告接近模拟 serving 场景的最佳超参数 oracle 吞吐；停止时间 regret 的单位是投机子程序调用次数，不是 wall-clock。仍需计入探索及资源/graph 切换成本。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://proceedings.mlr.press/v267/hou25h.html",
+        "excerpt": "提出 UCBSpec 与 EXP3Spec，并分析 stopping-time regret；LLaMA3/Qwen2 的模拟真实工作负载实验接近最佳 oracle。不是对任意线上服务分布的收益保证。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2057,6 +2137,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "适合能低成本切换的配置集合；要核算探索和状态、图切换成本。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:SmartSpec": {
@@ -2094,6 +2178,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://arxiv.org/abs/2406.14066v1",
         "excerpt": "v1作者报告相对无投机基线平均请求时延最高改善3.2×，不同模型、到达率与数据集结果不同。后续版本改名TurboSpec；K=0与真实AR的执行及容量差异仍需独立处理。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract",
+        "sourceUrl": "https://arxiv.org/abs/2406.14066v1",
+        "excerpt": "服务中逐请求选择零个或多个草稿 token；相对关闭投机的基线，摘要报告平均请求时延最高改善 3.2×。此记录锁定 v1，不混用后续版本。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2110,6 +2200,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "此卡为 v1 摘要；真实资源回收及当前引擎支持需单独验证。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "arXiv v1 摘要"
     }
   },
   "paper:AdaServe": {
@@ -2249,6 +2343,12 @@ export const specDecEvidence = {
         "sourceUrl": "https://proceedings.mlr.press/v306/abramovich26a.html",
         "excerpt": "构建语义多样性定性 split 和跨并发吞吐 split，对接 vLLM/TensorRT-LLM。作者展示合成输入高估实际吞吐、最优 K 随 batch 改变以及词表剪枝的任务偏差；该基准用于评测，不是加速算法。",
         "kind": "已有解读摘要"
+      },
+      {
+        "section": "Abstract / benchmark design",
+        "sourceUrl": "https://proceedings.mlr.press/v306/abramovich26a.html",
+        "excerpt": "区分定性质量/接受行为与吞吐评估，接入生产推理系统；合成工作负载可能夸大性能，草稿长度及词表裁剪需考虑。",
+        "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
@@ -2265,6 +2365,10 @@ export const specDecEvidence = {
         }
       ],
       "engineering": "作为可复用评测入口，不是加速机制；跨后端应统一指标和 baseline。"
+    },
+    "sourceReview": {
+      "date": "2026-12-01",
+      "level": "会议摘要"
     }
   },
   "paper:Speculative Decoding: Performance or Illusion?": {
