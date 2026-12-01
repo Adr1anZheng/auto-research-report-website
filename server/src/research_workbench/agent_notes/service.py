@@ -96,13 +96,8 @@ def _table(db, name):
 
 def _receipt_mac_key(kb_store, auth_config):
     domain = b"wb-notes-receipt-digest-v1"
-    secret = getattr(auth_config, "session_secret", None) or getattr(
-        auth_config, "github_client_secret", None
-    )
-    if secret:
-        return hmac.digest(secret.encode("utf-8"), domain, "sha256")
-    # Standalone routers have no server credential. Serialize first creation so
-    # simultaneous startups cannot observe a partially written key.
+    # Durable receipts must survive OAuth and integration credential rotation.
+    # Serialize first creation so startups cannot observe a partially written key.
     kb_store.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(
         kb_store.data_dir / ".notes-receipt-mac.key",
@@ -468,6 +463,7 @@ class NotesService:
         report_states = [
             self.report_state(owner, rid, db) for rid in self._reports(db, event, current)
         ]
+        archived = any(report["archived"] for report in report_states)
         if any(report["deleted"] for report in report_states):
             if event["operation"] == "upsert":
                 self._barrier(db, event)
@@ -479,7 +475,7 @@ class NotesService:
             ).fetchone()
             if tomb or (current and current["operation"] == "delete"):
                 return self._outcome(event, current, "source_deleted")
-            if event["highlightText"] and any(report["archived"] for report in report_states):
+            if event["highlightText"] and archived:
                 return self._outcome(event, current, "report_archived")
         note_id = current["noteId"] if current else str(uuid4())
         source_key = current.get("sourceKey") if current else "note:" + note_id
@@ -613,6 +609,8 @@ class NotesService:
             projectId=event.get("projectId", current.get("projectId") if current else None),
             indexState="deleted" if status == "deleted" else "pending",
         )
+        if archived or (current and current.get("archivalRedactionSynced")):
+            record["archivalRedactionSynced"] = True
         self._save_record(db, record)
         return self._outcome(event, record, status)
 

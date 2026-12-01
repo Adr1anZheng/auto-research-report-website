@@ -97,6 +97,8 @@ def build_agent_notes_router(
 
     async def prepare(request, allowed=(), maximum=MAX_EVENT_BYTES):
         raw = await read_bounded_body(request, maximum)
+        if "authorization" in request.headers and any(request.headers.getlist("cookie")):
+            raise NotesError(400, "invalid_request")
         reject_duplicate_headers(request)
         params = query_parameters(request, allowed)
         return raw, params

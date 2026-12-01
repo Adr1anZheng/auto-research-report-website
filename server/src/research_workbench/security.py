@@ -132,7 +132,7 @@ class RequestBoundary:
         # Even rejected traversal paths and unknown Notes routes must retain
         # the Notes error contract at this outermost boundary.
         notes_path = re.sub(r"/+", "/", canonical_path or scope.get("path", ""))
-        notes = any(
+        notes = notes_path == "/notes/export" or any(
             notes_path == prefix or notes_path.startswith(prefix + "/")
             for prefix in ("/api/integrations/notes", "/api/notes")
         )
@@ -257,9 +257,6 @@ class RequestBoundary:
         unsafe = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
         authorizations = [v for k, v in headers if k == b"authorization"]
         cookie_present = any(k == b"cookie" and v for k, v in headers)
-        if notes and authorizations and cookie_present:
-            await reject(400, "invalid_request", "Cookie and Authorization cannot be combined.")
-            return
         pat_without_cookie = (
             notes_items
             and len(authorizations) == 1
@@ -333,6 +330,9 @@ class RequestBoundary:
         else:
             upstream_receive = receive
         if notes:
+            if authorizations and cookie_present:
+                await reject(400, "invalid_request", "Cookie and Authorization cannot be combined.")
+                return
             from .agent_notes.hmac_auth import SECURITY_HEADERS
 
             seen = set()

@@ -428,6 +428,8 @@ class APIHarness:
         timestamp=NOW,
         runtime="python",
         modern=True,
+        method="POST",
+        path=BATCH_PATH,
     ):
         number = next(self.sequence)
         nonce = nonce or f"test-notes-nonce-{number:032d}"
@@ -436,8 +438,8 @@ class APIHarness:
             "integration_id": INTEGRATION,
             "timestamp": str(timestamp),
             "nonce": nonce,
-            "method": "POST",
-            "path_and_query": BATCH_PATH,
+            "method": method,
+            "path_and_query": path,
             "idempotency_key": key,
             "raw_body": raw,
         }
@@ -454,8 +456,10 @@ class APIHarness:
                     str(timestamp),
                     "--nonce",
                     nonce,
+                    "--method",
+                    method,
                     "--path-and-query",
-                    BATCH_PATH,
+                    path,
                     "--idempotency-key",
                     key,
                 ],
@@ -1088,7 +1092,11 @@ def test_direct_notes_accept_full_128_kib_body_with_bearer_and_without_origin(ap
 @pytest.mark.parametrize("streamed", [False, True], ids=["content-length", "chunked"])
 def test_direct_notes_over_128_kib_uses_notes_size_error_before_auth(api, streamed):
     maximum = 128 * 1024
-    headers = [("Origin", "https://wrong.example"), ("Authorization", "Bearer invalid")]
+    headers = [
+        ("Origin", "https://wrong.example"),
+        ("Authorization", "Bearer invalid"),
+        ("Cookie", "unrelated=present"),
+    ]
     if streamed:
         framing = {"chunks": [b"x" * maximum, b"x"]}
     else:
@@ -2195,6 +2203,7 @@ def test_rotated_receipt_replays_after_store_and_router_restart(api):
         TOKENS_PATH,
         "/api/notes/v1/unknown",
         "/api/integrations/notes/v1/unknown",
+        "/notes/export",
     ],
 )
 @pytest.mark.parametrize("rejection", ["host", "origin", "length", "duplicate_origin"])
@@ -2668,9 +2677,8 @@ def test_receipt_mac_is_private_and_persistent_across_rotation_restart(api, conf
         )
         assert rotated.status_code == 200 and rotated.content == first.content
     key_file = api.kb.data_dir / ".notes-receipt-mac.key"
-    if not configured:
-        assert key_file.stat().st_mode & 0o777 == 0o600
-        assert key_file.stat().st_size == 32
+    assert key_file.stat().st_mode & 0o777 == 0o600
+    assert key_file.stat().st_size == 32
     kb = UserKBStore(api.path.parent, clock=api.clock)
     try:
         with TestClient(application(kb), base_url=ORIGIN) as client:
@@ -2750,7 +2758,7 @@ def test_noncanonical_notes_envelope_with_both_production_middlewares(api, path)
     assert_error(response, 404, "not_found")
 
 
-def _production_notes_app(api):
+def _production_notes_app(api, *, boundary=True):
     app = FastAPI()
 
     @app.exception_handler(HTTPException)
@@ -2775,20 +2783,102 @@ def _production_notes_app(api):
             clock=api.clock,
         )
     )
-    app.add_middleware(AuthSecurityMiddleware, config=api.config)
-    app.add_middleware(
-        RequestBoundary, config=WorkbenchConfig(ORIGIN, api.path.parent, minimum_free_bytes=0)
-    )
+    if boundary:
+        app.add_middleware(AuthSecurityMiddleware, config=api.config)
+        app.add_middleware(
+            RequestBoundary, config=WorkbenchConfig(ORIGIN, api.path.parent, minimum_free_bytes=0)
+        )
     return app
 
 
-def test_uppercase_notes_host_rejected_before_auth_middleware(api):
+@pytest.mark.parametrize("path", [ITEMS_PATH, "/notes/export"])
+def test_uppercase_notes_host_rejected_before_auth_middleware(api, path):
     with TestClient(_production_notes_app(api), base_url=ORIGIN) as client:
         assert_error(
-            client.get(ITEMS_PATH, headers={"Host": urlsplit(ORIGIN).netloc.upper()}),
+            client.get(path, headers={"Host": urlsplit(ORIGIN).netloc.upper()}),
             400,
             "invalid_host",
         )
+
+
+def test_oauth_secret_rotation_preserves_batch_receipt(api):
+    raw = json_bytes(batch_payload())
+    key = "oauth-secret-rotation"
+    first = api.batch(raw=raw, key=key)
+    assert first.status_code == 200
+    with api.control.connection() as db:
+        digest = db.execute("SELECT body_digest FROM wb_integration_receipts").fetchone()[0]
+    assert digest != hashlib.sha256(raw).hexdigest()
+    assert (
+        digest
+        != hashlib.sha256(json_bytes(["POST", BATCH_PATH, INTEGRATION]) + b"\n" + raw).hexdigest()
+    )
+    api.config = replace(api.config, github_client_secret=secrets.token_urlsafe(32))
+    with TestClient(_production_notes_app(api), base_url=ORIGIN) as client:
+        replay = client.post(BATCH_PATH, content=raw, headers=api.signed_headers(raw, key=key))
+        assert replay.status_code == 200 and replay.content == first.content
+        changed = raw + b" "
+        assert_error(
+            client.post(BATCH_PATH, content=changed, headers=api.signed_headers(changed, key=key)),
+            409,
+            "idempotency_conflict",
+        )
+    with api.control.connection() as db:
+        assert db.execute("SELECT body_digest FROM wb_integration_receipts").fetchone()[0] == digest
+
+
+@pytest.mark.parametrize("boundary", [False, True], ids=["standalone", "production"])
+@pytest.mark.parametrize("export", [False, True], ids=["batch", "export"])
+@pytest.mark.parametrize("authorization", ["Bearer unrelated", ""], ids=["bearer", "empty"])
+def test_signed_notes_reject_mixed_credentials_without_consuming_nonce(
+    api, boundary, export, authorization
+):
+    method, path, raw = (
+        ("GET", f"/notes/export?owner_user_id={OWNER}", b"")
+        if export
+        else ("POST", BATCH_PATH, json_bytes(batch_payload()))
+    )
+    headers = api.signed_headers(raw, method=method, path=path)
+    with TestClient(_production_notes_app(api, boundary=boundary), base_url=ORIGIN) as client:
+        assert_error(
+            client.request(
+                method,
+                path,
+                content=raw,
+                headers={**headers, "Authorization": authorization, "Cookie": "unrelated=present"},
+            ),
+            400,
+            "invalid_request",
+        )
+        with api.control.connection() as db:
+            assert db.execute("SELECT count(*) FROM wb_integration_nonces").fetchone()[0] == 0
+        assert client.request(method, path, content=raw, headers=headers).status_code == 200
+        with api.control.connection() as db:
+            assert db.execute("SELECT count(*) FROM wb_integration_nonces").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("boundary", [False, True], ids=["standalone", "production"])
+@pytest.mark.parametrize("export", [False, True], ids=["batch", "export"])
+@pytest.mark.parametrize("streamed", [False, True], ids=["content-length", "chunked"])
+def test_signed_notes_size_first_beats_mixed_credentials(api, boundary, export, streamed):
+    maximum = 1024 * 1024
+    method, path = (
+        ("GET", f"/notes/export?owner_user_id={OWNER}") if export else ("POST", BATCH_PATH)
+    )
+    headers = [("Authorization", "Bearer unrelated"), ("Cookie", "unrelated=present")]
+    if streamed:
+        framing = {"chunks": [b"x" * maximum, b"x"]}
+    else:
+        headers.append(("Content-Length", str(maximum + 1)))
+        framing = {"body": b""}
+    response = asyncio.run(
+        asgi_request(
+            _production_notes_app(api, boundary=boundary), method, path, headers=headers, **framing
+        )
+    )
+    assert_error(response, 413, "payload_too_large")
+    with api.control.connection() as db:
+        assert db.execute("SELECT count(*) FROM wb_integration_nonces").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("boundary", [False, True])
@@ -2887,3 +2977,68 @@ def test_cold_archive_advances_export_cursor_once_with_valid_events(api, markdow
     assert export()["events"] == incremental["events"]
     with api.kb.connection(OWNER) as db:
         assert db.execute("SELECT change_seq FROM agent_kb_meta").fetchone()[0] == before
+
+
+@pytest.mark.parametrize("already_archived", [False, True], ids=["expires", "already-archived"])
+def test_archived_markdown_updates_keep_committed_version(api, already_archived):
+    cutoff = NOW if already_archived else NOW + 30 * 86400
+    target = api.report(cutoff=cutoff)
+    token = api.request(
+        "POST", TOKENS_PATH, json={"scopes": ["notes:read", "notes:write"], "expiresInDays": 60}
+    )
+    assert token.status_code == 201
+    headers = {"Authorization": "Bearer " + token.json()["token"]}
+    clock = [NOW]
+    api.clock = lambda: clock[0]
+    api.kb.clock = api.clock
+    with TestClient(_production_notes_app(api), base_url=ORIGIN) as client:
+
+        def put(version, highlight=""):
+            response = client.put(
+                item_path(),
+                json=note_event(
+                    version=version,
+                    target=target,
+                    highlightText=highlight,
+                    noteMarkdown=f"Retained user annotation v{version}",
+                ),
+                headers={**headers, "Idempotency-Key": f"archived-markdown-{version}"},
+            )
+            assert response.status_code == 200
+            assert response.json()["currentVersion"] == version
+
+        def get_version(version):
+            response = client.get(item_path(), headers=headers)
+            assert response.status_code == 200
+            assert response.json()["version"] == version
+            assert response.json()["highlightText"] == ""
+
+        def export(cursor=None):
+            path = f"/notes/export?owner_user_id={OWNER}"
+            if cursor:
+                path += "&since_cursor=" + cursor
+            response = client.get(
+                path,
+                headers=api.signed_headers(b"", method="GET", path=path, timestamp=clock[0]),
+            )
+            assert response.status_code == 200
+            return response.json()
+
+        put(1, "" if already_archived else "Report excerpt to redact")
+        clock[0] = cutoff
+        reconciled_version = 1 if already_archived else 2
+        get_version(reconciled_version)
+        first = export()
+        assert [event["version"] for event in first["events"]] == [reconciled_version]
+        updated_version = reconciled_version + 1
+        put(updated_version)
+        get_version(updated_version)
+        incremental = export(first["nextCursor"])
+        assert [event["version"] for event in incremental["events"]] == [updated_version]
+        assert (
+            incremental["events"][0]["noteMarkdown"]
+            == f"Retained user annotation v{updated_version}"
+        )
+        assert export(incremental["nextCursor"])["events"] == []
+        put(updated_version + 1)
+        get_version(updated_version + 1)
