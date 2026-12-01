@@ -426,7 +426,22 @@ class SkillRuntime:
             await self.service.emit(
                 state,
                 "tool.called",
-                dict(callId=context.call_id, tool=name, status="pending_confirmation"),
+                dict(
+                    callId=context.call_id,
+                    tool=name,
+                    status="pending_confirmation",
+                    **{
+                        key: output.data[key]
+                        for key in (
+                            "confirmationHash",
+                            "argumentsDigest",
+                            "projectId",
+                            "query",
+                            "days",
+                            "confirmationExpiresAt",
+                        )
+                    },
+                ),
             )
         await self.service.emit(
             state,

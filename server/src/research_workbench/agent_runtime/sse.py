@@ -345,11 +345,7 @@ class EventJournal:
                     if switch and not settings[switch]:
                         raise ValueError("disabled source")
                     if kind == "memory" and not settings["use_global_memory"]:
-                        memory = db.execute(
-                            "SELECT session_id FROM agent_memories WHERE memory_id=?", (identity,)
-                        ).fetchone()
-                        if memory is None or memory[0] != session_id:
-                            raise ValueError("nonlocal memory")
+                        raise ValueError("disabled memory")
                     if (
                         source is not None
                         and kind != "memory"
@@ -695,6 +691,7 @@ class CancellableSSEResponse(Response):
         service = coordinator.service
         abort, disconnected = asyncio.Event(), asyncio.Event()
         pending_frame = None
+        response_started = False
 
         def authorized():
             service.authorize_state(state, auth_session_hash=handle.auth_session_hash, write=True)
@@ -743,7 +740,15 @@ class CancellableSSEResponse(Response):
                     return
 
         async def guarded_send(message):
-            send_task = asyncio.create_task(send(message))
+            async def send_message():
+                nonlocal response_started
+                await send(message)
+                if message["type"] == "http.response.start":
+                    response_started = True
+
+            if abort.is_set():
+                return False
+            send_task = asyncio.create_task(send_message())
             aborted = asyncio.create_task(abort.wait())
             try:
                 await asyncio.wait((send_task, aborted), return_when=asyncio.FIRST_COMPLETED)
@@ -795,7 +800,7 @@ class CancellableSSEResponse(Response):
             )
             await handle.aclose()
             await coordinator.disconnect(state, handle.connection_id, handle.fence)
-            if not disconnected.is_set():
+            if response_started and not disconnected.is_set():
                 # Empty termination is safe even after revocation; it must never stall cleanup.
                 try:
                     await asyncio.wait_for(
@@ -824,6 +829,9 @@ class StreamCoordinator:
             lease = db.execute(
                 "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
             ).fetchone()
+        return self._apply_execution_connection(state, lease)
+
+    def _apply_execution_connection(self, state, lease):
         if lease is not None and lease["lease_until"] > self.service.clock():
             if lease["fence"] > state.fence:
                 state.superseded_event.set()
@@ -831,7 +839,7 @@ class StreamCoordinator:
                 state.allow_new_side_effects = True
                 state.connected.set()
             return lease
-        if lease is not None and state.fence:
+        if lease is not None:
             # The current client may belong to another worker. Its disconnection
             # pauses this executor too, while the durable grace deadline runs.
             state.allow_new_side_effects = False
@@ -845,30 +853,85 @@ class StreamCoordinator:
         return state
 
     async def _reconcile_locked(self, state):
-        with self.service.kb_store.connection(state.owner_user_id) as db:
-            meta = self.service.journal.metadata(db, state.turn_id)
-        lease = self.refresh_execution_connection(state)
-        deadline = meta.get("disconnectDeadline")
-        if lease is not None and lease["fence"] > meta.get("disconnectFence", state.fence):
-            deadline = None
-        if deadline != state.disconnect_deadline or deadline is None:
-            state.disconnect_monotonic_deadline = None
-        state.disconnect_deadline = deadline
-        if deadline is not None and state.disconnect_monotonic_deadline is None:
-            state.disconnect_monotonic_deadline = monotonic() + max(
-                0, min(self.disconnect_grace_seconds, deadline - self.service.clock())
-            )
-        state.cancelled |= bool(meta.get("cancelRequested"))
-        if not state.terminal and (
-            state.cancelled
-            or (
-                state.disconnect_deadline is not None
-                and (
-                    self.service.clock() >= state.disconnect_deadline
-                    or monotonic() >= state.disconnect_monotonic_deadline
+        service = self.service
+        cancel = False
+        # Serialize the authoritative fence check and durable cancellation intent
+        # with lease acquisition. Never act on a lease read before this writer lock.
+        with service.control_store.transaction() as control:
+            lease = control.execute(
+                "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
+            ).fetchone()
+            with service.kb_store.transaction(state.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+                ).fetchone()
+                meta = service.journal.metadata(db, state.turn_id)
+                if not state.terminal and (private is None or private[0] in TERMINAL_STATES):
+                    # Another worker may have finalized cancellation while this
+                    # executor is still blocked inside a provider call.
+                    state.terminal = True
+                    state.cancelled = (
+                        private is None
+                        or private[0] == "cancelled"
+                        or bool(meta.get("cancelRequested"))
+                    )
+                    state.allow_new_side_effects = False
+                    state.cancel_event.set()
+                    state.thread_cancel_event.set()
+                    state.connected.set()
+                    if (
+                        state.task is not None
+                        and state.task is not asyncio.current_task()
+                        and not state.task.done()
+                    ):
+                        state.task.cancel()
+                deadline = meta.get("disconnectDeadline")
+                if not state.terminal and lease is not None:
+                    if lease["fence"] > meta.get("disconnectFence", 0):
+                        deadline = None
+                    if lease["lease_until"] <= service.clock() and deadline is None:
+                        # Explicit disconnects use lease_until=0 and already save
+                        # their deadline; a vanished tailer leaves its real expiry.
+                        deadline = (lease["lease_until"] or service.clock()) + (
+                            self.disconnect_grace_seconds
+                        )
+                        state.disconnect_monotonic_deadline = None
+                    if deadline != meta.get("disconnectDeadline") or (
+                        deadline is not None and lease["fence"] != meta.get("disconnectFence")
+                    ):
+                        meta = service.journal.update_metadata(
+                            state.owner_user_id,
+                            state.turn_id,
+                            disconnectDeadline=deadline,
+                            disconnectFence=lease["fence"],
+                        )
+                self._apply_execution_connection(state, lease)
+                if deadline != state.disconnect_deadline or deadline is None:
+                    state.disconnect_monotonic_deadline = None
+                state.disconnect_deadline = deadline
+                if deadline is not None and state.disconnect_monotonic_deadline is None:
+                    state.disconnect_monotonic_deadline = monotonic() + max(
+                        0, min(self.disconnect_grace_seconds, deadline - service.clock())
+                    )
+                state.cancelled |= bool(meta.get("cancelRequested"))
+                cancel = not state.terminal and (
+                    state.cancelled
+                    or (
+                        deadline is not None
+                        and (
+                            service.clock() >= deadline
+                            or monotonic() >= state.disconnect_monotonic_deadline
+                        )
+                    )
                 )
-            )
-        ):
+                if cancel:
+                    service.journal.update_metadata(
+                        state.owner_user_id, state.turn_id, cancelRequested=True
+                    )
+                    state.allow_new_side_effects = False
+        # Settlement may take its own control-plane writer lock. The durable intent
+        # above prevents any subsequent connection from reviving this execution.
+        if cancel:
             await self.service.cancel_locked(state)
 
     async def connect(self, state, *, auth_session_hash, last_event_id=None):

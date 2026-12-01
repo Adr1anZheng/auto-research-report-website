@@ -325,6 +325,36 @@ async def consume(iterator):
     return b"".join(result)
 
 
+def assert_research_confirmation_events(env, runtime, turn_id, card):
+    events = runtime.journal.page(OWNER, turn_id, 0)
+    called = next(event for event in events if event["event_type"] == "tool.called")
+    result = next(event for event in events if event["event_type"] == "tool.result")
+    assert json.loads(called["payload_json"]) == dict(
+        tool="research_query",
+        status="pending_confirmation",
+        **{
+            key: card[key]
+            for key in (
+                "callId",
+                "confirmationHash",
+                "argumentsDigest",
+                "projectId",
+                "query",
+                "days",
+                "confirmationExpiresAt",
+            )
+        },
+    )
+    assert called["seq"] < result["seq"]
+    assert json.loads(result["payload_json"])["callId"] == card["callId"]
+    assert json.loads(result["payload_json"])["result"] == card
+    for event in events:
+        assert len(event["payload_json"].encode()) <= 60_000
+        assert len(runtime.journal.frame(OWNER, turn_id, event)) <= MAX_FRAME_BYTES
+    with env.control.connection() as db:
+        assert PRIVATE not in "\n".join(db.iterdump())
+
+
 class FakeSystemOne(AsyncSystemOneDecisionClient):
     def __init__(self, *, failure=False, gate=None):
         super().__init__(
@@ -1795,7 +1825,7 @@ def test_engine_automatically_chunks_large_unicode_answer(env):
     asyncio.run(scenario())
 
 
-def test_at_research_query_handoff_is_only_a_private_draft(env):
+def test_at_research_query_handoff_is_only_a_private_draft(env, caplog):
     async def scenario():
         runtime = service(env)
         session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
@@ -1812,8 +1842,9 @@ def test_at_research_query_handoff_is_only_a_private_draft(env):
         content = await consume(iterator)
         assert b'"tool":"research_query"' in content
         assert b'"status":"pending_confirmation"' in content
-        with env.control.connection() as db:
-            assert PRIVATE not in "\n".join(db.iterdump())
+        card = next(f["payload"]["result"] for f in frames(content) if "result" in f["payload"])
+        assert_research_confirmation_events(env, runtime, row["turn_id"], card)
+        assert PRIVATE not in caplog.text
         await runtime.aclose()
 
     asyncio.run(scenario())
@@ -3212,7 +3243,10 @@ def test_node_refs_switches_apply_to_all_readers_and_citations(env, tool):
 
 @pytest.mark.parametrize("tool", ["report_section_reader", "kb_decision_search"])
 @pytest.mark.parametrize("same_session", [False, True])
-def test_report_linked_memory_identity_privacy_and_mid_generation_undo(env, tool, same_session):
+@pytest.mark.parametrize("revoke", ["undo", "disable"])
+def test_report_linked_memory_identity_privacy_and_mid_generation_revocation(
+    env, tool, same_session, revoke
+):
     async def scenario():
         source = add_report(env)
         session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
@@ -3229,20 +3263,46 @@ def test_report_linked_memory_identity_privacy_and_mid_generation_undo(env, tool
         async def answer(context, evidence, **_):
             seen.append(evidence)
             assert key in evidence.source_refs
-            env.kb.undo_memory(OWNER, memory)
+            if revoke == "undo":
+                env.kb.undo_memory(OWNER, memory)
+            else:
+                env.control.upsert_project_settings(
+                    OWNER, env.studies[OWNER], use_global_memory=False
+                )
             return "revokedmemoryunique"
 
         runtime = service(env, answer_generator=answer)
-        context, _ = context_for(env, runtime, session=session)
+        context, initial = context_for(env, runtime, session=session)
         arguments = (
             {"resourceId": source}
             if tool == "report_section_reader"
             else {"query": "revokedmemoryunique"}
         )
         output = await runtime.skills.call(context.state, tool, arguments)
-        assert ("revokedmemoryunique" in json.dumps(output.data)) == same_session
-        if same_session:
-            assert key in output.source_refs
+        assert "revokedmemoryunique" not in json.dumps(output.data)
+        assert key not in output.source_refs
+        tree, _ = runtime.skills._tree(context)
+        assert all("revokedmemoryunique" not in node.body for node in tree.nodes)
+        with pytest.raises(AgentRuntimeError):
+            runtime.validate_citation(context.state, {"resourceId": key})
+        with pytest.raises(AgentRuntimeError):
+            await runtime.emit(
+                context.state, "message.delta", {"text": "revokedmemoryunique"}, source_ids=(key,)
+            )
+        with env.kb.transaction(OWNER) as db, pytest.raises(AgentRuntimeError):
+            runtime.journal.persist_refs(
+                OWNER, db, (key,), "message", "forbidden-memory", session_id=session
+            )
+        env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_global_memory=True)
+        output = await runtime.skills.call(context.state, tool, arguments)
+        assert "revokedmemoryunique" in json.dumps(output.data)
+        assert key in output.source_refs
+        _, refs = runtime.validate_citation(context.state, {"resourceId": key})
+        assert key in refs
+        runtime.journal.validate_replay(OWNER, initial["turn_id"])
+        env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_global_memory=False)
+        with pytest.raises(AgentRuntimeError, match="stream_resume_unavailable"):
+            runtime.journal.validate_replay(OWNER, initial["turn_id"])
         env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_global_memory=True)
         row = env.ledger.reserve_turn(
             OWNER,
@@ -3276,8 +3336,16 @@ def test_report_linked_memory_identity_privacy_and_mid_generation_undo(env, tool
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("abort_kind", ["authz", "takeover", "disconnect", "source_deleted"])
-def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env, abort_kind):
+@pytest.mark.parametrize(
+    "blocked_stage,abort_kind",
+    [
+        (stage, kind)
+        for stage in ("start", "body")
+        for kind in ("authz", "session", "takeover", "disconnect")
+    ]
+    + [("body", "source_deleted")],
+)
+def test_asgi_pending_send_is_cancelled_in_protocol_order(env, blocked_stage, abort_kind):
     async def scenario():
         add_report(env)
         app, runtime = app_for(env, answer_generator=lambda **_: "backpressured-private-answer")
@@ -3286,10 +3354,18 @@ def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env
         requests = asyncio.Queue()
         await requests.put({"type": "http.request", "body": b"", "more_body": False})
         delivered = []
+        response_started = False
+        bodies_before_start = []
 
         async def send(message):
-            if message["type"] == "http.response.body" and b"event: message.delta" in message.get(
-                "body", b""
+            nonlocal response_started
+            if message["type"] == "http.response.body" and not response_started:
+                bodies_before_start.append(message)
+                raise RuntimeError("ASGI body before response.start")
+            if (blocked_stage == "start" and message["type"] == "http.response.start") or (
+                blocked_stage == "body"
+                and message["type"] == "http.response.body"
+                and b"event: message.delta" in message.get("body", b"")
             ):
                 blocked.set()
                 try:
@@ -3297,6 +3373,8 @@ def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env
                 except asyncio.CancelledError:
                     cancelled.set()
                     raise
+            if message["type"] == "http.response.start":
+                response_started = True
             delivered.append(message)
 
         scope = dict(
@@ -3321,6 +3399,12 @@ def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env
                     "UPDATE wb_auth_members SET authz_version=authz_version+1 WHERE user_id=?",
                     (OWNER,),
                 )
+        elif abort_kind == "session":
+            with env.control.transaction() as db:
+                db.execute(
+                    "UPDATE wb_auth_sessions SET revoked_at=? WHERE token_hash=?",
+                    (env.clock(), fingerprint(env.tokens[OWNER])),
+                )
         elif abort_kind == "takeover":
             env.control.acquire_stream_lease(
                 OWNER,
@@ -3335,8 +3419,11 @@ def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env
             await requests.put({"type": "http.disconnect"})
         await asyncio.wait_for(cancelled.wait(), 2)
         assert not release.is_set()
-        release.set()
         await asyncio.wait_for(task, 3)
+        assert not bodies_before_start
+        assert response_started == (blocked_stage == "body")
+        if blocked_stage == "start":
+            assert delivered == []
         assert not any(b"backpressured-private-answer" in m.get("body", b"") for m in delivered)
         await runtime.aclose()
 
@@ -3404,6 +3491,111 @@ def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("after_expiry", [1, 15, 3615])
+@pytest.mark.parametrize("reconcile", ["explicit", "watchdog"])
+def test_vanished_tailer_lease_starts_durable_grace_for_remote_unknown_call(
+    env, after_expiry, reconcile
+):
+    async def scenario():
+        add_report(env)
+        gate = asyncio.Event()
+        model = FakeSystemOne(gate=gate)
+        a, b = service(env, systemone_client=model), service(env)
+        b.streams.lease_seconds = 45
+        row = reserve(env)
+        sa = a.state(OWNER, row["turn_id"])
+        first = await a.streams.connect(sa, auth_session_hash=fingerprint(env.tokens[OWNER]))
+        await anext(first)
+        await asyncio.wait_for(model.entered.wait(), 2)
+        await first.aclose()
+        env.clock.now += 14
+        sb = b.state(OWNER, row["turn_id"])
+        vanished = await b.streams.connect(sb, auth_session_hash=fingerprint(env.tokens[OWNER]))
+        assert sb.task is None
+        with env.control.connection() as db:
+            lease = dict(db.execute("SELECT * FROM wb_agent_stream_leases").fetchone())
+            call = dict(db.execute("SELECT * FROM wb_agent_calls").fetchone())
+        assert lease["lease_until"] == env.clock() + 45
+        assert lease["fence"] == vanished.fence > first.fence
+        assert call["state"] == "sent_unknown"
+        reserved = env.ledger.turn(sa.turn_id)
+        # B vanishes: no iteration, heartbeat, disconnect, or service cleanup.
+        env.clock.now = lease["lease_until"] + after_expiry
+        a.streams.refresh_execution_connection(sa)
+        assert not sa.allow_new_side_effects and not sa.connected.is_set()
+        if reconcile == "explicit":
+            await a.reconcile_disconnect_deadline(sa.turn_id)
+        elif after_expiry == 1:
+
+            async def wait_for_deadline():
+                while sa.disconnect_deadline != lease["lease_until"] + 15:
+                    await asyncio.sleep(0.01)
+
+            await asyncio.wait_for(wait_for_deadline(), 2)
+        else:
+            await asyncio.wait_for(sa.cancel_event.wait(), 2)
+        if after_expiry == 1:
+            with env.kb.connection(OWNER) as db:
+                meta = a.journal.metadata(db, sa.turn_id)
+            assert meta["disconnectDeadline"] == lease["lease_until"] + 15
+            assert meta["disconnectFence"] == vanished.fence
+            assert sa.disconnect_deadline == meta["disconnectDeadline"]
+            assert not sa.allow_new_side_effects and not sa.cancel_event.is_set()
+            c = service(env)
+            sc = c.state(OWNER, sa.turn_id)
+            resumed = await c.streams.connect(sc, auth_session_hash=fingerprint(env.tokens[OWNER]))
+            assert resumed.fence > vanished.fence
+            # Model the interval after acquiring a higher fence but before the
+            # new worker clears the expired fence's private metadata.
+            a.journal.update_metadata(
+                OWNER,
+                sa.turn_id,
+                disconnectDeadline=lease["lease_until"] + 15,
+                disconnectFence=vanished.fence,
+            )
+            # Even stale A must honor the higher fence beyond B's old deadline.
+            c.streams.lease_seconds = 45
+            assert c.streams._lease_current(sc, resumed.connection_id, resumed.fence, renew=True)
+            env.clock.now = lease["lease_until"] + 16
+            await a.reconcile_disconnect_deadline(sa.turn_id)
+            with env.kb.connection(OWNER) as db:
+                assert a.journal.metadata(db, sa.turn_id)["disconnectDeadline"] is None
+            assert sa.allow_new_side_effects and sa.disconnect_deadline is None
+            assert not sa.cancel_event.is_set()
+            gate.set()
+            wire = await asyncio.wait_for(consume(resumed), 3)
+            await sa.task
+            assert frames(wire)[-1]["payload"]["status"] == "completed"
+            assert env.ledger.turn(sa.turn_id)["state"] == "settled"
+            await c.aclose()
+        else:
+            await asyncio.wait_for(sa.task, 3)
+            assert sa.terminal and sa.cancelled and sa.cancel_event.is_set()
+            assert sa.thread_cancel_event.is_set() and model.aborted and model.calls == 1
+            assert env.ledger.get_call(call["call_id"])["state"] == "sent_unknown"
+            ledger = env.ledger.turn(sa.turn_id)
+            assert ledger["state"] == "running"
+            for key in ("reserved_tokens", "reserved_cost_nusd"):
+                assert ledger[key] == reserved[key] > 0
+            assert (await a.turn_status(OWNER, sa.turn_id))["settlementState"] == "pending"
+            assert not env.ledger.release_if_unstarted(sa.turn_id)
+            assert env.control.get_daily_usage_summary(OWNER)["turns"] == 1
+            with env.kb.connection(OWNER) as db:
+                assert db.execute("SELECT state FROM agent_turns").fetchone()[0] == "cancelled"
+                terminal = db.execute(
+                    "SELECT payload_json FROM agent_turn_events WHERE event_type='turn.completed'"
+                ).fetchall()
+            assert [json.loads(event[0]) for event in terminal] == [
+                dict(status="cancelled", settlementState="pending")
+            ]
+        await vanished.aclose()
+        await a.aclose()
+        await b.aclose()
+        await model.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_tailer_disconnect_durably_cancels_remote_unknown_call(env):
     async def scenario():
         add_report(env)
@@ -3424,6 +3616,9 @@ def test_tailer_disconnect_durably_cancels_remote_unknown_call(env):
         assert not sa.allow_new_side_effects and not sa.cancel_event.is_set()
         env.clock.now += 15.1
         await b.reconcile_disconnect_deadline(sb.turn_id)
+        # Reconciliation can observe the remote terminal before A's monitor does.
+        await a.reconcile_disconnect_deadline(sa.turn_id)
+        assert sa.cancel_event.is_set() and sa.thread_cancel_event.is_set()
         await asyncio.wait_for(sa.task, 3)
         assert model.calls == 1 and model.aborted
         assert env.ledger.turn(sa.turn_id)["state"] == "running"
@@ -3607,7 +3802,9 @@ def test_large_report_tool_paginates_encoded_bytes_with_full_lineage(env, charac
 
 
 @pytest.mark.parametrize("accept_call_id", [True, False])
-def test_injected_research_creator_owns_one_canonical_row_and_original_turn(env, accept_call_id):
+def test_injected_research_creator_owns_one_canonical_row_and_original_turn(
+    env, accept_call_id, caplog
+):
     async def scenario():
         received = []
 
@@ -3677,20 +3874,16 @@ def test_injected_research_creator_owns_one_canonical_row_and_original_turn(env,
             assert len(calls) == 1
             if accept_call_id:
                 assert calls[0]["call_id"] == received[0]["call_id"]
-        called = next(
-            f["payload"]
-            for f in frames(response.content)
-            if f["payload"].get("tool") == "research_query"
+        assert_research_confirmation_events(
+            env, runtime, row["turn_id"], json.loads(calls[0]["output_json"])
         )
-        assert (
-            called["callId"] == calls[0]["call_id"] and called["status"] == "pending_confirmation"
-        )
+        assert PRIVATE not in caplog.text
         await runtime.aclose()
 
     asyncio.run(scenario())
 
 
-def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env):
+def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env, caplog):
     async def scenario():
         runtime = service(env)
         context, row = context_for(env, runtime)
@@ -3737,8 +3930,8 @@ def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env)
         )
         assert saved["confirmationHash"] == hashlib.sha256(canonical(signed).encode()).hexdigest()
         assert "confirmationNonce" not in output.data and "confirmationToken" not in output.data
-        with env.control.connection() as db:
-            assert PRIVATE not in "\n".join(db.iterdump())
+        assert_research_confirmation_events(env, runtime, row["turn_id"], output.data)
+        assert PRIVATE not in caplog.text
         await runtime.aclose()
 
     asyncio.run(scenario())
