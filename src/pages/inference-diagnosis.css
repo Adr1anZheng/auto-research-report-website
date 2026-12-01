@@ -1,0 +1,17 @@
+.inference-scope { margin: 1.25rem 0; padding: 1rem 1.25rem; border: 1px solid var(--border-default); border-left: 3px solid #3b82f6; border-radius: .65rem; font-size: .95rem; line-height: 1.8; }
+.inference-guide { max-width: 72rem; margin: 1.5rem auto; font-size: 1rem; line-height: 1.9; overflow-wrap: anywhere; }
+.inference-guide h2 { margin: 2.25rem 0 1rem; font-size: 1.4rem; line-height: 1.5; }
+.inference-guide p { margin: .9rem 0; }
+.inference-guide .inference-lead { font-size: 1.25rem; font-weight: 650; line-height: 1.8; }
+.inference-guide a { color: var(--accent-primary, #2563eb); text-underline-offset: .2em; }
+.inference-guide figure { margin: 1.5rem 0; }
+.inference-guide img { display: block; width: 100%; height: auto; border-radius: .75rem; }
+.inference-guide figcaption { font-size: .875rem; margin-top: .5rem; }
+.inference-table-wrap { overflow-x: auto; margin: 1rem 0; border: 1px solid var(--border-default); border-radius: .6rem; }
+.inference-guide table { width: 100%; border-collapse: collapse; min-width: 36rem; font-size: 1rem; }
+.inference-guide td, .inference-guide th { padding: .8rem 1rem; border-bottom: 1px solid var(--border-default); text-align: left; vertical-align: top; }
+.inference-guide th { background: var(--surface-alt, rgba(59,130,246,.08)); }
+.inference-guide td:first-child { width: 22%; font-weight: 600; }
+.inference-related { line-height: 1.8; overflow-wrap: anywhere; }
+.inference-related a { color: var(--accent-primary, #2563eb); text-underline-offset: .2em; }
+@media (max-width: 640px) { .inference-guide h2 { font-size: 1.2rem; } .inference-scope { padding: .8rem; } }

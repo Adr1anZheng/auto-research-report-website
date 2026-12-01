@@ -26,7 +26,8 @@
     "staticJson": [
       "src/pages/aclgraph-data/problems-1-2.json",
       "src/pages/aclgraph-data/problems-3-4.json",
-      "src/pages/aclgraph-data/problems-5-6.json"
+      "src/pages/aclgraph-data/problems-5-6.json",
+      "src/pages/inference-diagnosis-data/problems.json"
     ],
     "globs": [
       {
@@ -40,6 +41,14 @@
     ]
   },
   "topicSources": [
+    {
+      "id": "inference-diagnosis-analysis",
+      "path": "src/pages/inference-diagnosis-data/problems.json",
+      "adapter": "aclgraph_analysis",
+      "topicId": "inference-diagnosis",
+      "include": ["problems[*].prs with problem/gap context", "PR problem/optimization/effectsAndLimits/evidenceRefs"],
+      "boundary": "Only explicit PR card identities are admitted. Paper and documentation links are evidence context, not additional PR records."
+    },
     {
       "id": "published-topic-index",
       "path": "public/word-reports/topics.json",

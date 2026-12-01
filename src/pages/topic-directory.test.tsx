@@ -21,6 +21,7 @@ describe("technical topic directory", () => {
     const cards = renderDirectory(index.topics);
     const paths = [
       "/topics/aclgraph?view=analysis",
+      "/topics/inference-diagnosis?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
     ];
