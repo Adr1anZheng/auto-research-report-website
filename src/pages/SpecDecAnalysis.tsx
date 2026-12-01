@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { specDecProblems, specDecBaselineSources, type SpecDecEvidence, type SpecDecProblem } from "./specdec-analysis";
+import { specDecProblems, specDecBaselineSources, specDecRelevance, type SpecDecEvidence, type SpecDecProblem } from "./specdec-analysis";
+import "./aclgraph-analysis.css";
 import "./specdec-analysis.css";
 
 export type EvidenceFilter = "all" | "paper" | "pr";
@@ -22,11 +23,12 @@ export function filterSpecDecProblems(kind: EvidenceFilter, query: string) {
       ...(specDecBaselineSources[problem.id] ?? []).flatMap(source => [source.title, source.note])].join(" ");
     const evidence = problem.evidence.filter(card => {
       const haystack = [context, cardId(card), card.title, card.fullTitle, card.summary, card.problem, card.method,
-        card.outcome, card.locator, card.venue, card.repository, card.status, card.readDepth, ...(card.authors ?? [])].join(" ").toLowerCase();
+        card.outcome, card.locator, card.venue, card.repository, card.status, card.readDepth, card.platform?.label,
+        card.platform?.basis, specDecRelevance[problem.id]?.[cardId(card)], ...(card.authors ?? [])].join(" ").toLowerCase();
       return (kind === "all" || card.kind === kind) && terms.every(term => haystack.includes(term));
     });
-    return { problem, evidence };
-  }).filter(row => row.evidence.length > 0);
+    return { problem, evidence, contextMatches: terms.every(term => context.toLowerCase().includes(term)) };
+  }).filter(row => row.evidence.length > 0 || (kind === "all" && row.contextMatches));
 }
 
 function referencedParagraph(body: string, cards: SpecDecEvidence[]): ReactNode[] {
@@ -55,17 +57,28 @@ function referencedParagraph(body: string, cards: SpecDecEvidence[]): ReactNode[
   return output;
 }
 
+function displayTitle(card: SpecDecEvidence) {
+  return card.kind === "paper" ? card.fullTitle ?? card.title : card.title.replace(/^.*? · /, "");
+}
+
 function EvidenceMeta({ card }: { card: SpecDecEvidence }) {
-  return <span className="sd-card-meta">
-    <span>{card.kind === "paper" ? "论文" : "工程 PR"}</span>
-    {card.venue && <span>{card.venue}</span>}
-    {card.status && <span data-status={card.status}>{card.status}</span>}
+  return <span className="acl-summary-meta">
+    <span className={`acl-badge acl-tone-${card.kind === "paper" ? "blue" : "teal"}`}>{card.kind === "paper" ? "论文" : "PR"}</span>
+    {card.kind === "paper" ? <>
+      {card.venue && <span className="acl-badge acl-tone-gray">{card.venue}</span>}
+      {card.readDepth && <span className="acl-badge acl-tone-gray">{card.readDepth}</span>}
+    </> : <>
+      <span className="acl-summary-repository">{card.repository} #{card.number}</span>
+      {card.status && <span className={`acl-badge acl-tone-${card.status === "已合并" ? "green" : card.status === "开放" ? "blue" : "gray"}`}>{card.status}</span>}
+      {card.platform && <span className={`acl-badge acl-tone-${card.platform.label === "Ascend 仓库改动" ? "teal" : "gray"}`}>{card.platform.label}</span>}
+    </>}
   </span>;
 }
 
-function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onClose }: {
+function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onClose, position, total }: {
   entry: Entry; scope: "problem" | "all"; setScope: (value: "problem" | "all") => void;
   previous?: Entry; next?: Entry; onSelect: (entry: Entry) => void; onClose: () => void;
+  position: number; total: number;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -74,22 +87,49 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
     return () => { if (node?.open) node.close(); };
   }, []);
   const { card, problem } = entry;
+  useEffect(() => { if (dialog.current) dialog.current.scrollTop = 0; }, [card.id, problem.id]);
+  const relevance = specDecRelevance[problem.id]?.[cardId(card)];
+  const refs = card.evidenceRefs ?? [];
+  const fields: [string, string][] = card.review ? [
+    ["性能与验证结果", card.review.result], ["实验条件", card.review.conditions], ["适用限制", card.review.limits],
+  ] : [["效果与限制", card.outcome]];
+  if (card.platform) fields.push(["Ascend 适用性依据", card.platform.basis]);
   return <dialog ref={dialog} className="sd-evidence-dialog" aria-labelledby="sd-evidence-title"
     onCancel={event => { event.preventDefault(); onClose(); }}
+    onKeyDown={event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === "ArrowLeft" && previous) { event.preventDefault(); onSelect(previous); }
+      if (event.key === "ArrowRight" && next) { event.preventDefault(); onSelect(next); }
+    }}
     onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="sd-dialog-inner">
       <header className="sd-dialog-header">
-        <div><p className="sd-dialog-context">{problem.title}</p><EvidenceMeta card={card}/><h2 id="sd-evidence-title">{card.title}</h2>
-          {card.fullTitle && card.fullTitle !== card.title && <p>{card.fullTitle}</p>}
+        <div><p className="sd-dialog-context">{problem.title}</p><EvidenceMeta card={card}/><h2 id="sd-evidence-title">{displayTitle(card)}</h2>
+          {card.kind === "pr" && card.fullTitle && <p className="acl-summary-orig" lang="en">{card.fullTitle}</p>}
           {card.authors?.length ? <p className="sd-card-authors">{card.authors.join("、")}</p> : null}
         </div>
         <button type="button" onClick={onClose} aria-label="关闭证据详情">关闭 ×</button>
       </header>
       <p className="sd-dialog-summary">{card.summary}</p>
+      {relevance && <p className="sd-card-relevance"><strong>与当前问题的关系：</strong>{relevance}</p>}
       <div className="sd-card-detail">
-        {([["问题", card.problem], ["优化方法", card.method], ["收益与边界", card.outcome]] as const).map(([label, body]) =>
-          <section key={label}><h3>{label}</h3><p>{body}</p></section>)}
-        <footer><span>证据定位：{card.locator}</span>{card.checkedAt && <span>状态核查：{card.checkedAt}</span>}
+        <section className="acl-v2-section"><h3>1. 研究问题</h3><p>{card.problem}</p></section>
+        <section className="acl-v2-section"><h3>2. 优化方法</h3><div className="acl-v2-key-idea"><strong>核心机制</strong><p>{card.method}</p></div></section>
+        <section className="acl-v2-section"><h3>3. 效果与边界</h3>
+          <dl className="acl-v2-field-grid">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd><p>{value}</p></dd></div>)}</dl>
+        </section>
+        <section className="acl-v2-section" aria-label="证据出处">
+          <details className="acl-v2-evidence" open><summary>证据出处（{refs.length} 条）</summary>
+            <ol>{refs.map((ref, i) => <li key={i}>
+              <div className="acl-evidence-heading"><strong>{ref.section}</strong><span className="acl-badge acl-tone-gray">{ref.kind}</span>
+                <a href={ref.sourceUrl} target="_blank" rel="noreferrer">核查原文 ↗</a></div>
+              {ref.kind === "原文摘录" ? <blockquote><p>{ref.excerpt}</p></blockquote> : <p>{ref.excerpt}</p>}
+            </li>)}</ol>
+          </details>
+        </section>
+        <footer><span>原始证据定位：{card.locator}</span>{card.checkedAt && <span>PR 状态核查：{card.checkedAt}</span>}
+          {card.mergedAt && <span>合入时间：{card.mergedAt}</span>}
+          {card.sourceRevision && <span>核查时 PR head：<code>{card.sourceRevision}</code></span>}
           <a href={card.href} target="_blank" rel="noreferrer">查看原始来源 ↗</a>
         </footer>
       </div>
@@ -97,6 +137,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
         <div role="group" aria-label="阅读范围">
           <button type="button" aria-pressed={scope === "problem"} onClick={() => setScope("problem")}>当前问题</button>
           <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}>全专题</button>
+          <span role="status" className="sd-dialog-position">{position + 1} / {total}{scope === "all" ? " 次关联" : " 张卡片"}</span>
         </div>
         <div><button type="button" disabled={!previous} onClick={() => previous && onSelect(previous)}>← 上一张</button>
           <button type="button" disabled={!next} onClick={() => next && onSelect(next)}>下一张 →</button></div>
@@ -142,14 +183,19 @@ export default function SpecDecAnalysis() {
     window.requestAnimationFrame(() => document.getElementById("sd-problem-" + problem.id)?.scrollIntoView({ block: "start" }));
   }
 
-  return <article className="specdec-analysis">
+  return <article className="specdec-analysis acl-analysis">
     <header className="sd-analysis-intro">
-      <p className="specdec-guide-eyebrow">PROBLEM-DRIVEN RESEARCH</p>
-      <h2>从推测解码的真实系统瓶颈寻找研究机会</h2>
-      <p>围绕候选生成、验证、状态管理与服务负载，分析已有方法的适用范围及仍待解决的系统问题。</p>
-      <p className="sd-analysis-count">{specDecProblems.length} 个研究问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联 · 2026-11-30</p>
+      <p className="specdec-guide-eyebrow">PROBLEM-DRIVEN ANALYSIS</p>
+      <h2>推测解码的关键技术问题与进展</h2>
+      <p>覆盖草稿生成、目标验证与状态提交，以及贯穿执行循环的服务调度、硬件效率与性能评测。先理解已有解决方案，再判断其适用边界与后续机会。</p>
+      <p className="sd-analysis-count">{specDecProblems.length} 个技术问题 · {paperCount} 篇独立论文 · {prCount} 条独立 PR · {allEntries.length} 次资源关联 · 2026-12-01</p>
     </header>
-    <nav className="sd-analysis-jump" aria-label="研究问题导航">{specDecProblems.map((problem, index) =>
+    <div className="sd-scope-map" aria-label="推测解码技术问题定位">
+      <div><strong>服务调度与运行模式</strong><span>动态预算 · 投机启停 · 容量与评测</span></div>
+      <div className="sd-scope-stages"><div><strong>Draft</strong><span>草稿训练 · 历史信息</span></div><span aria-hidden="true">→</span><div><strong>Verify</strong><span>候选树 · 采样正确性</span></div><span aria-hidden="true">→</span><div><strong>Commit</strong><span>KV · 递推状态</span></div></div>
+      <div><strong>设备与分布式执行</strong><span>关键路径 · 算子协同 · 多卡通信</span></div>
+    </div>
+    <nav className="sd-analysis-jump" aria-label="技术问题导航">{specDecProblems.map((problem, index) =>
       <button key={problem.id} type="button" aria-current={problemId === problem.id ? "location" : undefined} onClick={() => jump(problem)}>{String(index + 1).padStart(2, "0")} · {problem.title}</button>)}</nav>
     <div className="sd-analysis-filter">
       <div role="group" aria-label="证据类型">{(["all", "paper", "pr"] as const).map(value =>
@@ -161,7 +207,7 @@ export default function SpecDecAnalysis() {
     {rows.length === 0 && <button type="button" onClick={() => { setKind("all"); setQuery(""); }}>没有匹配结果，重置筛选</button>}
     {rows.map(({ problem, evidence }) => <section key={problem.id} id={"sd-problem-" + problem.id} className="sd-analysis-problem" aria-labelledby={"sd-heading-" + problem.id}>
       <h2 id={"sd-heading-" + problem.id}><span>{String(specDecProblems.indexOf(problem) + 1).padStart(2, "0")}</span> {problem.title}</h2>
-      <div className="sd-analysis-gap">{([["背景（痛点与场景）", problem.background], ["相关工作与现有局限", problem.limitations], ["研究机会", problem.opportunity]] as const).map(([title, body], index) =>
+      <div className="sd-analysis-gap">{([["背景（痛点与场景）", problem.background], ["现有工作与进展", problem.limitations], ["研究机会", problem.opportunity]] as const).map(([title, body], index) =>
         <div key={title}><p className="specdec-guide-eyebrow">0{index + 1}</p><h3>{title}</h3>{body.split("\n\n").map((paragraph, i) => <p key={i}>{referencedParagraph(paragraph, problem.evidence)}</p>)}</div>)}</div>
       {problem.id === "history" && <p><Link to="/group-mods/diffspec?view=compare">相关 MOD：DiffSpec ↗</Link></p>}
       <details className="sd-baselines"><summary>官方文档与公开实现（{specDecBaselineSources[problem.id]?.length ?? 0}）</summary>
@@ -172,10 +218,11 @@ export default function SpecDecAnalysis() {
         return group.length > 0 && <div key={value} className="sd-analysis-evidence">
           <h3>{value === "paper" ? "相关论文" : "社区工程 PR"} · {group.length}</h3>
           <div className="sd-analysis-cards">{group.map(card => <article key={cardId(card)} className="sd-evidence-card">
-            <button type="button" className="sd-evidence-open" aria-haspopup="dialog" onClick={() => selectEntry({ problem, card })}>
-              <EvidenceMeta card={card}/><strong>{card.title}</strong>
-              {card.authors?.length ? <span className="sd-card-authors">{card.authors.slice(0, 3).join("、")}{card.authors.length > 3 ? " 等" : ""}</span> : null}
-              <span>{card.summary}</span><span className="sd-card-open-label">完整分析 ↗</span>
+            <button type="button" className={`acl-summary-card acl-summary-${card.kind}`} aria-haspopup="dialog" onClick={() => selectEntry({ problem, card })}>
+              <EvidenceMeta card={card}/><span className="acl-summary-title">{displayTitle(card)}</span>
+              {card.kind === "pr" && card.fullTitle && <span className="acl-summary-orig" lang="en">{card.fullTitle}</span>}
+              {card.authors?.length ? <span className="acl-summary-authors">{card.authors.slice(0, 3).join("、")}{card.authors.length > 3 ? " 等" : ""}</span> : null}
+              <p className="acl-summary-hook">{specDecRelevance[problem.id]?.[cardId(card)] ?? card.summary}</p><span className="acl-summary-open">查看完整分析 ↗</span>
             </button>
             <a href={card.href} target="_blank" rel="noreferrer" className="sd-card-source">原始来源 ↗</a>
           </article>)}</div>
@@ -183,6 +230,6 @@ export default function SpecDecAnalysis() {
       })}
     </section>)}
     <footer className="sd-analysis-archive"><Link to={{search:"view=paper"}}>学术综述</Link><Link to={{search:"view=report"}}>社区报告档案</Link></footer>
-    {active && <EvidenceDialog entry={active} scope={scope} setScope={setScope} previous={sequence[position - 1]} next={sequence[position + 1]} onSelect={selectEntry} onClose={closeEntry}/>}
+    {active && <EvidenceDialog entry={active} scope={scope} setScope={setScope} position={position} total={sequence.length} previous={sequence[position - 1]} next={sequence[position + 1]} onSelect={selectEntry} onClose={closeEntry}/>}
   </article>;
 }
