@@ -2595,6 +2595,93 @@ def test_transient_503_circuit_threshold_cooldown_half_open_and_recovery(clock):
     assert [p["model"] for p in calls] == ["jev-1.14"] * 4
 
 
+@pytest.mark.parametrize(
+    "error",
+    (
+        SystemOneValidationError("input_limit_exceeded"),
+        ZdrPolicyViolationError("zdr_policy_violation"),
+        SystemOneConfigError("invalid_timeout"),
+    ),
+    ids=lambda error: error.code,
+)
+@pytest.mark.parametrize("legacy", (False, True), ids=("explicit", "legacy"))
+def test_m122_local_failure_releases_half_open_probe_and_ignores_stale_tokens(clock, error, legacy):
+    breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=10, clock=clock)
+    upstream = SystemOneHTTPError("http_error", http_status=503)
+    original = breaker.acquire()
+    breaker.record_failure(upstream, token=original)
+    breaker.record_failure(upstream, token=original)
+    assert breaker.state == "open" and breaker.acquire() is None
+    opened_at = breaker._opened_at
+    clock.advance(11)
+    if legacy:
+        assert breaker.allow_request()
+        probe = breaker._legacy_token.get()
+    else:
+        probe = breaker.acquire()
+    assert probe is not None and breaker.state == "half_open"
+    assert breaker.acquire() is None
+
+    assert error.delivery_state == "not_sent"
+    breaker.record_failure(error, token=None if legacy else probe)
+    assert breaker.state == "open" and breaker._failures == 2
+    assert breaker._opened_at == opened_at and breaker.last_error_code == "http_error"
+    fresh = breaker.acquire()
+    assert fresh is not None and fresh != probe and breaker.state == "half_open"
+    for stale in (original, probe):
+        breaker.record_failure(error, token=stale)
+        assert breaker.state == "half_open" and breaker.acquire() is None
+    if legacy:
+        breaker.record_failure(error)  # The task-local legacy token is also stale.
+        assert breaker.state == "half_open" and breaker.acquire() is None
+    assert breaker._failures == 2 and breaker._opened_at == opened_at
+    assert breaker.last_error_code == "http_error"
+    breaker.record_success(token=fresh)
+    assert breaker.state == "closed" and breaker._failures == 0
+    assert breaker.last_error_code is None
+
+
+def test_m122_engine_local_half_open_validation_failure_allows_immediate_recovery(clock):
+    tree = make_tree()
+    breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=10, clock=clock)
+    oracle = DecisionOracle()
+    states = []
+
+    def handler(request):
+        states.append(breaker.state)
+        if len(states) <= 2:
+            return wire_response({"error": PRIVATE_ERROR}, status=503)
+        return oracle(request)
+
+    async def run():
+        async with AsyncSystemOneDecisionClient(
+            API_KEY, transport=httpx.MockTransport(handler)
+        ) as client:
+            async with make_engine(tree, client, clock, circuit_breaker=breaker) as engine:
+                for _ in range(2):
+                    assert (await engine.retrieve("needle")).degrade_reason == "http_error"
+                assert breaker.state == "open"
+                assert (await engine.retrieve("needle")).degrade_reason == "circuit_open"
+                opened_at = breaker._opened_at
+                clock.advance(11)
+                local = await engine.retrieve("needle", conversation_context="a" * 65_000)
+                assert local.mode == "fts5_fallback" and local.degraded
+                assert local.degrade_reason == "input_limit_exceeded" and local.hits
+                assert any(step.error_code == "input_limit_exceeded" for step in local.trace)
+                assert sum(step.requests for step in local.trace) == 0 and len(states) == 2
+                assert breaker.state == "open" and breaker._failures == 2
+                assert breaker._opened_at == opened_at
+                assert breaker.last_error_code == "http_error"
+                recovered = await engine.retrieve("needle")
+                assert recovered.mode == "decision_rag" and not recovered.degraded
+                assert recovered.hits and breaker.state == "closed"
+                assert breaker.last_error_code is None and breaker._failures == 0
+
+    asyncio.run(run())
+    assert states == ["closed", "closed", "half_open"]
+    assert len(oracle.payloads) == 1
+
+
 def test_circuit_allows_only_one_probe_ignores_late_success_and_reopens_on_failure(clock):
     breaker = CircuitBreaker(failure_threshold=1, cooldown_seconds=5, clock=clock)
     error = SystemOneHTTPError(
@@ -3321,7 +3408,7 @@ def test_m4_fatal_upstream_denials_open_immediately(clock, error):
     ids=lambda error: error.code,
 )
 @pytest.mark.parametrize("state", ("closed", "half_open"))
-def test_m4_local_errors_neither_open_nor_reset_availability_breaker(clock, error, state):
+def test_m4_local_errors_preserve_availability_failure_count(clock, error, state):
     breaker = CircuitBreaker(failure_threshold=2, cooldown_seconds=1, clock=clock)
     token = breaker.acquire()
     upstream = SystemOneTransportError("read_timeout", delivery_state="sent_unknown")
@@ -3332,8 +3419,12 @@ def test_m4_local_errors_neither_open_nor_reset_availability_breaker(clock, erro
         token = breaker.acquire()
     failures = breaker._failures
     breaker.record_failure(error, token=token)
-    assert breaker.state == state and breaker._failures == failures
+    expected_state = "open" if state == "half_open" and error.code != "circuit_open" else state
+    assert breaker.state == expected_state and breaker._failures == failures
     assert breaker.last_error_code == "read_timeout"
+    if expected_state == "open":
+        token = breaker.acquire()
+        assert token is not None
     breaker.record_success(token=token)
     assert breaker.state == "closed" and breaker._failures == 0
 

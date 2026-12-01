@@ -503,6 +503,7 @@ class CircuitBreaker:
             if not self._current(token) or error.code == "circuit_open":
                 return
             if isinstance(error, (ZdrPolicyViolationError, SystemOneConfigError)):
+                self._state = "open" if self._state == "half_open" else self._state
                 return
             immediate = (
                 error.region_restricted
@@ -515,6 +516,7 @@ class CircuitBreaker:
                 or error.http_status is not None
             )
             if not upstream_failure:
+                self._state = "open" if self._state == "half_open" else self._state
                 return
             self.last_error_code = error.code
             # Retry eligibility describes delivery safety, not availability.
