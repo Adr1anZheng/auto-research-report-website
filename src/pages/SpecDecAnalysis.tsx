@@ -71,7 +71,7 @@ function EvidenceMeta({ card }: { card: SpecDecEvidence }) {
     </> : <>
       <span className="acl-summary-repository">{card.repository} #{card.number}</span>
       {card.status && <span className={`acl-badge acl-tone-${card.status === "已合并" ? "green" : card.status === "开放" ? "blue" : "gray"}`}>{card.status}</span>}
-      {card.platform && <span className={`acl-badge acl-tone-${card.platform.label === "Ascend 仓库改动" ? "teal" : "gray"}`}>{card.platform.label}</span>}
+      {card.platform && <span className={`acl-badge acl-tone-${card.repository === "vllm-project/vllm-ascend" ? "teal" : "gray"}`}>{card.platform.label}</span>}
     </>}
   </span>;
 }
@@ -124,7 +124,7 @@ function EvidenceDialog({ entry, scope, setScope, previous, next, onSelect, onCl
           <details className="acl-v2-evidence" open><summary>证据出处（{refs.length} 条）</summary>
             <ol>{refs.map((ref, i) => <li key={i}>
               <div className="acl-evidence-heading"><strong>{ref.section}</strong><span className="acl-badge acl-tone-gray">{ref.kind}</span>
-                <a href={ref.sourceUrl} target="_blank" rel="noreferrer">核查原文 ↗</a></div>
+                <a href={ref.sourceUrl} target="_blank" rel="noreferrer">{ref.kind === "原文摘要镜像" ? "查看摘要镜像 ↗" : "核查原文 ↗"}</a></div>
               {ref.kind === "原文摘录" ? <blockquote><p>{ref.excerpt}</p></blockquote> : <p>{ref.excerpt}</p>}
             </li>)}</ol>
           </details>
@@ -224,7 +224,7 @@ export default function SpecDecAnalysis() {
               <EvidenceMeta card={card}/><span className="acl-summary-title">{displayTitle(card)}</span>
               {card.kind === "pr" && card.fullTitle && <span className="acl-summary-orig" lang="en">{card.fullTitle}</span>}
               {card.authors?.length ? <span className="acl-summary-authors">{card.authors.slice(0, 3).join("、")}{card.authors.length > 3 ? " 等" : ""}</span> : null}
-              <p className="acl-summary-hook">{specDecRelevance[problem.id]?.[cardId(card)] ?? card.summary}</p><span className="acl-summary-open">查看完整分析 ↗</span>
+              <span className="acl-summary-hook">{card.kind === "pr" ? card.summary : specDecRelevance[problem.id]?.[cardId(card)] ?? card.summary}</span><span className="acl-summary-open">查看完整分析 ↗</span>
             </button>
             <a href={card.href} target="_blank" rel="noreferrer" className="sd-card-source">原始来源 ↗</a>
           </article>)}</div>
