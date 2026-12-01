@@ -87,11 +87,11 @@ export const specDecEvidence = {
     "kind": "paper",
     "title": "Expert Bytes / Best Draft Length",
     "href": "https://arxiv.org/abs/2610.34440v1",
-    "summary": "从专家权重字节与内核带宽解释 MoE 最优草稿长度。",
+    "summary": "分离专家请求字节与实际内核带宽，推导投机收益阈值及最优长度。",
     "problem": "MoE 验证扩大 token 行数时可能访问更多不同专家；最优草稿长度不能只由接受率推导。",
-    "method": "将激活专家的去重权重字节、每专家行数与 grouped kernel 有效带宽联系起来，分析草稿长度对权重复用和验证时间的影响。",
-    "outcome": "作者在 llama.cpp Metal/CUDA 和 MLX-LM 中测量去重与逐槽专家 kernel：去重路径有效带宽比为0.32–0.75，通常需5–8行才有优势，也可能始终无收益。12种配置的交叉点有10种预测误差不超过1行；多数预测在测量后计算，不能据此保证在线预测精度。逻辑字节不等同 HBM 实测流量。",
-    "locator": "arXiv v1 · Abstract、专家字节与带宽模型",
+    "method": "以路由记录计算专家请求字节，以独立 kernel benchmark 测有效带宽，建立整步成本 V(K)。在几何接受率 a 下，以 (1+a+…+a^K)/V(K) 选择草稿长度。",
+    "outcome": "12种引擎/模型/深度配置中10种交叉点误差≤1行（事后拟合）；DeepSeek-V2-Lite CUDA 事前测时在22种接受率下最优K误差≤1，最坏吞吐损失2.9%/4.1%（深度512/4096）。 Metal 未校准非专家代价时吞吐损失最高22.5%；模型间带宽不可直接迁移，真实drafter、非几何接受和batch>1待验证。Lean只覆盖部分结果，代码/数据需向作者索取。",
+    "locator": "§§1–3.1, Eqs.(5–7)；§§3.2–3.5, Eq.(8), Appendix B.3；§§4.1–4.4, Table 4, §5",
     "venue": "arXiv 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -99,27 +99,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "Speculative Decoding for Mixture-of-Experts Models: Expert Bytes, Kernel Bandwidth and the Best Draft Length",
     "review": {
-      "result": "去重路径有效带宽比0.32–0.75，通常需5–8行才有优势，也可能始终无收益；12种配置中10种交叉点预测误差≤1行。",
-      "conditions": "llama.cpp Metal/CUDA和MLX-LM，去重与逐槽专家kernel。",
-      "limits": "多数预测在测量后计算；不保证在线预测精度；逻辑字节不等于实测HBM流量。"
+      "result": "12种引擎/模型/深度配置中10种交叉点误差≤1行（事后拟合）；DeepSeek-V2-Lite CUDA 事前测时在22种接受率下最优K误差≤1，最坏吞吐损失2.9%/4.1%（深度512/4096）。",
+      "conditions": "M4 Max Metal/MLX-LM、RTX4070 Ti SUPER llama.cpp CUDA；量化MoE、batch1，WikiText-103 trace；主实验用低开销oracle draft模拟接受率。",
+      "limits": "Metal 未校准非专家代价时吞吐损失最高22.5%；模型间带宽不可直接迁移，真实drafter、非几何接受和batch>1待验证。Lean只覆盖部分结果，代码/数据需向作者索取。"
     },
     "evidenceRefs": [
       {
-        "section": "arXiv v1 · Abstract、专家字节与带宽模型",
-        "sourceUrl": "https://arxiv.org/abs/2610.34440v1",
-        "excerpt": "作者在 llama.cpp Metal/CUDA 和 MLX-LM 中测量去重与逐槽专家 kernel：去重路径有效带宽比为0.32–0.75，通常需5–8行才有优势，也可能始终无收益。12种配置的交叉点有10种预测误差不超过1行；多数预测在测量后计算，不能据此保证在线预测精度。逻辑字节不等同 HBM 实测流量。",
-        "kind": "已有解读摘要"
-      },
-      {
-        "section": "§2 · Effective bandwidth, Eq.(4), Table 1",
-        "excerpt": "定义去重字节比例 u 与有效带宽比 r；仅在 u<r 时去重内核的字节传输项更小。n=2 时 r=0.37–0.75，n=8 时0.32–0.59。",
-        "sourceUrl": "https://arxiv.org/abs/2610.34440",
+        "section": "§§1–3.1, Eqs.(5–7)",
+        "excerpt": "去重收益取决于请求字节比与带宽比；实测 r=0.32–0.75。",
+        "sourceUrl": "https://arxiv.org/pdf/2610.34440v1",
         "kind": "原文数据摘要"
       },
       {
-        "section": "Abstract",
-        "excerpt": "10/12配置的交叉点误差≤1个pass size（事后拟合）；DeepSeek-V2-Lite CUDA前置标定在22个接受率下预测最佳长度误差≤1。",
-        "sourceUrl": "https://arxiv.org/abs/2610.34440",
+        "section": "§§3.2–3.5, Eq.(8), Appendix B.3",
+        "excerpt": "整步成本不等式、单调阶梯及误差界；相邻长度判据需附加条件。",
+        "sourceUrl": "https://arxiv.org/pdf/2610.34440v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§§4.1–4.4, Table 4, §5",
+        "excerpt": "事后交叉点10/12；事前CUDA 22/22，Metal非专家代价未校准时最大损失22.5%。",
+        "sourceUrl": "https://arxiv.org/pdf/2610.34440v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -128,23 +128,23 @@ export const specDecEvidence = {
       "impact": "额外验证行扩大专家权重访问集合，字节与带宽共同决定验证时间。",
       "designs": [
         {
-          "title": "去重权重字节",
-          "mechanism": "按被访问专家集合估计权重读取"
+          "title": "专家复用的实际价值",
+          "mechanism": "同等固定成本下，去重字节比 u 必须小于有效带宽比 r 才减少时延；per-slot 的重复请求可能命中片上缓存，不能按专家数量直接估算 HBM 流量。"
         },
         {
-          "title": "内核带宽",
-          "mechanism": "以每专家行数与 kernel 有效带宽描述成本交叉。"
+          "title": "投机收益与最优长度",
+          "mechanism": "额外整步代价 V(K)−V(0) 必须小于期望接受草稿数乘 V(0)。当 V 固定且接受为几何分布时，最优 K 随 a 单调阶梯变化；只有递增凸代价等条件下才能仅比较相邻 K。"
         },
         {
-          "title": "去重收益判据",
-          "mechanism": "忽略固定项差异时，去重的请求字节比 u 必须小于有效带宽比 r；不能以专家复用率直接推导节省时间。"
+          "title": "独立标定与误差",
+          "mechanism": "分离去重/逐槽 kernel 的带宽、非专家固定项和 draft/host 成本，用路由 trace 预测交叉点；推导带宽误差对速度及长度选择的影响。"
         }
       ],
       "engineering": "可作为 MoE 成本模型设计参照；Metal/CUDA/MLX 测量不可直接替代 Ascend 实测。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "原文摘要及§2成本模型；本轮正文重开受阻，保留既有章节与实验记录，待全文再验收"
+      "level": "arXiv v1 正文 §§1–5、Table 4、Appendices B/D/E"
     }
   },
   "paper:DSpark": {
@@ -441,11 +441,11 @@ export const specDecEvidence = {
     "kind": "paper",
     "title": "HybridSpec",
     "href": "https://arxiv.org/abs/2611.04055v1",
-    "summary": "利用模型架构和早期路由信息决定验证长度。",
+    "summary": "首层路由修正、GPU 条件图和并行 GDN 提交联合缩短验证。",
     "problem": "GDN+MoE 目标中，宽验证既增加专家权重访问，又需要保存或恢复递推状态，统一固定长度不一定经济。",
-    "method": "使用初始 GDN/路由处理预选长度及可能新增位置，用首层路由修正后续验证成本；保留紧凑逐位置递推因子，接受后重建有效状态。",
-    "outcome": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同 DFlash，1.37→1.83× AR；近似轮次 23.0→16.3 ms、每轮输出 4.79→4.57。收益包含预算和恢复，不能直接相加；四客户端实验采用统一验证长度。",
-    "locator": "§§3.2–4.4、Tables 1/3、Appendix E.7",
+    "method": "按校准的前缀接受概率与目标成本选择名义验证宽度 w0，在首个 MoE router 前多执行一行，根据实际路由决定是否保留；conditional graph 选择后续宽度，GDN 用分块三角求解和紧凑因子重建接受状态。",
+    "outcome": "三模型相对AR 1.88/1.83/1.75×。Qwen3.6消融：固定宽度7为1.54×、nominal-only 1.73×、默认GDN 1.74×、DFlash 1.37×；四客户端497 vs DFlash451 tok/s（+10%）。 ρ是固定trace近似，首层/后续新增专家相关性0.49–0.52；长度消融含两阶段与路由。精确算术正确性要求prefix不受后续行影响（无容量限制MoE）、point-mass规则；不是通用p/q拒绝采样证明。",
+    "locator": "§3.1–3.3, Eqs.(4–6), Appendix A.2；§3.4, Appendix C.2 Propositions 1–2；§4.3 Table 3, Appendix D.2/E.7",
     "venue": "arXiv 2026",
     "readDepth": "论文机制与实验",
     "authors": [
@@ -456,33 +456,27 @@ export const specDecEvidence = {
     ],
     "fullTitle": "HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models",
     "review": {
-      "result": "三模型相对AR：HybridSpec 1.88/1.83/1.75×，DFlash 1.45/1.37/1.32×；Qwen3.6消融固定长度7 1.54×、仅nominal routing 1.73×、默认GDN kernel 1.74×。",
-      "conditions": "Qwen3.5-35B-A3B / Qwen3.6-35B-A3B / Qwen3.5-122B-A10B，单请求greedy，SPEED-Bench七类任务，post-prefill decode吞吐；Table 3为Qwen3.6。",
-      "limits": "长度消融同时移除两阶段验证和路由修正；各项增益不可相加。四客户端采用统一验证长度；非动态高并发收益。"
+      "result": "三模型相对AR 1.88/1.83/1.75×。Qwen3.6消融：固定宽度7为1.54×、nominal-only 1.73×、默认GDN 1.74×、DFlash 1.37×；四客户端497 vs DFlash451 tok/s（+10%）。",
+      "conditions": "SGLang、单请求greedy为主，SPEED-Bench；Qwen3.6-35B-A3B A100；四客户端单一共享宽度，独立标定。",
+      "limits": "ρ是固定trace近似，首层/后续新增专家相关性0.49–0.52；长度消融含两阶段与路由。精确算术正确性要求prefix不受后续行影响（无容量限制MoE）、point-mass规则；不是通用p/q拒绝采样证明。"
     },
     "evidenceRefs": [
       {
-        "section": "§§3.2–4.4、Tables 1/3、Appendix E.7",
-        "sourceUrl": "https://arxiv.org/abs/2611.04055v1",
-        "excerpt": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同 DFlash，1.37→1.83× AR；近似轮次 23.0→16.3 ms、每轮输出 4.79→4.57。收益包含预算和恢复，不能直接相加；四客户端实验采用统一验证长度。",
-        "kind": "已有解读摘要"
-      },
-      {
-        "section": "Abstract / Fig.1",
-        "excerpt": "Qwen3.6-35B-A3B 验证长度4→16，验证时间+71%；Dense Qwen3-4B +4–6%。首个MoE router前多处理一枚候选，之后按路由修正决定是否继续。",
-        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "section": "§3.1–3.3, Eqs.(4–6), Appendix A.2",
+        "excerpt": "G−ρC、首router探测额外一行与conditional graph；rho和cost固定校准。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.04055v1",
         "kind": "原文数据摘要"
       },
       {
-        "section": "§4.2 Table 1",
-        "excerpt": "三个模型相对AR：DFlash 1.45/1.37/1.32×，EVICT 1.59/1.51/1.65×，HybridSpec 1.88/1.83/1.75×。单请求greedy、七类任务的平均SR。",
-        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "section": "§3.4, Appendix C.2 Propositions 1–2",
+        "excerpt": "三角求解、接受状态重建；greedy/point-mass证明及前缀因果、无专家容量限制假设。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.04055v1",
         "kind": "原文数据摘要"
       },
       {
-        "section": "§4.3 Table 3",
-        "excerpt": "Qwen3.6-35B-A3B：完整1.83×；固定长度7为1.54×、仅nominal routing 1.73×、默认SGLang GDN kernel 1.74×、vanilla DFlash 1.37×；长度选择消融同时去掉两阶段和路由修正。",
-        "sourceUrl": "https://arxiv.org/abs/2611.04055",
+        "section": "§4.3 Table 3, Appendix D.2/E.7",
+        "excerpt": "1.83× vs各消融；ReplaySSM tuned B1对照后局部仍1.16–2.42×；四客户端497/451 tok/s。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.04055v1",
         "kind": "原文数据摘要"
       }
     ],
@@ -491,19 +485,23 @@ export const specDecEvidence = {
       "impact": "验证变宽同时增加专家访问和递推状态维护代价。",
       "designs": [
         {
-          "title": "路由感知",
-          "mechanism": "使用前段 GDN/路由信息修正后续验证成本"
+          "title": "Pooled throughput 选择器",
+          "mechanism": "最大化 G−ρC 而非逐轮 G/C；ρ在独立 calibration trace 上估计，推理时以校准置信度和entropy得到前缀概率，固定参数。"
         },
         {
-          "title": "状态因子",
-          "mechanism": "保存紧凑逐位置因子并在接受后重建状态。"
+          "title": "两阶段验证",
+          "mechanism": "Stage0执行w0+1至首router（不执行专家）；新增expert数估计后续层代价，边际接受收益超过ρ乘新增代价才保留一行。Stage1复用保留hidden states，不重跑Stage0；两级conditional CUDA graph免CPU读回。"
+        },
+        {
+          "title": "GDN与正确性",
+          "mechanism": "按三角系统并行计算输出，保留z/k/g等因子，一次kernel重建各层接受状态。非终止轮提交anchor及A个草稿、输出A个草稿与新anchor；随机验证用point-mass，避免读候选路由后筛选随机q产生偏差。"
         }
       ],
       "engineering": "对应混合模型的成本和状态契约；与现有引擎的 RecoverSSM 接口需单独匹配。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "原文摘要、方法与Tables 1–3；本轮正文重开受阻，保留既有章节与实验记录，待全文再验收"
+      "level": "arXiv v1 正文 §§2–4、Appendices A–E（正确性、校准及批量）"
     }
   },
   "vllm#66612": {
@@ -2091,12 +2089,6 @@ export const specDecEvidence = {
     },
     "evidenceRefs": [
       {
-        "section": "§§5.2–5.7；作者 dspark-markov-walk README",
-        "sourceUrl": "https://arxiv.org/abs/2611.00506v1",
-        "excerpt": "作者§5.2/5.3报告SGLang client throughput Qwen3-4B最高+12.3%、8B +8.6%，H100 B1 Markov walk最高11.6×（不同分母）。融合与驻留分开消融；大词表部分驻留、INT8提议概率和寄存器溢出影响收益；公开集成补丁依赖非公开fork。",
-        "kind": "已有解读摘要"
-      },
-      {
         "section": "§2.2 / Eqs.(1–4)",
         "excerpt": "固定V×r投影在每步复用，依赖只由小状态传递；低batch算术强度约2B/p。",
         "sourceUrl": "https://arxiv.org/html/2611.00506v1",
@@ -2479,12 +2471,6 @@ export const specDecEvidence = {
     },
     "evidenceRefs": [
       {
-        "section": "§6、Figs.8–9",
-        "sourceUrl": "https://doi.org/10.1145/3767295.3769315",
-        "excerpt": "Llama-3.1-70B、4×A100、Llama-3.2-1B 草稿、混合 TPOT SLO，作者相对最佳所测基线最高1.9× TPOT 达标 goodput。该口径不含 TTFT 约束，不能与普通吞吐直接比较。",
-        "kind": "已有解读摘要"
-      },
-      {
         "section": "预印本 §6.1 Metrics",
         "excerpt": "goodput定义为达到各自平均TPOT SLO的请求产生的tokens/s；请求比例与到达率可改变收益。",
         "sourceUrl": "https://arxiv.org/abs/2501.12162",
@@ -2699,12 +2685,6 @@ export const specDecEvidence = {
       "limits": "oracle依赖完美方法及接受长度预测，忽略EAGLE草稿KV恢复代价，不是可部署实测收益。；链/树使用不同attention backend；单模型单任务不可外推。"
     },
     "evidenceRefs": [
-      {
-        "section": "arXiv v2 §§3–8，尤其 §8.1–8.2、Figs.10–12",
-        "sourceUrl": "https://arxiv.org/abs/2601.11580v2",
-        "excerpt": "Llama3.1-8B、InstructCoder、batch1，n-gram 最佳固定 K=5 约 2.1× AR，已知接受长度的 oracle 约 2.75×；Oracle_Combine 理想组合最多再获 2.2×，但依赖完美方法与接受长度预测，且忽略恢复 EAGLE 草稿 KV 的代价，不是实测可部署增益。",
-        "kind": "已有解读摘要"
-      },
       {
         "section": "§8.2 Fig.12",
         "excerpt": "Oracle_Combine 每位置先知选择EAGLE或n-gram中接受跨度较长者，再使用真实接受长度作为提议长度；相对最佳固定策略最高额外2.2×。InstructCoder空间最大，GSM8K组合收益很小。",
@@ -3274,42 +3254,49 @@ export const specDecEvidence = {
   "paper:DForkTree": {
     "kind": "paper",
     "title": "DForkTree",
-    "href": "https://arxiv.org/abs/2611.12356v1",
-    "summary": "纠正块草稿分叉后的条件失配。",
+    "href": "https://arxiv.org/abs/2611.12356v2",
+    "summary": "以分支历史 PMI 修正块草稿边缘分数，并在 GPU 构造固定预算树。",
     "problem": "块并行预测的边缘分数在偏离主链时不再对应实际分支前缀。",
-    "method": "用目标历史 n-gram PMI 修正分叉分数，GPU 组织固定节点预算的树；专用 GDN/卷积树验证维护祖先状态。",
-    "outcome": "Qwen3.5-4B/9B batch1，作者报告比DFlash最高+41.5%、DDTree +15.1%，主表块长度不同。匹配64节点/23位置消融：仅边缘分数515、完整方法554 tok/s、单权重PMI 550，分叉权重增量尚不显著。树构建免额外训练，不代表DFlash无训练。",
-    "locator": "v1 §§4–5、Tables 1–2",
+    "method": "离线统计 target 生成文本的 n-gram，以实际分支前缀的 PMI 重加权逐位置候选并保留尾部概率；逐深度 GPU top-W 搜索取得固定候选集合内的代理最优树。各树方法共用闭式 GDN verifier。",
+    "outcome": "32节点主表Qwen3.5-4B/9B平均4.07/4.75× AR。固定64节点/23位置：marginal515、bigram PMI543、trigram单权重550、fork-aware554 tok/s；0.7%差异置信区间含零。相对DDTree多接受0.60 token/轮，其中96%来自分叉及之后。 最优性限代理分数和top-M集合；链DFlash使用native verifier，端到端差异包含verifier。未测高并发；greedy逐token一致率约1/3（native DFlash亦如此），随机采样检查不等于任意验证规则证明。",
+    "locator": "§3 Fig.2；§4.1–4.4, Eqs.(2–4), Proposition 4.3；§§5.1–5.4, Tables 1–2, Appendix B；Appendices A/B/I",
     "venue": "arXiv 2026",
     "readDepth": "论文机制与实验",
     "authors": [
       "Zhicheng Zheng",
       "Cheng Zhang",
-      "Chenkai Tang"
+      "Chenkai Tang",
+      "Tianxiang Zhao"
     ],
     "fullTitle": "DForkTree: Accelerating Speculative Decoding with Fork-Aware Block Diffusion Draft Trees",
     "review": {
-      "result": "相对DFlash最高+41.5%、DDTree +15.1%；匹配预算消融：边缘分数515、完整554、单权重PMI 550 tok/s。",
-      "conditions": "Qwen3.5-4B/9B、batch1；消融64节点/23位置。",
-      "limits": "主表块长度不同；分叉权重增量尚不显著；免额外训练不等于DFlash无训练。"
+      "result": "32节点主表Qwen3.5-4B/9B平均4.07/4.75× AR。固定64节点/23位置：marginal515、bigram PMI543、trigram单权重550、fork-aware554 tok/s；0.7%差异置信区间含零。相对DDTree多接受0.60 token/轮，其中96%来自分叉及之后。",
+      "conditions": "SGLang0.5.22，RTX5090，batch1，BF16 Qwen3.5-4B/9B，848 prompts、最多2048输出；主表树基线块16、本法24；训练外统计100K目标响应，9B复用4B计数。",
+      "limits": "最优性限代理分数和top-M集合；链DFlash使用native verifier，端到端差异包含verifier。未测高并发；greedy逐token一致率约1/3（native DFlash亦如此），随机采样检查不等于任意验证规则证明。"
     },
     "evidenceRefs": [
       {
-        "section": "v1 §§4–5、Tables 1–2",
-        "sourceUrl": "https://arxiv.org/abs/2611.12356v1",
-        "excerpt": "Qwen3.5-4B/9B batch1，作者报告比DFlash最高+41.5%、DDTree +15.1%，主表块长度不同。匹配64节点/23位置消融：仅边缘分数515、完整方法554 tok/s、单权重PMI 550，分叉权重增量尚不显著。树构建免额外训练，不代表DFlash无训练。",
-        "kind": "已有解读摘要"
-      },
-      {
-        "section": "Abstract",
-        "excerpt": "离开主链后top-1准确率89%→18%；在分叉token上重跑草稿通常正确，提示条件前缀失配。",
-        "sourceUrl": "https://arxiv.org/abs/2611.12356",
+        "section": "§3 Fig.2",
+        "excerpt": "主链89%、刚分叉18%；re-anchor首token29%→84%；不同分组不可混算。",
+        "sourceUrl": "https://arxiv.org/html/2611.12356v2",
         "kind": "原文数据摘要"
       },
       {
-        "section": "§5 Table 2",
-        "excerpt": "Qwen3.5-4B 848 prompts，64节点/23位置：marginal 515、trigram PMI单权重550、fork-aware 554 tok/s；末两者差0.7%，不单独证明fork-aware权重有稳健增益。",
-        "sourceUrl": "https://arxiv.org/abs/2611.12356",
+        "section": "§4.1–4.4, Eqs.(2–4), Proposition 4.3",
+        "excerpt": "保留tail mass、PMI权重及GPU top-W精确代理搜索，闭式GDN状态提交。",
+        "sourceUrl": "https://arxiv.org/html/2611.12356v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§§5.1–5.4, Tables 1–2, Appendix B",
+        "excerpt": "匹配预算消融515/543/550/554；0.7% CI含0；主表块宽/链verifier有差异；96%增量来自分支。",
+        "sourceUrl": "https://arxiv.org/html/2611.12356v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Appendices A/B/I",
+        "excerpt": "随机sampling interval核查、greedy BF16近tie差异；batch1，target生成语料及DFlash2仅offline。",
+        "sourceUrl": "https://arxiv.org/html/2611.12356v2",
         "kind": "原文数据摘要"
       }
     ],
@@ -3318,23 +3305,23 @@ export const specDecEvidence = {
       "impact": "边缘预测分数无法准确表达离开主链后的条件概率。",
       "designs": [
         {
-          "title": "PMI 修正",
-          "mechanism": "使用目标历史 n-gram 信息调整分叉分数"
+          "title": "分叉条件失配",
+          "mechanism": "主链top1准确率89%，刚分叉18%；重跑草稿的首个后续token准确率29%→84%（不同分组）。说明错误与前缀条件有关，不只是模型容量。"
         },
         {
-          "title": "GPU 树构建",
-          "mechanism": "在固定节点预算下构造树"
+          "title": "PMI 重加权",
+          "mechanism": "log q+λ log[P(c|a,b)/P(c)]，避免重复计入词频；保留top-M外的尾质量，首位置不修正。λ=0.3/0.6对应主链/分叉后；条件独立是假设，权重用于缓解偏差。"
         },
         {
-          "title": "混合状态验证",
-          "mechanism": "维护 GDN/卷积祖先状态。"
+          "title": "GPU 搜索与共享 verifier",
+          "mechanism": "路径分数单调，逐深度保留 W≥B 个前缀可恢复全局top-B（固定候选及代理分布下）；批量查PMI、固定shape CUDA graph。各树对照共用祖先mask GDN与闭式commit，避免把状态kernel差异算作树评分增益。"
         }
       ],
       "engineering": "依赖目标历史、专用树验证与状态接口；边际 fork 权重收益需匹配预算比较。"
     },
     "sourceReview": {
       "date": "2026-12-01",
-      "level": "原文摘要与Table 2消融；本轮正文重开受阻，保留既有章节与实验记录，待全文再验收"
+      "level": "arXiv v2 正文 §§2–5、Appendices A–I（2026-11-12修订）"
     }
   },
   "paper:JetSpec": {
