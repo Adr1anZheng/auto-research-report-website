@@ -21,7 +21,7 @@ export type SpecDecEvidence = {
   sourceRevision?: string;
   review?: { result: string; conditions: string; limits: string };
   platform?: { label: string; basis: string };
-  evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "已有解读摘要" }[];
+  evidenceRefs?: { section: string; sourceUrl: string; excerpt: string; kind: "原文摘录" | "原文数据摘要" | "已有解读摘要" }[];
 };
 
 export const specDecEvidence = {
@@ -330,7 +330,7 @@ export const specDecEvidence = {
         "section": "Validation · DFlash2 dynamic rows, c=128",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/66612",
         "excerpt": "dynamic: 11331 tok/s, ITL 18.49 ms, AL 1.74; dynamic + narrowing: 13917 tok/s, ITL 14.74 ms, AL 1.73; static K=1: 14203 tok/s, ITL 14.40 ms, AL 1.72.",
-        "kind": "已有解读摘要"
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -406,15 +406,9 @@ export const specDecEvidence = {
     "sourceRevision": "decadb414354ac2f77d5a071c56354754ed4098b",
     "evidenceRefs": [
       {
-        "section": "What this PR does / why we need it?",
+        "section": "Does this PR introduce any user-facing change?",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
-        "excerpt": "This PR builds on https://github.com/vllm-project/vllm-ascend/pull/23324  ，and adds an opt-in node budget schedule for DFlash2 Tree on Ascend Model Runner V2. The scheduler selects a per-request verification budget based…",
-        "kind": "原文摘录"
-      },
-      {
-        "section": "Testing",
-        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23808",
-        "excerpt": "boundary conditions (e.g. empty input, single/zero element, min/max values,",
+        "excerpt": "Set tree_spec_config.budget_by_batch_size in additional_config to enable adaptive budgets. Omitting the field keeps the fixed-budget behavior.",
         "kind": "原文摘录"
       }
     ],
@@ -669,7 +663,7 @@ export const specDecEvidence = {
     "summary": "A3 专用四 token verify、commit 与 PLE compact。",
     "problem": "A3 GDN 恢复的 verify、checkpoint commit 与 PLE 卷积历史 compact 在小宽度场景存在访存和执行开销。",
     "method": "TileLang 四 token verify 批量组织跨步读写及 gate preprocessing，多层 checkpoint commit、PLE compact 保留参考 FP32 递推及 BF16 舍入点。",
-    "outcome": "A3 集成版 B16、15 active rows P50 153.00→123.12 μs；32 layouts/1440 paired replays 匹配参考。仅测试指定 head/stride/page 几何及集成精度，独立主线不能直接替换。",
+    "outcome": "A3 Qwen 集成版本、DP2/TP0、c62、MTP3、15 active rows：四-token verify P50 173.15→127.65 μs；12-layer checkpoint commit 1099.24→473.48 μs；单层 PLE history compact 3624.30→14.72 μs。完整 PD 吞吐从上一 TileLang 版本2440.93→2474.65 tok/s（+1.38%），仍低于禁用 RecoverSSM 的2483.85 tok/s（−0.37%）。硬件结果来自集成分支，算子时长存在重叠；compact 结果限 PLE 路径，不能外推 GDN convolution。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
@@ -678,15 +672,21 @@ export const specDecEvidence = {
     "sourceRevision": "0c465ae0407a10b200e5d2dbb13f9650316b711e",
     "evidenceRefs": [
       {
-        "section": "How was this patch tested?",
+        "section": "How was this patch tested? · end-to-end PD",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
-        "excerpt": "The four kernel sources match the A3-tested integration revision byte for byte. On the submitted main-based branch, Ruff checks, format checks, Python compilation, and `git diff --check` passed. Hardware results below we…",
-        "kind": "原文摘录"
+        "excerpt": "RecoverSSM disabled: 2483.85 tok/s, TPOT 19.7203 ms; previous TileLang: 2440.93, 20.4722; four-token TileLang: 2474.65, 20.0422.",
+        "kind": "原文数据摘要"
       },
       {
         "section": "Per-operator performance on Ascend A3",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
-        "excerpt": "| Operator | Baseline | Baseline P50 (µs) | PR kernel P50 (µs) | Duration reduction | Calls per arm |",
+        "excerpt": "GDN verify 173.15→127.65 μs; 12-layer checkpoint commit 1099.24→473.48 μs; one-layer PLE compact 3624.30→14.72 μs.",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Per-operator performance on Ascend A3",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22548",
+        "excerpt": "Kernel durations can overlap other device work; the end-to-end throughput comparison above measures the net result.",
         "kind": "原文摘录"
       }
     ],
@@ -695,9 +695,9 @@ export const specDecEvidence = {
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
     },
     "review": {
-      "result": "P50 153.00→123.12 μs；32 layouts/1440 paired replays匹配参考。",
-      "conditions": "A3集成版、B16、15 active rows。",
-      "limits": "指定head/stride/page几何与集成精度；不能直接替换独立主线。"
+      "result": "verify P50 173.15→127.65 μs；checkpoint commit 1099.24→473.48 μs；PLE compact 3624.30→14.72 μs。完整PD：2440.93→2474.65 tok/s（+1.38%）；禁用RecoverSSM为2483.85 tok/s。",
+      "conditions": "A3 Qwen集成（main 536f084cc + #22045 8b42aa478及PD/精度适配）；DP2/TP0、c62、15 active rows/16-row graph、MTP3、prefix caching；每组五个decode steps。",
+      "limits": "集成版硬件实验；算子时长可能重叠；PLE单层compact不可外推GDN convolution。端到端吞吐仍低于RecoverSSM disabled 0.37%。"
     }
   },
   "paper:Windowed-MTP": {
@@ -1840,22 +1840,22 @@ export const specDecEvidence = {
     "sourceRevision": "7937584f2cd0458b0838f4f114a8d6fd26bfde00",
     "evidenceRefs": [
       {
-        "section": "Overview",
+        "section": "Validation · Prefill-only throughput",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
-        "excerpt": "Continues #48244 by @njhill (co-author). In steps where no scheduled request can use the",
-        "kind": "原文摘录"
+        "excerpt": "GB300, Qwen3-8B, 64×16384-token prompts, one output, chunk512: EAGLE3 33834→34473 total tok/s (+1.9%); DFlash 32367→34730 (+7.3%).",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Validation",
+        "section": "Validation · 1P1D prefill throughput",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
-        "excerpt": "An earlier version of this description reported +9.0% (EAGLE3) and +3.4% (DFlash) at 512.",
-        "kind": "原文摘录"
+        "excerpt": "chunk512: EAGLE3 28447→29043 (+2.1%); DFlash 28527→29524 (+3.4%).",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Details",
+        "section": "Validation · Equivalence",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/62784",
-        "excerpt": "llm.generate(prompts(8), params)",
-        "kind": "原文摘录"
+        "excerpt": "80/80 outputs equal for EAGLE3 and DFlash with VLLM_BATCH_INVARIANT=1; 1P1D and DP=2 each 40/40 outputs equal.",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2479,7 +2479,7 @@ export const specDecEvidence = {
     "summary": "修复 packed batch 中 grouped conv 跨请求读取。",
     "problem": "anchor-first 实际K行，原实现按fill-in K+1分组，导致请求间 hidden states 混合。",
     "method": "从配置解析实际 query width 并校验冲突，保留fill-in K+1，增加跨请求隔离回归。",
-    "outcome": "双基线 CPU UT 各12通过；前一等价修订 A3/CANN9.2.1 Qwen3-4B K7 TP1 c4两波8/8与单请求输出一致。Qwen3.8-27B 被非投机 GDN baseline 错误阻塞；非性能优化。",
+    "outcome": "当前 PR 正文：vLLM v0.34.0 定向 UT 17 passed/2 skipped、广泛 CPU UT 3943 passed；vLLM c410543d 定向 UT 19 passed、广泛 CPU UT 3950 passed。A3 上既有等价修订 Qwen3-4B K7 TP1 c4 两波8/8与单请求输出一致；Qwen3.8-27B 被非投机 GDN baseline 错误阻塞。非性能优化。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
@@ -2491,19 +2491,19 @@ export const specDecEvidence = {
       {
         "section": "What this PR does / why we need it?",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
-        "excerpt": "Previously, `DFlash2Qwen3DecoderLayer.__init__` hardcoded `block_size = 1 + num_speculative_tokens` for `DFlashGroupedConv`. When the active speculator uses an anchor-first query layout that packs `K` draft query tokens …",
-        "kind": "原文摘录"
+        "excerpt": "Previously, DFlash2Qwen3DecoderLayer.__init__ hardcoded block_size = 1 + num_speculative_tokens for DFlashGroupedConv.",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "How was this patch tested?",
+        "section": "How was this patch tested? · Local/remote CPU dual-baseline verification",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
-        "excerpt": "- End-to-end (`Qwen3-4B` + DFlash, `TP=1`, `K=7`, graph mode): `8/8` requests across 4-concurrency x 2 waves completed with `0` `U+FFFD`, byte-identical single-request vs 4-concurrency outputs, mean acceptance length `1.…",
-        "kind": "原文摘录"
+        "excerpt": "v0.34.0: 17 passed, 2 skipped targeted; 3943 passed broad CPU UT. c410543d: 19 passed targeted; 3950 passed broad CPU UT.",
+        "kind": "原文数据摘要"
       },
       {
-        "section": "Testing",
+        "section": "How was this patch tested? · Untested boundaries",
         "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
-        "excerpt": "Co-authored-by: zhenwenqi2024 <zhenwenqi_2022@qq.com>",
+        "excerpt": "Qwen3.8-27B E2E was blocked by an unrelated baseline GDN kernel error",
         "kind": "原文摘录"
       }
     ],
@@ -2512,20 +2512,20 @@ export const specDecEvidence = {
       "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
     },
     "review": {
-      "result": "双基线CPU UT各12通过；两波8/8与单请求输出一致。",
-      "conditions": "前一等价修订：A3/CANN9.2.1、Qwen3-4B K7 TP1 c4。",
-      "limits": "Qwen3.8-27B被非投机GDN baseline错误阻塞；非性能优化。"
+      "result": "v0.34.0 定向17 passed/2 skipped、广泛3943 passed；c410543d 定向19 passed、广泛3950 passed；既有硬件8/8一致。",
+      "conditions": "CPU双基线验证（36ff0823，非GitHub CI）；前一等价修订A3/CANN9.2.1、Qwen3-4B K7 TP1 c4。",
+      "limits": "Qwen3.8-27B E2E受非投机GDN基线错误阻塞；fresh CI E2E在PR正文中仍待完成。修复正确性而非性能。"
     }
   },
   "vllm#70590": {
     "kind": "pr",
-    "title": "vLLM #70590 · Stateful logits processor 语义",
+    "title": "vLLM #70590 · 状态化 logits processor 的投机约束验证",
     "href": "https://github.com/vllm-project/vllm/pull/70590",
     "status": "开放",
-    "summary": "区分候选行历史与已提交 processor 状态。",
-    "problem": "若 processor 只处理 committed history，候选中触发约束后的行可能违规；抢占和slot复用也可能破坏状态。",
-    "method": "明确MRV2各行条件前缀、已提交游标和分片调用；候选行实时检查约束，持久状态仅随 committed tokens 更新。",
-    "outcome": "GB10/CUDA13，OPT-125m ngram K3无禁用词违规，删除草稿行检查的负对照出现2次违规；另有Qwen3.6 MTP2 greedy/T0.8示例。非通用随机分布证明。",
+    "summary": "补充 MRV2 状态化 logits processor 的投机解码文档、示例与GPU测试。",
+    "problem": "现有文档不足以解释投机时每个候选行的上下文及状态化处理器如何按已提交和临时候选更新状态；已有示例拒绝投机模式。",
+    "method": "补充文档、接口 docstring、ban_after_trigger 示例及 GPU 单测，描述行级前缀条件、被 mask 的候选处理和 post_update 状态维护。并非通用 verifier 算法修改。",
+    "outcome": "GB10/CUDA13：OPT-125m ngram K3，三请求无禁用词违规，GPU单测3 passed；Qwen3.6 MTP2 greedy和T0.8示例均通过。负对照说明逐候选行约束的重要性；不是对所有随机采样模式的分布证明。",
     "locator": "PR description · Motivation / Changes / Validation",
     "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
@@ -2536,20 +2536,14 @@ export const specDecEvidence = {
       {
         "section": "Overview",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
-        "excerpt": "Documents how a stateful Model Runner V2 custom logits processor stays correct under speculative decoding, aligns the `LogitsProcessor` / `LogitsContext` docstrings with that behaviour, and adds an example and a GPU unit…",
+        "excerpt": "Documents how a stateful Model Runner V2 custom logits processor stays correct under speculative decoding",
         "kind": "原文摘录"
       },
       {
         "section": "Validation",
         "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
-        "excerpt": "`examples/` and `tests/` of this branch (0b8423a) mounted into the `vllm/vllm-openai` nightly image built from 70b67cf (identical to main dbec96b on the touched runtime paths), one NVIDIA GB10 (sm_121), CUDA 13.0:",
-        "kind": "原文摘录"
-      },
-      {
-        "section": "Details",
-        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
-        "excerpt": "- Behaviour traced through `Sampler.apply_sampling_params`, `RejectionSampler._verify` / `_verify_in_chunks`, `gather_draft_sampled`, `ThinkingBudgetState` (same committed/draft split), `RequestState`, `post_update` and …",
-        "kind": "原文摘录"
+        "excerpt": "GPU test: 3 passed in 4.04s; OPT-125m ngram: 900 drafts, 469 accepted, no banned token in 3 requests; Qwen3.6 MTP2 greedy and temperature 0.8: OK.",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
@@ -2557,9 +2551,9 @@ export const specDecEvidence = {
       "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
     },
     "review": {
-      "result": "无禁用词违规；删除草稿行检查的负对照2次违规。",
-      "conditions": "GB10/CUDA13、OPT-125m ngram K3；另有Qwen3.6 MTP2 greedy/T0.8示例。",
-      "limits": "非通用随机分布证明。"
+      "result": "GPU测试3 passed；OPT-125m ngram K3三请求无禁用词违规；Qwen3.6 MTP2 greedy及T0.8示例均OK。",
+      "conditions": "GB10/CUDA13；OPT-125m ngram K3及Qwen3.6-35B-A3B NVFP4 MTP2。",
+      "limits": "文档/示例/测试改动，非通用运行时修复；非随机分布证明。"
     }
   },
   "sglang#34043": {
@@ -2580,10 +2574,16 @@ export const specDecEvidence = {
     "sourceRevision": "e06543e0887fdd4c56580ac16df2cdbaec8dd021",
     "evidenceRefs": [
       {
-        "section": "Motivation",
+        "section": "Verification · fresh vs cache-resumed prefix",
         "sourceUrl": "https://github.com/sgl-project/sglang/pull/34043",
-        "excerpt": "It would especially affect long-context. We were able to find a 70-problem subset of (SWEBench Verified, SWEBench Pro, and SWEBench Multilingual) where DFlash reduces the pass rate from 55% to 35% due to long-context Ink…",
-        "kind": "原文摘录"
+        "excerpt": "Byte-identical 10.5k-token prompts, cached=8960: pre-fix verify logits deviate 0.5–3.0, greedy top-1 flips; post-fix bit-identical at every step.",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "Verification · SWE-bench subset",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/34043",
+        "excerpt": "70-problem subset: DSpark reward 0.486 vs non-spec 0.471 on fixed build; pre-fix 0.257 vs 0.457.",
+        "kind": "原文数据摘要"
       }
     ],
     "platform": {
