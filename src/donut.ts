@@ -1,4 +1,4 @@
-/** Separate arc paths keep each slice's pointer target within its visible segment. */
+/** Draw each display-only slice as a separate arc, including a complete ring. */
 export function donutArc(cx: number, cy: number, radius: number, offset: number, share: number) {
   const point = (percent: number) => {
     const angle = percent * Math.PI / 50 - Math.PI / 2;
