@@ -264,8 +264,24 @@ describe("SpecDec novice-to-research reading contract", () => {
           expect(originalId).toBeTruthy();
           expect(new URL(ref.sourceUrl).pathname).toBe("/abs/" + originalId);
           expect(["searcharxiv.org", "arxiv.cnoctave.top"]).toContain(sourceHost);
-        } else if (card.id === "paper:AdaServe" && sourceHost === "arxiv.org") {
-          expect(ref.sourceUrl).toBe("https://arxiv.org/abs/2501.12162");
+        } else if (card.kind === "paper" && sourceHost === "arxiv.org" && originalHost !== sourceHost) {
+          const preprints: Record<string, string> = {
+            "paper:AdaServe": "2501.12162",
+            "paper:EAGLE-3": "2503.01840v1",
+            "paper:MagicDec": "2408.11049v3",
+            "paper:LongSpec": "2502.17421v1",
+            "paper:BanditSpec": "2505.15141v1",
+            "paper:CAST": "2510.26577v1",
+            "paper:DistillSpec": "2310.08461",
+            "paper:NanoSpec": "2605.26444v1",
+            "paper:SPEED-Bench": "2604.09557v2",
+            "paper:ECHO": "2604.09603v1",
+            "paper:MineDraft": "2603.18016v1",
+            "paper:Saguaro": "2603.03251v1",
+          };
+          const id = preprints[card.id!];
+          expect(id).toBeTruthy();
+          expect(["/abs/" + id, "/html/" + id]).toContain(new URL(ref.sourceUrl).pathname);
         } else {
           expect(sourceHost).toBe(originalHost);
         }
@@ -331,6 +347,12 @@ describe("SpecDec novice-to-research reading contract", () => {
     const tune = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
     expect(tune).toContain("正式 v2 全文");
     expect(tune).toContain("https://arxiv.org/html/2610.38968v2");
+    expect(tune).toContain("1.3–1.9×");
+    expect(tune).not.toContain("原文摘要镜像");
+    const tree = render("/topics/speculative-decoding?view=analysis&problem=tree-verification&card=paper%3AD3Tree");
+    expect(tree).toContain("https://arxiv.org/html/2611.11371v1");
+    expect(tree).toContain("1.81×");
+    expect(tree).not.toContain("原文摘要镜像");
     const lookahead = findSpecDecEntry("history", "vllm#61589")?.card;
     expect(lookahead?.review?.result).toContain("9.09→12.43");
     expect(findSpecDecEntry("distributed", "vllm#62769")?.card.review?.result).toContain("64–68μs");
