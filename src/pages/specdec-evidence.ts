@@ -41,7 +41,20 @@ export const specDecEvidence = {
       "Xudong Guo",
       "Mengdi Wang"
     ],
-    "fullTitle": "SpecDec++: Boosting Speculative Decoding via Adaptive Candidate Lengths"
+    "fullTitle": "SpecDec++: Boosting Speculative Decoding via Adaptive Candidate Lengths",
+    "review": {
+      "result": "相对AR 2.04×/2.26×/2.23×；相对固定候选投机额外+7.2%/+9.4%/+11.1%。",
+      "conditions": "Llama-2-chat 7B/70B；Alpaca、GSM8K、HumanEval。",
+      "limits": "需训练接受预测头；理论阈值依赖前向成本假设，不涵盖批内共享预算。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v3 · Abstract、MDP 与实验章节",
+        "sourceUrl": "https://arxiv.org/abs/2405.19715v3",
+        "excerpt": "Llama-2-chat 7B/70B 上，Alpaca、GSM8K、HumanEval 分别为2.04×、2.26×、2.23× AR；相对固定候选投机基线分别额外提升7.2%、9.4%、11.1%。使用训练出的接受预测头，理论阈值依赖前向成本等假设；不直接涵盖批内共享预算。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Expert Bytes / Best Draft Length": {
     "kind": "paper",
@@ -57,7 +70,20 @@ export const specDecEvidence = {
     "authors": [
       "Yuzheng Lan"
     ],
-    "fullTitle": "Speculative Decoding for Mixture-of-Experts Models: Expert Bytes, Kernel Bandwidth and the Best Draft Length"
+    "fullTitle": "Speculative Decoding for Mixture-of-Experts Models: Expert Bytes, Kernel Bandwidth and the Best Draft Length",
+    "review": {
+      "result": "去重路径有效带宽比0.32–0.75，通常需5–8行才有优势，也可能始终无收益；12种配置中10种交叉点预测误差≤1行。",
+      "conditions": "llama.cpp Metal/CUDA和MLX-LM，去重与逐槽专家kernel。",
+      "limits": "多数预测在测量后计算；不保证在线预测精度；逻辑字节不等于实测HBM流量。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v1 · Abstract、专家字节与带宽模型",
+        "sourceUrl": "https://arxiv.org/abs/2610.34440v1",
+        "excerpt": "作者在 llama.cpp Metal/CUDA 和 MLX-LM 中测量去重与逐槽专家 kernel：去重路径有效带宽比为0.32–0.75，通常需5–8行才有优势，也可能始终无收益。12种配置的交叉点有10种预测误差不超过1行；多数预测在测量后计算，不能据此保证在线预测精度。逻辑字节不等同 HBM 实测流量。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DSpark": {
     "kind": "paper",
@@ -105,7 +131,20 @@ export const specDecEvidence = {
       "Dongyan Zhao",
       "Wenfeng Liang"
     ],
-    "fullTitle": "DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation"
+    "fullTitle": "DSpark: Confidence-Scheduled Speculative Decoding with Semi-Autoregressive Generation",
+    "review": {
+      "result": "相对生产MTP-1基线，在匹配吞吐下每用户生成速度+60–85%。",
+      "conditions": "DeepSeek-V4真实线上流量；草稿架构与置信验证调度联合。",
+      "limits": "Markov精化仍有顺序成本；事后筛选可能引入随机采样偏差（Appendix A）。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§3、5、Appendix A；Abstract",
+        "sourceUrl": "https://arxiv.org/abs/2607.05147v1",
+        "excerpt": "DeepSeek-V4 真实线上流量中，相对生产 MTP-1 基线，在匹配吞吐下每用户生成速度提升60–85%。该结果来自草稿架构与置信验证调度的组合；Markov 精化仍有顺序成本。Appendix A 展示事后候选筛选可能引入随机采样偏差。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#63421": {
     "kind": "pr",
@@ -172,7 +211,20 @@ export const specDecEvidence = {
       "Preyas Shah",
       "Shobhit Kanaujia"
     ],
-    "fullTitle": "ForeSpark: Joint Draft and Verification Budget Scheduling for Parallel Speculative Decoding"
+    "fullTitle": "ForeSpark: Joint Draft and Verification Budget Scheduling for Parallel Speculative Decoding",
+    "review": {
+      "result": "同主干联合分配消融最高1.37×吞吐（Fig.8a）。",
+      "conditions": "Qwen3-14B、8×H100、DFlash2、ShareGPT纯解码。",
+      "limits": "计入估计器和控制开销；低负载未必获益；greedy非随机精确性证明。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§4、6、Fig. 8a、Appendix C",
+        "sourceUrl": "https://arxiv.org/abs/2611.13442v2",
+        "excerpt": "Qwen3-14B、8×H100、DFlash2、ShareGPT 纯解码，同主干联合分配消融最高 1.37× 吞吐（图8a）。需计入估计器和控制开销；低负载不必然获益，greedy 结果不自动证明随机模式的精确性。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:EVICT": {
     "kind": "paper",
@@ -193,7 +245,20 @@ export const specDecEvidence = {
       "Meng Wang",
       "Yanyong Zhang"
     ],
-    "fullTitle": "Making Every Verified Token Count: Adaptive Verification for MoE Speculative Decoding"
+    "fullTitle": "Making Every Verified Token Count: Adaptive Verification for MoE Speculative Decoding",
+    "review": {
+      "result": "EAGLE-3 176.34→EVICT 202.82 tok/s；AR 144.46。",
+      "conditions": "Qwen3-30B-A3B、A100 80GB、单请求greedy。",
+      "limits": "长度曲线是平均代价代理，不能独立反映专家集合或多rank等待；批量另有设置。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§2–4、Tables 1–2、Appendix C.4",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.380/",
+        "excerpt": "Qwen3-30B-A3B、A100 80GB、单请求 greedy，EAGLE-3 176.34→EVICT 202.82 tok/s；AR 144.46。长度曲线是平均代价代理，无法独立反映不同专家集合及多 rank 等待；批量结果另有设置。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:HybridSpec": {
     "kind": "paper",
@@ -212,7 +277,20 @@ export const specDecEvidence = {
       "Zechun Liu",
       "Steven Li"
     ],
-    "fullTitle": "HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models"
+    "fullTitle": "HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models",
+    "review": {
+      "result": "1.37→1.83× AR；轮次约23.0→16.3ms、每轮输出4.79→4.57。",
+      "conditions": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同DFlash。",
+      "limits": "收益包含预算与恢复，不能直接相加；四客户端实验统一验证长度。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§3.2–4.4、Tables 1/3、Appendix E.7",
+        "sourceUrl": "https://arxiv.org/abs/2611.04055v1",
+        "excerpt": "Qwen3.6-35B-A3B、A100、SPEED-Bench、greedy、同 DFlash，1.37→1.83× AR；近似轮次 23.0→16.3 ms、每轮输出 4.79→4.57。收益包含预算和恢复，不能直接相加；四客户端实验采用统一验证长度。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#66612": {
     "kind": "pr",
@@ -369,7 +447,20 @@ export const specDecEvidence = {
       "Binbin Li",
       "Rui Zhang"
     ],
-    "fullTitle": "Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem"
+    "fullTitle": "Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem",
+    "review": {
+      "result": "EXSPEC batch8达3×吞吐、95%相对普通解码exact match。",
+      "conditions": "SpecBench、三个模型族；剩余差异作者归因于浮点非确定性。",
+      "limits": "EQSPEC有对齐成本，EXSPEC约束组批；greedy一致性不等同随机分布等价。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Abstract、§§2–4、Tables 2/4",
+        "sourceUrl": "https://aclanthology.org/2026.findings-emnlp.498/",
+        "excerpt": "SpecBench 三个模型族，EXSPEC 在 batch8 达到3×吞吐、95%相对普通解码 exact match；作者将剩余差异归因于浮点非确定性。EQSPEC 付出对齐成本，EXSPEC 约束组批；不能将 greedy 一致性直接解释为随机分布等价。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Twig": {
     "kind": "paper",
@@ -396,7 +487,20 @@ export const specDecEvidence = {
       "Chen Tian",
       "Chengying Huan"
     ],
-    "fullTitle": "Twig: Parallel and Memory-Efficient Tree Speculative Decoding for Hybrid-Attention LLMs"
+    "fullTitle": "Twig: Parallel and Memory-Efficient Tree Speculative Decoding for Hybrid-Attention LLMs",
+    "review": {
+      "result": "tree-verify kernel 3.4–7.7×、离线解码最高4.72× AR；状态最大NRMSE 4.42×10⁻⁷。",
+      "conditions": "状态误差：Qwen3.5-9B，相对FP64参考；kernel与离线解码是不同层级。",
+      "limits": "有限精度、树深和资源占用决定适用性。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v2 · §§4–5、§7",
+        "sourceUrl": "https://arxiv.org/abs/2608.01651v2",
+        "excerpt": "作者报告 tree-verify kernel 3.4–7.7×、离线解码最高 4.72× AR（不同层级）。Qwen3.5-9B 相对 FP64 参考，Twig 状态最大 NRMSE 4.42×10⁻⁷；有限精度、树深和资源占用决定适用性。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "sglang#40001": {
     "kind": "pr",
@@ -458,7 +562,20 @@ export const specDecEvidence = {
       "Ido Shahaf",
       "Tri Dao"
     ],
-    "fullTitle": "ReplaySSM: Cache SSM Inputs, Not State"
+    "fullTitle": "ReplaySSM: Cache SSM Inputs, Not State",
+    "review": {
+      "result": "标准解码1.20–1.47× tuned vLLM；投机吞吐约1.8× vLLM SpecDec；主导状态流量约减半。",
+      "conditions": "摘要：batch256、四种混合模型；投机为两种120B级模型。",
+      "limits": "需计入回放输入、刷新周期与精度契约；非纯回滚加速。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Abstract、§§3–5",
+        "sourceUrl": "https://arxiv.org/abs/2610.13778v1",
+        "excerpt": "论文摘要报告batch256四种混合模型标准解码相对tuned vLLM 1.20–1.47×，两种120B级模型投机吞吐约1.8× vLLM SpecDec；主导状态流量约减半。回放输入、刷新周期与精度契约仍需计入，不是纯回滚加速。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#66595": {
     "kind": "pr",
@@ -597,7 +714,20 @@ export const specDecEvidence = {
     "authors": [
       "Alagappan Valliappan"
     ],
-    "fullTitle": "Windowed-MTP: Removing the Full-Context Draft-KV Tax at Million-Token Context"
+    "fullTitle": "Windowed-MTP: Removing the Full-Context Draft-KV Tax at Million-Token Context",
+    "review": {
+      "result": "每decode step成本−28–44%，移除约99%草稿KV条目；ring buffer回收约占总KV 7.7–11%。",
+      "conditions": "SGLang、单GPU、三种混合模型、1M context，相对原生MTP。",
+      "limits": "仅接受长度匹配时可把轮次成本改善等同每token时延改善。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v2 · Abstract、million-token context evaluation",
+        "sourceUrl": "https://arxiv.org/abs/2607.21535v2",
+        "excerpt": "作者在 SGLang 单 GPU、三种混合模型、1M context 上报告每 decode step 相对原生 MTP 成本下降28–44%，移除约99%草稿 KV 条目；紧凑 ring buffer 回收的部分约占总 KV 7.7–11%。仅在接受长度匹配时可将轮次成本改善等同每 token 时延改善。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DLite": {
     "kind": "paper",
@@ -622,7 +752,20 @@ export const specDecEvidence = {
       "Yu Wang",
       "Guohao Dai"
     ],
-    "fullTitle": "DLite: History-free Speculative Decoding for Agentic AI"
+    "fullTitle": "DLite: History-free Speculative Decoding for Agentic AI",
+    "review": {
+      "result": "DFlash/DLite AL 1.14/2.51，相对AR 0.95/2.07×（Table 3）。",
+      "conditions": "Qwen3-4B、H800、AgentLongBench、块7。",
+      "limits": "结构与训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Table 3",
+        "sourceUrl": "https://arxiv.org/abs/2610.23787",
+        "excerpt": "Qwen3-4B、H800、AgentLongBench、块7，DFlash/DLite 接受长度1.14/2.51，相对 AR 0.95/2.07×（表3）。结构和训练同时变化；同训练条件的无历史、128/512窗口对照更适合归因历史接口。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:AgentSpec": {
     "kind": "paper",
@@ -644,7 +787,20 @@ export const specDecEvidence = {
       "Fan Yang",
       "Mi Zhang"
     ],
-    "fullTitle": "AgentSpec: Speculative Decoding for Batch Inference of LLM Agents"
+    "fullTitle": "AgentSpec: Speculative Decoding for Batch Inference of LLM Agents",
+    "review": {
+      "result": "结构隔离、冗余分配、联合机制分别1.25/1.10/1.30× AR；MiMo-7B AR/MTP/AgentSpec约2572/1875/3319 tok/s。",
+      "conditions": "Qwen3-8B代码Agent消融；MiMo-7B USACO任务。",
+      "limits": "整段任务速率，非SLO goodput。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Table 3",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.585/",
+        "excerpt": "Qwen3-8B 代码 Agent 消融：仅结构隔离、仅冗余分配、联合机制分别为1.25、1.10、1.30× AR 整体输出率。MiMo-7B USACO 任务 AR/MTP/AgentSpec 约2572/1875/3319 tok/s；指标为整段任务速率，不是 SLO goodput。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:AsymSpec": {
     "kind": "paper",
@@ -666,7 +822,20 @@ export const specDecEvidence = {
       "Chen Zhang",
       "Yong Liu"
     ],
-    "fullTitle": "AsymSpec: Context-Asymmetric Speculative Decoding for Agentic LLMs"
+    "fullTitle": "AsymSpec: Context-Asymmetric Speculative Decoding for Agentic LLMs",
+    "review": {
+      "result": "平均保留约90%完整上下文准确率；独立文本评测吞吐1.3–1.7×、计算成本0.2–0.3×。",
+      "conditions": "完整上下文为质量参照；文本能力评测。",
+      "limits": "目标参照分布改变，属质量—效率折中，非严格无损加速。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "EMNLP 2026 · Abstract",
+        "sourceUrl": "https://aclanthology.org/2026.emnlp-main.2311/",
+        "excerpt": "作者报告平均保留约90%完整上下文准确率，独立文本能力评测吞吐1.3–1.7×、计算成本为0.2–0.3×。目标参照分布已改变，是质量—效率折中，不是相对原完整目标的严格无损加速。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:REST": {
     "kind": "paper",
@@ -686,7 +855,20 @@ export const specDecEvidence = {
       "Jason D. Lee",
       "Di He"
     ],
-    "fullTitle": "REST: Retrieval-Based Speculative Decoding"
+    "fullTitle": "REST: Retrieval-Based Speculative Decoding",
+    "review": {
+      "result": "CodeLlama-7B 11.82 ms/token，对照辅助模型投机15.90；13B 19.53对19.39，未获益。",
+      "conditions": "单A6000、HumanEval one-shot greedy。",
+      "limits": "扩大检索库可能提高进度，同时增加存储及查询耗时。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "原始论文 · 方法与评测",
+        "sourceUrl": "https://aclanthology.org/2024.naacl-long.88/",
+        "excerpt": "单 A6000、HumanEval one-shot greedy，CodeLlama-7B 为11.82 ms/token，对照辅助模型推测15.90；13B 为19.53 对19.39，未获益。扩大检索库可提高进度但增加存储与查询耗时。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:MagicDec": {
     "kind": "paper",
@@ -711,7 +893,20 @@ export const specDecEvidence = {
       "Tianqi Chen",
       "Beidi Chen"
     ],
-    "fullTitle": "MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding"
+    "fullTitle": "MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding",
+    "review": {
+      "result": "较长上下文可使稀疏KV自推测重新获益（Fig.6）。",
+      "conditions": "Llama-3.1-8B、8×A100、PG-19、greedy；固定生成长度、调优lookahead。",
+      "limits": "不能直接得到其他设备的并发阈值。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§3–5.1、Fig. 6",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2025/hash/13f972adf12bdf886583d48cd528002f-Abstract-Conference.html",
+        "excerpt": "Llama-3.1-8B、8×A100、PG-19、greedy，Fig.6 展示较长上下文可使稀疏 KV 自推测重新获得收益。固定生成长度及调优 lookahead 的结果不能直接给出其他设备的并发阈值。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:LongSpec": {
     "kind": "paper",
@@ -733,7 +928,20 @@ export const specDecEvidence = {
       "Chao Du",
       "Bo An"
     ],
-    "fullTitle": "LongSpec: Long-Context Lossless Speculative Decoding with Efficient Drafting and Verification"
+    "fullTitle": "LongSpec: Long-Context Lossless Speculative Decoding with Efficient Drafting and Verification",
+    "review": {
+      "result": "相对强Flash Attention基线最高3.26×；QwQ墙钟时长约为1/2.34。",
+      "conditions": "五个长上下文理解数据集；QwQ四个数学推理任务。",
+      "limits": "三个机制同时变化，不能全部归因草稿KV窗口。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ACL 2026 · Abstract、§3、Appendix C",
+        "sourceUrl": "https://aclanthology.org/2026.acl-long.83/",
+        "excerpt": "五个长上下文理解数据集相对强 Flash Attention 基线最高3.26×；QwQ 四个数学推理任务墙钟时长缩短至约1/2.34。三个机制同时改变，不能全部归因于草稿 KV 窗口。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#63245": {
     "kind": "pr",
@@ -1083,7 +1291,20 @@ export const specDecEvidence = {
       "Chao Zhang",
       "Hongyang Zhang"
     ],
-    "fullTitle": "EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test"
+    "fullTitle": "EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test",
+    "review": {
+      "result": "EAGLE-2每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。",
+      "conditions": "Llama-3.1-8B-Instruct、MT-Bench。",
+      "limits": "需匹配训练数据与目标特征；逐步草稿成本未被消除。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§3–4",
+        "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea98b62512a869c19ea7b03cb-Abstract-Conference.html",
+        "excerpt": "Llama-3.1-8B-Instruct、MT-Bench，EAGLE-2 每轮平均输出4.05，解除约束5.37，多层融合6.13（原文接受长度）。需要匹配训练数据与目标特征；不等同于消除逐步草稿成本。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DFlash": {
     "kind": "paper",
@@ -1101,7 +1322,20 @@ export const specDecEvidence = {
       "Yesheng Liang",
       "Zhijian Liu"
     ],
-    "fullTitle": "DFlash: Block Diffusion for Flash Speculative Decoding"
+    "fullTitle": "DFlash: Block Diffusion for Flash Speculative Decoding",
+    "review": {
+      "result": "特定模型与任务超过6× AR、最高2.5× EAGLE-3加速比。",
+      "conditions": "§5比较不同EAGLE-3树预算、并发及长上下文。",
+      "limits": "特征注入、训练、宽度共同影响；默认4K训练草稿在8K–32K接受退化。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§3.2、4.1、5.3–5.5；ICML正式摘要",
+        "sourceUrl": "https://arxiv.org/abs/2602.06036v2",
+        "excerpt": "作者报告特定模型与任务超过6× AR、最高2.5× EAGLE-3加速比；§5比较不同EAGLE-3树预算、并发及长上下文。目标特征注入、训练、宽度同时影响结果；默认4K训练草稿在8K–32K接受退化。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm-ascend#22473": {
     "kind": "pr",
@@ -1161,7 +1395,20 @@ export const specDecEvidence = {
       "Chang Chen",
       "Yufei Ding"
     ],
-    "fullTitle": "Weights That Stay: On-Chip Megakernels for Serial Heads in Speculative Decoding"
+    "fullTitle": "Weights That Stay: On-Chip Megakernels for Serial Heads in Speculative Decoding",
+    "review": {
+      "result": "Qwen3-4B/8B client throughput最高+12.3%/+8.6%；H100 B1 Markov walk最高11.6×。",
+      "conditions": "SGLang集成；§5.2/5.3；融合与驻留分别消融。",
+      "limits": "两个指标分母不同；大词表部分驻留、INT8概率与寄存器溢出影响收益；补丁依赖非公开fork。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§5.2–5.7；作者 dspark-markov-walk README",
+        "sourceUrl": "https://arxiv.org/abs/2611.00506v1",
+        "excerpt": "作者§5.2/5.3报告SGLang client throughput Qwen3-4B最高+12.3%、8B +8.6%，H100 B1 Markov walk最高11.6×（不同分母）。融合与驻留分开消融；大词表部分驻留、INT8提议概率和寄存器溢出影响收益；公开集成补丁依赖非公开fork。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#68701": {
     "kind": "pr",
@@ -1327,7 +1574,20 @@ export const specDecEvidence = {
       "Vincent Tan",
       "Zhuoran Yang"
     ],
-    "fullTitle": "BanditSpec: Adaptive Speculative Decoding via Bandit Algorithms"
+    "fullTitle": "BanditSpec: Adaptive Speculative Decoding via Bandit Algorithms",
+    "review": {
+      "result": "作者报告接近模拟serving最佳超参数oracle吞吐。",
+      "conditions": "LLaMA3、Qwen2，多任务。",
+      "limits": "stopping-time regret单位为投机子程序调用次数而非墙钟；需计入探索、资源及graph切换成本。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ICML 2025 · Abstract、stopping-time regret analysis",
+        "sourceUrl": "https://proceedings.mlr.press/v267/hou25h.html",
+        "excerpt": "LLaMA3 与 Qwen2 多任务评测中，作者报告接近模拟 serving 场景的最佳超参数 oracle 吞吐；停止时间 regret 的单位是投机子程序调用次数，不是 wall-clock。仍需计入探索及资源/graph 切换成本。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:SmartSpec": {
     "kind": "paper",
@@ -1352,7 +1612,20 @@ export const specDecEvidence = {
       "Ion Stoica",
       "Hao Zhang"
     ],
-    "fullTitle": "Optimizing Speculative Decoding for Serving Large Language Models Using Goodput"
+    "fullTitle": "Optimizing Speculative Decoding for Serving Large Language Models Using Goodput",
+    "review": {
+      "result": "相对无投机基线平均请求时延最高改善3.2×（v1）。",
+      "conditions": "不同模型、到达率和数据集。",
+      "limits": "后续改名TurboSpec；K=0与真实AR执行及容量差异需独立处理。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv:2406.14066v1 Abstract",
+        "sourceUrl": "https://arxiv.org/abs/2406.14066v1",
+        "excerpt": "v1作者报告相对无投机基线平均请求时延最高改善3.2×，不同模型、到达率与数据集结果不同。后续版本改名TurboSpec；K=0与真实AR的执行及容量差异仍需独立处理。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:AdaServe": {
     "kind": "paper",
@@ -1381,7 +1654,20 @@ export const specDecEvidence = {
       "Xupeng Miao",
       "Zhihao Jia"
     ],
-    "fullTitle": "AdaServe: Accelerating Multi-SLO LLM Serving with SLO-Customized Speculative Decoding"
+    "fullTitle": "AdaServe: Accelerating Multi-SLO LLM Serving with SLO-Customized Speculative Decoding",
+    "review": {
+      "result": "相对最佳所测基线最高1.9× TPOT达标goodput。",
+      "conditions": "Llama-3.1-70B、4×A100、Llama-3.2-1B草稿、混合TPOT SLO。",
+      "limits": "不含TTFT约束，不可与普通吞吐直接比较。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§6、Figs.8–9",
+        "sourceUrl": "https://doi.org/10.1145/3767295.3769315",
+        "excerpt": "Llama-3.1-70B、4×A100、Llama-3.2-1B 草稿、混合 TPOT SLO，作者相对最佳所测基线最高1.9× TPOT 达标 goodput。该口径不含 TTFT 约束，不能与普通吞吐直接比较。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:TableTune": {
     "kind": "paper",
@@ -1400,7 +1686,20 @@ export const specDecEvidence = {
       "Nick Mitchell",
       "Lionel Villard"
     ],
-    "fullTitle": "TableTune: Measured, Self-Correcting Draft-Length Tables for Dynamic Speculative Decoding"
+    "fullTitle": "TableTune: Measured, Self-Correcting Draft-Length Tables for Dynamic Speculative Decoding",
+    "review": {
+      "result": "H100五种草稿四种达到最佳固定K≥94%，第五种≥88%；MoE文档表最多落后18%、校准表约3%；高载比固定K3最高+32%、比文档表+25%。",
+      "conditions": "H100；llm-d Qwen3-32B两副本四H100高载。",
+      "limits": "0%接受成本画像与真实负载可能不同；非相对无投机AR。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv Abstract；作者 tabletune tuner/controller README",
+        "sourceUrl": "https://arxiv.org/abs/2610.38968",
+        "excerpt": "摘要报告H100五种草稿四种达到最佳固定K至少94%，第五种最低88%；MoE文档表最多落后18%，校准表约3%。llm-d Qwen3-32B两副本四H100高载最高比固定K3 +32%、比文档表+25%。0%接受成本画像与真实负载可能不同，非相对无投机AR。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:SPEED-Bench": {
     "kind": "paper",
@@ -1423,7 +1722,20 @@ export const specDecEvidence = {
       "Ran Zilberstein",
       "Yonatan Geifman"
     ],
-    "fullTitle": "SPEED-Bench: A Unified and Diverse Benchmark for Speculative Decoding"
+    "fullTitle": "SPEED-Bench: A Unified and Diverse Benchmark for Speculative Decoding",
+    "review": {
+      "result": "展示合成输入高估吞吐、最优K随batch改变及词表剪枝任务偏差。",
+      "conditions": "语义多样性定性split、跨并发吞吐split；vLLM/TensorRT-LLM。",
+      "limits": "评测基准而非加速算法。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ICML 2026 · Abstract、benchmark design",
+        "sourceUrl": "https://proceedings.mlr.press/v306/abramovich26a.html",
+        "excerpt": "构建语义多样性定性 split 和跨并发吞吐 split，对接 vLLM/TensorRT-LLM。作者展示合成输入高估实际吞吐、最优 K 随 batch 改变以及词表剪枝的任务偏差；该基准用于评测，不是加速算法。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Speculative Decoding: Performance or Illusion?": {
     "kind": "paper",
@@ -1443,7 +1755,20 @@ export const specDecEvidence = {
       "Ion Stoica",
       "Alvin Cheung"
     ],
-    "fullTitle": "Speculative Decoding: Performance or Illusion?"
+    "fullTitle": "Speculative Decoding: Performance or Illusion?",
+    "review": {
+      "result": "n-gram最佳固定K=5约2.1× AR，已知接受长度oracle约2.75×；Oracle_Combine理想组合最多再获2.2×。",
+      "conditions": "Llama3.1-8B、InstructCoder、batch1。",
+      "limits": "oracle依赖完美方法及接受长度预测，忽略EAGLE草稿KV恢复代价，不是可部署实测收益。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v2 §§3–8，尤其 §8.1–8.2、Figs.10–12",
+        "sourceUrl": "https://arxiv.org/abs/2601.11580v2",
+        "excerpt": "Llama3.1-8B、InstructCoder、batch1，n-gram 最佳固定 K=5 约 2.1× AR，已知接受长度的 oracle 约 2.75×；Oracle_Combine 理想组合最多再获 2.2×，但依赖完美方法与接受长度预测，且忽略恢复 EAGLE 草稿 KV 的代价，不是实测可部署增益。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm#65175": {
     "kind": "pr",
@@ -1690,7 +2015,20 @@ export const specDecEvidence = {
       "Matan Kalman",
       "Yossi Matias"
     ],
-    "fullTitle": "Fast Inference from Transformers via Speculative Decoding"
+    "fullTitle": "Fast Inference from Transformers via Speculative Decoding",
+    "review": {
+      "result": "T5-XXL相对标准T5X 2–3×；理论保持目标采样分布。",
+      "conditions": "T5-XXL；实际条件提议分布及对应目标分布；Algorithm 1。",
+      "limits": "不适用于未经修正的任意动态筛选。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§§2–3、Algorithm 1",
+        "sourceUrl": "https://proceedings.mlr.press/v202/leviathan23a.html",
+        "excerpt": "作者在 T5-XXL 上相对标准 T5X 实现报告2–3×加速；理论保证在实际条件提议分布和对应目标分布下保持采样分布，不适用于未经修正的任意动态筛选。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Block Verification": {
     "kind": "paper",
@@ -1712,7 +2050,20 @@ export const specDecEvidence = {
       "Jae Hun Ro",
       "Ananda Theertha Suresh"
     ],
-    "fullTitle": "Block Verification Accelerates Speculative Decoding"
+    "fullTitle": "Block Verification Accelerates Speculative Decoding",
+    "review": {
+      "result": "多任务相对标准逐token验证5–8%墙钟加速；期望输出长度不低于逐token验证并保持目标分布。",
+      "conditions": "固定长度迭代、给定提议条件；Theorems 1–2。",
+      "limits": "非任意树或动态筛选下的最优证明。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Abstract、§§3–6、Theorems 1–2、Table 2",
+        "sourceUrl": "https://arxiv.org/abs/2403.10444v3",
+        "excerpt": "作者在多任务中相对标准逐 token 验证报告5–8%墙钟加速；固定长度迭代与给定提议条件下，期望输出长度不低于逐 token 验证并保持目标分布。不是任意树或动态筛选下的最优证明。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:SpecInfer": {
     "kind": "paper",
@@ -1742,7 +2093,20 @@ export const specDecEvidence = {
       "Reyna Abhyankar",
       "Zhihao Jia"
     ],
-    "fullTitle": "SpecInfer: Accelerating Generative Large Language Model Serving with Tree-based Speculative Inference and Verification"
+    "fullTitle": "SpecInfer: Accelerating Generative Large Language Model Serving with Tree-based Speculative Inference and Verification",
+    "review": {
+      "result": "相对既有分布式serving 1.5–2.8×、offloading 2.6–3.5×。",
+      "conditions": "分布式与offloading系统；共享前缀树验证。",
+      "limits": "仍有树mask、KV路径提交和分支验证成本；跨系统与硬件不能直接比较。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "Abstract、§§3–4、Algorithm 2",
+        "sourceUrl": "https://arxiv.org/abs/2305.09781v4",
+        "excerpt": "论文相对既有分布式 serving 系统报告1.5–2.8×、offloading 系统2.6–3.5×；候选共享前缀减少重复计算，仍需承担树 mask、KV 路径提交和分支验证成本。不同系统及硬件不能直接比较。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Sequoia": {
     "kind": "paper",
@@ -1764,7 +2128,20 @@ export const specDecEvidence = {
       "Zhihao Jia",
       "Beidi Chen"
     ],
-    "fullTitle": "Sequoia: Scalable, Robust, and Hardware-aware Speculative Decoding"
+    "fullTitle": "Sequoia: Scalable, Robust, and Hardware-aware Speculative Decoding",
+    "review": {
+      "result": "0.56 s/token，相对作者优化offload AR 5.6 s/token。",
+      "conditions": "L40 offloading、Llama2-70B。",
+      "limits": "依赖offloading，不是常驻设备在线吞吐收益。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3、Evaluation / Offloading",
+        "sourceUrl": "https://arxiv.org/abs/2402.12374v3",
+        "excerpt": "L40 offloading Llama2-70B 达0.56 s/token，对作者优化 offload AR 基线5.6 s/token；该量级依赖 offloading，不是常驻设备在线吞吐收益。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DForkTree": {
     "kind": "paper",
@@ -1782,7 +2159,20 @@ export const specDecEvidence = {
       "Cheng Zhang",
       "Chenkai Tang"
     ],
-    "fullTitle": "DForkTree: Accelerating Speculative Decoding with Fork-Aware Block Diffusion Draft Trees"
+    "fullTitle": "DForkTree: Accelerating Speculative Decoding with Fork-Aware Block Diffusion Draft Trees",
+    "review": {
+      "result": "相对DFlash最高+41.5%、DDTree +15.1%；匹配预算消融：边缘分数515、完整554、单权重PMI 550 tok/s。",
+      "conditions": "Qwen3.5-4B/9B、batch1；消融64节点/23位置。",
+      "limits": "主表块长度不同；分叉权重增量尚不显著；免额外训练不等于DFlash无训练。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "v1 §§4–5、Tables 1–2",
+        "sourceUrl": "https://arxiv.org/abs/2611.12356v1",
+        "excerpt": "Qwen3.5-4B/9B batch1，作者报告比DFlash最高+41.5%、DDTree +15.1%，主表块长度不同。匹配64节点/23位置消融：仅边缘分数515、完整方法554 tok/s、单权重PMI 550，分叉权重增量尚不显著。树构建免额外训练，不代表DFlash无训练。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:JetSpec": {
     "kind": "paper",
@@ -1809,7 +2199,20 @@ export const specDecEvidence = {
       "Tajana Rosing",
       "Hao Zhang"
     ],
-    "fullTitle": "JetSpec: Breaking the Scaling Ceiling of Speculative Decoding with Parallel Tree Drafting"
+    "fullTitle": "JetSpec: Breaking the Scaling Ceiling of Speculative Decoding with Parallel Tree Drafting",
+    "review": {
+      "result": "MATH-500 9.64×、开放聊天4.58× AR。",
+      "conditions": "作者项目页：Qwen3-8B、H100、greedy、节点预算256。",
+      "limits": "单流高预算；额外训练、专用引擎与在线容量均需考虑。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "v5 Abstract；https://jetspec-project.github.io/jetspec-web/",
+        "sourceUrl": "https://arxiv.org/abs/2606.18394v5",
+        "excerpt": "作者项目页 Qwen3-8B H100 greedy、节点预算256，MATH-500 9.64×、开放聊天4.58× AR；单流高预算结果，额外训练、专用引擎与在线容量均需考虑。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DistillSpec": {
     "kind": "paper",
@@ -1832,7 +2235,20 @@ export const specDecEvidence = {
       "Jean-François Kagy",
       "Rishabh Agarwal"
     ],
-    "fullTitle": "DistillSpec: Improving Speculative Decoding via Knowledge Distillation"
+    "fullTitle": "DistillSpec: Improving Speculative Decoding via Knowledge Distillation",
+    "review": {
+      "result": "标准任务相对普通speculative decoding +10–45%；另有6–10×组合。",
+      "conditions": "greedy及非贪心采样。",
+      "limits": "6–10×包含目标模型蒸馏及质量折中，非保持同一目标的独立草稿收益。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ICLR 2024 · Abstract",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2024/hash/8766fbc68e1ed1cdef712ce273e0a363-Abstract-Conference.html",
+        "excerpt": "作者报告在标准任务中相对普通 speculative decoding 提升10–45%，覆盖 greedy 与非贪心采样。另有6–10×加速组合包含目标模型蒸馏及质量折中，不是保持同一目标的独立草稿收益。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:REAL Loss": {
     "kind": "paper",
@@ -1848,7 +2264,20 @@ export const specDecEvidence = {
     "authors": [
       "Yu Tian"
     ],
-    "fullTitle": "REAL Loss: Optimizing Real Expected Acceptance Length for Speculative Decoding"
+    "fullTitle": "REAL Loss: Optimizing Real Expected Acceptance Length for Speculative Decoding",
+    "review": {
+      "result": "随机serving接受长度优于WTV/VSD/DBLast/static LK。",
+      "conditions": "固定Qwen3.6-35B-A3B目标、Domino草稿结构及推理过程；9任务子集、5种子，仅改变loss。",
+      "limits": "接受长度改善不等于端到端吞吐提升。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv · Abstract、controlled loss comparison",
+        "sourceUrl": "https://arxiv.org/abs/2611.14399",
+        "excerpt": "固定 Qwen3.6-35B-A3B 目标与 Domino 草稿结构、推理过程，9个任务子集、5个种子的随机 serving 接受长度优于 WTV/VSD/DBLast/static LK。仅改变训练 loss；结果不等于端到端吞吐提升。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:NanoSpec": {
     "kind": "paper",
@@ -1869,7 +2298,20 @@ export const specDecEvidence = {
       "Mengwei Xu",
       "Yun Ma"
     ],
-    "fullTitle": "NanoSpec: Accelerating Speculative Decoding using Minimalist In-Context Vocabularies"
+    "fullTitle": "NanoSpec: Accelerating Speculative Decoding using Minimalist In-Context Vocabularies",
+    "review": {
+      "result": "动态词表平均缩小超过40×至不足3K；draft time平均−51.6%；七任务端到端1.17–1.29× EAGLE-2/3。",
+      "conditions": "无需额外训练；七任务。",
+      "limits": "词表选择与访存实现联合收益；随机验证须匹配实际草稿分布。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ICML 2026 · Abstract",
+        "sourceUrl": "https://proceedings.mlr.press/v306/chen26fm.html",
+        "excerpt": "作者报告动态词表平均缩小超过40×至不足3K，无需额外训练；draft time 平均下降51.6%，七任务相对 EAGLE-2/3 端到端1.17–1.29×。收益来自词表选择与访存实现组合；随机验证必须匹配实际草稿分布。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Saguaro": {
     "kind": "paper",
@@ -1887,7 +2329,20 @@ export const specDecEvidence = {
       "Tri Dao",
       "Avner May"
     ],
-    "fullTitle": "Speculative Speculative Decoding"
+    "fullTitle": "Speculative Speculative Decoding",
+    "review": {
+      "result": "相对优化投机基线最高2×，相对开源引擎普通解码最高5×。",
+      "conditions": "官方会议摘要；提前计算候选。",
+      "limits": "候选、缓存、资源竞争增加；不等同同设备无条件重叠。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "官方会议摘要",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/1b96f01343ff10150e6719eb163e1536-Abstract-Conference.html",
+        "excerpt": "作者报告相对优化推测解码基线最高2×、相对开源推理引擎普通解码最高5×；提前计算增加候选、缓存与资源竞争，不等同于同设备草稿和验证无条件重叠。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:WISP": {
     "kind": "paper",
@@ -1912,7 +2367,20 @@ export const specDecEvidence = {
       "Ali R. Butt",
       "Dimitrios S. Nikolopoulos"
     ],
-    "fullTitle": "WISP: Waste- and Interference-Suppressed Distributed Speculative LLM Serving at the Edge via Dynamic Drafting and SLO-Aware Batching"
+    "fullTitle": "WISP: Waste- and Interference-Suppressed Distributed Speculative LLM Serving at the Edge via Dynamic Drafting and SLO-Aware Batching",
+    "review": {
+      "result": "相对中心化服务、SLED容量最高2.1×/4.1×，goodput最高1.94×/3.7×。",
+      "conditions": "端云网络及验证调度。",
+      "limits": "不可作为TP/EP collective优化证据。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v2 · Abstract；DOI 10.1145/3805653",
+        "sourceUrl": "https://arxiv.org/abs/2601.11652v2",
+        "excerpt": "作者报告相对中心化服务和 SLED，系统容量分别最高2.1×、4.1×，goodput 分别最高1.94×、3.7×。这是端云网络与验证调度条件下的结果，不能当作 TP/EP collective 优化证据。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:EfficientRollout": {
     "kind": "paper",
@@ -1937,7 +2405,20 @@ export const specDecEvidence = {
       "Hyung Il Koo",
       "Wonjun Kang"
     ],
-    "fullTitle": "EfficientRollout: System-Aware Self-Speculative Decoding for RL Rollouts"
+    "fullTitle": "EfficientRollout: System-Aware Self-Speculative Decoding for RL Rollouts",
+    "review": {
+      "result": "rollout时延最高−19.6%，RL端到端时延最高−12.7%，最终训练质量保持。",
+      "conditions": "相对加速AR rollout基线；RL policy变化、active batch缩小。",
+      "limits": "不等于普通在线服务goodput。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv · Abstract",
+        "sourceUrl": "https://arxiv.org/abs/2606.18967",
+        "excerpt": "相对加速 AR rollout 基线，作者报告 rollout 时延最高下降19.6%、RL 端到端时延最高下降12.7%，最终训练质量保持。目标 policy 不断变化与 active batch 缩小是该场景的特点，不等于普通在线服务 goodput。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "vllm-ascend#23324": {
     "kind": "pr",
@@ -2182,7 +2663,20 @@ export const specDecEvidence = {
     "method": "在 SGLang 中将批内请求组织成统一 super-tree，借助 sparse confidence gating 在深度与宽度之间动态分配预算。",
     "outcome": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
     "locator": "PMLR 306, pp.45636–45656 · Abstract",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "最高5.35× walltime加速，相对强基线提升超过20%。",
+      "conditions": "含Qwen3-235B；摘要口径。",
+      "limits": "峰值不能视为任意负载的goodput，各实验配置仍需核查。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "PMLR 306, pp.45636–45656 · Abstract",
+        "sourceUrl": "https://proceedings.mlr.press/v306/hu26ar.html",
+        "excerpt": "作者报告含 Qwen3-235B 的评测最高 5.35× walltime 加速，相对强基线提升超过 20%；峰值不可视为任意负载的 goodput，需核查各实验配置。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:D-cut": {
     "kind": "paper",
@@ -2207,7 +2701,20 @@ export const specDecEvidence = {
     "method": "按置信度联合裁剪批内候选深度，结合设备和并行方式相关的成本模型确定预算。",
     "outcome": "作者报告高并发平均加速由 1.26× 至 1.65×，MoE 最高 3.0× AR；不能据此推断在 Ascend 或其他图形状下成立。",
     "locator": "arXiv abstract",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "高并发平均加速1.26×→1.65×，MoE最高3.0× AR。",
+      "conditions": "高并发与MoE；摘要口径。",
+      "limits": "不能外推Ascend及其他graph形状。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv abstract",
+        "sourceUrl": "https://arxiv.org/abs/2607.14647",
+        "excerpt": "作者报告高并发平均加速由 1.26× 至 1.65×，MoE 最高 3.0× AR；不能据此推断在 Ascend 或其他图形状下成立。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:D3Tree": {
     "kind": "paper",
@@ -2228,7 +2735,20 @@ export const specDecEvidence = {
     "method": "训练轻量条件生存率预测头，沿祖先链累乘并剪出祖先闭合子树；重载时按 target GEMM tile 分配全局节点预算。",
     "outcome": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
     "locator": "arXiv abstract · conditional survival / batch budget",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "70/72负载配置最快；单请求3.2–4.0× AR，64并发1.3–1.8× AR。",
+      "conditions": "六个VLM verifier、17任务。",
+      "limits": "特定训练头与模型范围，不直接外推通用文本serving。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv abstract · conditional survival / batch budget",
+        "sourceUrl": "https://arxiv.org/abs/2611.11371",
+        "excerpt": "六个 VLM verifier、17 个任务，作者报告 70/72 负载配置最快；单请求 3.2–4.0× AR、64 并发 1.3–1.8× AR。属于特定训练头和模型范围，不能直接外推到通用文本 serving。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:CAST": {
     "kind": "paper",
@@ -2246,7 +2766,20 @@ export const specDecEvidence = {
     "method": "在动态树构造中加入 GPU 配置及 batch size 的成本信息，调整树结构。",
     "outcome": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
     "locator": "ICLR 2026 · Abstract",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "最高5.2×普通解码，通常较强方法+5–20%。",
+      "conditions": "六任务、六模型。",
+      "limits": "在目标部署重新测量成本和有效执行形状。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "ICLR 2026 · Abstract",
+        "sourceUrl": "https://proceedings.iclr.cc/paper_files/paper/2026/hash/7f9923be721e32592466d9a49c6364e1-Abstract-Conference.html",
+        "excerpt": "六任务、六模型中作者报告最高 5.2× 普通解码，通常较现有强方法提升 5–20%；需在目标部署重新测量成本和有效执行形状。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:MineDraft": {
     "kind": "paper",
@@ -2268,7 +2801,20 @@ export const specDecEvidence = {
     "method": "维护两个请求批，在一批验证期间为另一批草拟；以 vLLM plugin 接入。",
     "outcome": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
     "locator": "PMLR 306, pp.119206–119233 · Abstract",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "相对标准投机吞吐最高+75%、端到端时延最高−39%。",
+      "conditions": "跨请求批草稿与验证流水；摘要口径。",
+      "limits": "计入两批等待、资源竞争、容量及SLO；非同请求跨轮投机。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "PMLR 306, pp.119206–119233 · Abstract",
+        "sourceUrl": "https://proceedings.mlr.press/v306/tang26w.html",
+        "excerpt": "作者报告相较标准推测解码吞吐最高增加 75%、端到端时延最高下降 39%；须计入两批的等待、资源竞争、容量和 SLO，不等同单请求跨轮投机。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:SpecSearch": {
     "kind": "paper",
@@ -2286,7 +2832,20 @@ export const specDecEvidence = {
     "method": "分析成本模型缩小配置空间，再用标定或跨 GPU 学习预测器选择配置。",
     "outcome": "四种 GPU 上完整标定平均 2.01× AR、1.36× vLLM SD；无目标 GPU 标定的预测器相对 SD 1.30×，保留标定吞吐的 97.36%。RTX5090 DFlash 从低并发 3.50× AR 到高并发短输出 0.76×，不能外推 Ascend。",
     "locator": "arXiv abstract · Fig.1",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "完整标定平均2.01× AR、1.36× vLLM SD；无目标GPU标定预测器1.30× SD，保留标定吞吐97.36%；RTX5090 DFlash从3.50×降至0.76× AR。",
+      "conditions": "四种GPU；RTX5090低并发与高并发短输出。",
+      "limits": "不能外推Ascend。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv abstract · Fig.1",
+        "sourceUrl": "https://arxiv.org/abs/2611.22296",
+        "excerpt": "四种 GPU 上完整标定平均 2.01× AR、1.36× vLLM SD；无目标 GPU 标定的预测器相对 SD 1.30×，保留标定吞吐的 97.36%。RTX5090 DFlash 从低并发 3.50× AR 到高并发短输出 0.76×，不能外推 Ascend。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:EAGLE-Pangu": {
     "kind": "paper",
@@ -2304,7 +2863,20 @@ export const specDecEvidence = {
     "method": "显式 branch/commit cache manager、安全树 tensorization 与 fused teacher verification，保留 eager 参考路径。",
     "outcome": "240 turns 的 MT-Bench/HumanEval-style prompts，fused 路径相对 teacher-only greedy 平均 1.27×，作者报告 p99 2.46×；整套实现结果不能拆成单算子收益，也未证明随机采样语义。",
     "locator": "arXiv abstract · §§3–5",
-    "readDepth": "原文摘要核验"
+    "readDepth": "原文摘要核验",
+    "review": {
+      "result": "fused相对teacher-only greedy平均1.27×、作者报告p99 2.46×。",
+      "conditions": "240 turns，MT-Bench/HumanEval-style prompts。",
+      "limits": "整套实现不能拆为单算子收益，未证明随机采样语义。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv abstract · §§3–5",
+        "sourceUrl": "https://arxiv.org/abs/2603.08088",
+        "excerpt": "240 turns 的 MT-Bench/HumanEval-style prompts，fused 路径相对 teacher-only greedy 平均 1.27×，作者报告 p99 2.46×；整套实现结果不能拆成单算子收益，也未证明随机采样语义。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:DDTree": {
     "kind": "paper",
@@ -2321,7 +2893,20 @@ export const specDecEvidence = {
     "method": "对逐位置分布定义代理路径分数，以 best-first heap 在固定节点预算下选出前缀闭合树，用 ancestor-only mask 一次验证。",
     "outcome": "扩展 DFlash 的候选覆盖空间；最优性针对代理分数与节点预算，未证明真实分支概率或任意负载的墙钟最优。是 DForkTree 的直接比较对象。",
     "locator": "arXiv v1 · Abstract、§4.1–4.2、Propositions 1–2",
-    "readDepth": "原文摘要核查"
+    "readDepth": "原文摘要核查",
+    "review": {
+      "result": "扩展DFlash候选覆盖空间；代理分数与节点预算下的最优性。",
+      "conditions": "arXiv v1、固定节点预算、Propositions 1–2。",
+      "limits": "非真实分支概率或任意负载墙钟最优证明；DForkTree直接比较对象。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv v1 · Abstract、§4.1–4.2、Propositions 1–2",
+        "sourceUrl": "https://arxiv.org/abs/2604.12989v1",
+        "excerpt": "扩展 DFlash 的候选覆盖空间；最优性针对代理分数与节点预算，未证明真实分支概率或任意负载的墙钟最优。是 DForkTree 的直接比较对象。",
+        "kind": "已有解读摘要"
+      }
+    ]
   },
   "paper:Wavefront": {
     "kind": "paper",
@@ -2338,7 +2923,20 @@ export const specDecEvidence = {
     "method": "以学习的低秩 base 替代完整 LM Head，修正头读取块内全部前缀，使用固定次数 Jacobi 并行精化，配合 CUDA Graph 与融合 kernel。",
     "outcome": "Qwen3-8B 上相对 xPress、DSpark、DFlash 平均吞吐分别+2.6%、+10.7%、+23.6%；Qwen3.8-27B 相对 DFlash2、DSpark、xPress +7.6%、+10.6%、+5.0%。收益包含训练结构与执行优化，不能归因于 kernel 单项；作者评测延伸至 c32。",
     "locator": "arXiv · Abstract、§3.2",
-    "readDepth": "原文摘要核查"
+    "readDepth": "原文摘要核查",
+    "review": {
+      "result": "Qwen3-8B相对xPress/DSpark/DFlash +2.6%/+10.7%/+23.6%；Qwen3.8-27B相对DFlash2/DSpark/xPress +7.6%/+10.6%/+5.0%。",
+      "conditions": "两模型；作者评测延伸至c32。",
+      "limits": "包含训练结构和执行优化，不可单独归因kernel。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "arXiv · Abstract、§3.2",
+        "sourceUrl": "https://arxiv.org/abs/2611.31638",
+        "excerpt": "Qwen3-8B 上相对 xPress、DSpark、DFlash 平均吞吐分别+2.6%、+10.7%、+23.6%；Qwen3.8-27B 相对 DFlash2、DSpark、xPress +7.6%、+10.6%、+5.0%。收益包含训练结构与执行优化，不能归因于 kernel 单项；作者评测延伸至 c32。",
+        "kind": "已有解读摘要"
+      }
+    ]
   }
 } satisfies Record<string, SpecDecEvidence>;
 
