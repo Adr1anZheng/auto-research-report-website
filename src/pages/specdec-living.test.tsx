@@ -254,10 +254,23 @@ describe("SpecDec novice-to-research reading contract", () => {
         expect(ref.section).toBeTruthy();
         expect(ref.excerpt).toBeTruthy();
         expect(ref.sourceUrl).toMatch(/^https:\/\//);
-        expect(new URL(ref.sourceUrl).hostname).toBe(new URL(card.href).hostname);
+        const originalHost = new URL(card.href).hostname;
+        const sourceHost = new URL(ref.sourceUrl).hostname;
+        if (ref.kind === "原文摘要镜像") {
+          const originalId = card.href.match(/\/abs\/([^/]+)$/)?.[1];
+          expect(originalId).toBeTruthy();
+          expect(new URL(ref.sourceUrl).pathname).toBe("/abs/" + originalId);
+          expect(["searcharxiv.org", "arxiv.cnoctave.top"]).toContain(sourceHost);
+        } else if (card.id === "paper:AdaServe" && sourceHost === "arxiv.org") {
+          expect(ref.sourceUrl).toBe("https://arxiv.org/abs/2501.12162");
+        } else {
+          expect(sourceHost).toBe(originalHost);
+        }
       }
       if (card.kind === "paper") {
         expect(card.readDepth).toBeTruthy();
+        expect(card.sourceReview?.date).toBe("2026-12-01");
+        expect(card.sourceReview?.level).toBeTruthy();
         expect(card.authors?.length).toBeGreaterThan(0);
         expect(card.venue).toBeTruthy();
         expect(card.paperDetail?.scenario).toBeTruthy();
@@ -270,6 +283,7 @@ describe("SpecDec novice-to-research reading contract", () => {
         }
       } else {
         expect(card.repository).toBeTruthy();
+        expect(card.evidenceRefs?.some(ref => ref.kind === "原文数据摘要")).toBe(true);
         expect(card.number).toBeGreaterThan(0);
         expect(card.status).toBeTruthy();
         expect(card.platform?.label).toBeTruthy();
@@ -288,7 +302,7 @@ describe("SpecDec novice-to-research reading contract", () => {
     const analysis = render("/topics/speculative-decoding?view=analysis");
     expect(analysis).toContain("推测采样的输出正确性与生成约束");
     expect(analysis).toContain("标准线性精确推测采样已有成熟解决方法");
-    expect(analysis).toContain("Ascend 仓库改动");
+    expect(analysis).toContain("Ascend A2 · 910B3");
     expect(analysis).toContain("论文机制与实验");
     const detail = render("/topics/speculative-decoding?view=analysis&problem=state-commit&card=vllm-ascend%2322548");
     expect(detail).toContain("173.15");
@@ -307,6 +321,16 @@ describe("SpecDec novice-to-research reading contract", () => {
     const block = render("/topics/speculative-decoding?view=analysis&problem=sampling-correctness&card=paper%3ABlock%20Verification");
     expect(block).toContain("1.66%/+4.24%/+6.07%");
     expect(block).toContain("温度0退化为逐token验证");
+    const rollout = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3AEfficientRollout");
+    expect(rollout).toContain("24.2%");
+    expect(rollout).toContain("15.6%");
+    expect(rollout).toContain("NeurIPS 2026");
+    const tune = render("/topics/speculative-decoding?view=analysis&problem=profitability&card=paper%3ATableTune");
+    expect(tune).toContain("原文摘要镜像");
+    expect(tune).toContain("https://searcharxiv.org/abs/2610.38968");
+    const lookahead = findSpecDecEntry("history", "vllm#61589")?.card;
+    expect(lookahead?.review?.result).toContain("9.09→12.43");
+    expect(findSpecDecEntry("distributed", "vllm#62769")?.card.review?.result).toContain("64–68μs");
     expect(findSpecDecEntry("state-commit", "vllm-ascend#23193")?.card.status).toBe("已合并");
     expect(filterSpecDecProblems("pr", "Narrow the DFlash/DFlash2 draft block").flatMap(row => row.evidence).some(card => card.id === "vllm#66612")).toBe(true);
   });
