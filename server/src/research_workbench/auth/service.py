@@ -13,12 +13,25 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .github import GitHubClient, GitHubUnavailable
 from .models import SECRET, AuthError, CurrentMember, GitHubIdentity, github_login, safe_return_to
-from .rate_limit import BoundedRateLimiter
-from .security import AuthSecurityMiddleware, check_csrf, check_host, cookie, csrf_token
+from .passwords import normalize_local_username
+from .rate_limit import BoundedRateLimiter, LocalLoginGuard
+from .security import (
+    AuthSecurityMiddleware,
+    check_csrf,
+    check_host,
+    check_local_origin,
+    cookie,
+    csrf_token,
+)
 
 
 class _Input(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _LocalLogin(_Input):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256, repr=False)
 
 
 class _Resolve(_Input):
@@ -113,9 +126,11 @@ class AuthService:
             )
         }
         self.initialized = False
+        self.local_login_guard = LocalLoginGuard(config, clock=self.store.clock)
         self.router = self._router()
 
     def reset_rate_limits(self):
+        self.local_login_guard.reset()
         for limiter in self._rate_limits.values():
             limiter.reset()
 
@@ -205,6 +220,52 @@ class AuthService:
 
     def _router(self):
         router = APIRouter(include_in_schema=False)
+
+        @router.post("/auth/local/login")
+        async def local_login(request: Request):
+            self.ensure_available(request)
+            check_local_origin(request, self.config)
+            body = await _body(request, _LocalLogin)
+            username = normalize_local_username(body.username)
+            ticket, retry_after, audit = self.local_login_guard.check(
+                self._client_key(request), username
+            )
+            if ticket is None:
+                if audit:
+                    await asyncio.to_thread(self.store.audit_local_rate_limit)
+                raise AuthError(
+                    429,
+                    "rate_limited",
+                    "登录尝试过于频繁，请稍后重试。",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            result = await asyncio.to_thread(
+                self.store.authenticate_local,
+                username,
+                body.password,
+                self.config.session_absolute_seconds,
+                previous_token=cookie(request, self._name("session")),
+            )
+            self.local_login_guard.finish(ticket, success=result is not None)
+            if result is None:
+                raise AuthError(401, "invalid_credentials", "用户名或密码错误。")
+            token, member, expires_at = result
+            expires_at = min(expires_at, self.store.clock() + self.config.session_idle_seconds)
+            response = JSONResponse(
+                {
+                    "authenticated": True,
+                    "member": member.public(),
+                    "csrf_token": csrf_token(token),
+                    "expires_at": datetime.fromtimestamp(expires_at, timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                },
+                headers={"Cache-Control": "no-store", "Vary": "Cookie"},
+            )
+            self._set_cookie(response, "session", token, self.config.session_absolute_seconds)
+            self._clear_cookie(response, "oauth")
+            self._clear_cookie(response, "notice")
+            return response
 
         @router.get("/auth/github/login")
         async def login(request: Request):

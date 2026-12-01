@@ -6,6 +6,7 @@ import { adminLocation, researchPath, type ResearchContext } from "./workbench-n
 type WorkbenchSessionState = {
   api: WorkbenchApi; session?: Session; checking: boolean; validating: boolean; message: string; checkError: string; connection: string;
   logoutRetry: boolean | null; checkSession: () => Promise<void>; logout: (all: boolean) => Promise<void>;
+  loginLocal: (username: string, password: string) => Promise<void>;
   research: ResearchContext; rememberResearch: () => ResearchContext; openResearch: (path: string) => void;
 };
 const Context = createContext<WorkbenchSessionState | null>(null);
@@ -52,7 +53,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
   const logoutPending = useRef(false), loginResult = useRef("");
   const current = useRef<Session | undefined>(undefined);
   const flight = useRef<Promise<void> | null>(null), generation = useRef(0);
-  const signingOut = useRef(false), alive = useRef(true);
+  const signingOut = useRef(false), alive = useRef(true), localLoginPending = useRef(false);
   const reject = useCallback((error: WorkbenchError) => {
     if (!alive.current) return;
     const hadSession = !!current.current;
@@ -64,7 +65,7 @@ function EnabledSession({ children }: { children: ReactNode }) {
     setMessage(loginResult.current);
   }, [api]);
   const checkSession = useCallback((): Promise<void> => {
-    if (!alive.current || signingOut.current || logoutPending.current) return Promise.resolve();
+    if (!alive.current || signingOut.current || logoutPending.current || localLoginPending.current) return Promise.resolve();
     if (flight.current) return flight.current;
     const expected = generation.current;
     setValidating(true);
@@ -106,6 +107,17 @@ function EnabledSession({ children }: { children: ReactNode }) {
       queueMicrotask(() => { if (!alive.current) { generation.current++; api.onSessionRejected = undefined; api.clear(); flight.current = null; } });
     };
   }, [api, checkSession, reject]);
+  async function loginLocal(username: string, password: string): Promise<void> {
+    generation.current++; flight.current = null; api.cancelPending();
+    localLoginPending.current = true; setValidating(false);
+    try {
+      const next = await api.loginLocal(username, password);
+      if (!alive.current) return;
+      generation.current++; flight.current = null; api.cancelPending();
+      loginResult.current = ""; setMessage(""); setCheckError(""); setChecking(false);
+      current.current = next; setSession(next);
+    } finally { localLoginPending.current = false; }
+  }
   async function logout(all: boolean) {
     generation.current++; flight.current = null; api.cancelPending(); loginResult.current = "";
     signingOut.current = true; logoutPending.current = true; current.current = undefined;
@@ -144,5 +156,5 @@ function EnabledSession({ children }: { children: ReactNode }) {
     if (locationRef.current.pathname !== adminLocation) navigate(next);
   };
   const connection = session && checkError ? `${checkError} 已暂停新的操作，已接收的生成继续。` : "";
-  return <Context.Provider value={{ api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, rememberResearch, openResearch }}>{children}</Context.Provider>;
+  return <Context.Provider value={{ api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, loginLocal, research, rememberResearch, openResearch }}>{children}</Context.Provider>;
 }

@@ -359,10 +359,11 @@ describe("independent management navigation and header account", () => {
 
 describe("automatic session checks and failure-only retry", () => {
   const checks = () => fetcher.mock.calls.filter(([path]) => path === "/api/session").length;
-  it("shows only the GitHub action after a normal anonymous result", async () => {
+  it("shows GitHub and a collapsed local admin disclosure after a normal anonymous result", async () => {
     sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 登录" });
     const gate = screen.getByRole("region", { name: "研究查询" });
-    expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
+    expect(within(gate).getByRole("button", { name: "管理员本地账密登录" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(gate).queryByLabelText("密码")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(screen.getByText("研究查询须由管理员开通，访客无权限使用。")).toBeTruthy();
     expect(screen.getByRole("link", { name: "GitHub 登录" })).toBeTruthy();
