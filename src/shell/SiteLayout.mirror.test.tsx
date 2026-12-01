@@ -60,7 +60,7 @@ it.each(["", "https://workbench.sage.org.ai"])("never shows a mirror notice in p
   vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
   vi.stubEnv("VITE_WORKBENCH_ORIGIN", origin);
   show();
-  await within(screen.getByRole("banner")).findByRole("link", { name: "GitHub 登录" });
+  await within(screen.getByRole("banner")).findByRole("link", { name: "登录" });
   expect(screen.queryByRole("note", { name: mirrorLabel })).toBeNull();
   expect(screen.getAllByRole("banner")).toHaveLength(1);
 });

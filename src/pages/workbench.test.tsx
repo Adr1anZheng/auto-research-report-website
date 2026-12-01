@@ -11,7 +11,7 @@ import type { Job, Study, Member } from "./workbench-api";
 const time = "2026-11-28T00:00:00Z";
 const makeStudy = (id: string, name: string): Study => ({ id, name, description: "受控测试资料", createdAt: time, updatedAt: time, expiresAt: "2027-05-28T00:00:00Z", reportCount: 0, activeJobCount: 0 });
 const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: new Date(Date.parse(time) + number * 60000).toISOString(), completedAt: time, reportExpiresAt: new Date(Date.parse(time) + 30 * 86400000).toISOString(), reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { reportId: id, userReadableUntil: new Date(Date.parse(time) + 30 * 86400000).toISOString(), report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
-const member = { user_id: "member-a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
+const member = { auth_provider: "github" as const, username: "controlled-a", display_name: "controlled-a", user_id: "member-a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 let adminMembers: Member[];
 let studies: Study[], jobs: Job[], session: any, sessionStatus: number, charged: number, failRead: boolean, loseSubmission: boolean;
@@ -158,7 +158,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     show(); await screen.findByText("第二份报告问题"); const card = within(screen.getByTestId("job-j1")); fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(card.getByRole("button", { name: "下载 HTML" }));
     await waitFor(() => expect(resolve).toBeTypeOf("function"));
     if (reason === "deadline") now = Date.parse(jobs[0].userReadableUntil!);
-    else { sessionStatus = 401; fireEvent(window, new Event("focus")); await screen.findByRole("link", { name: "使用 GitHub 登录" }); }
+    else { sessionStatus = 401; fireEvent(window, new Event("focus")); await screen.findByRole("link", { name: "使用 GitHub 账号登录" }); }
     await act(async () => { resolve(new Response("<h1>late controlled file</h1>", { headers: { "content-type": "text/html" } })); });
     expect(saved).not.toHaveBeenCalled(); expect(URL.createObjectURL).not.toHaveBeenCalled();
     if (reason === "deadline") expect(card.getByText("已到期并存档")).toBeTruthy();
@@ -205,7 +205,7 @@ describe("member workbench interactions using controlled fixtures", () => {
 
   it.each([401, 403])("clears reports and drafts on expired or disabled session (%i)", async (status) => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "私有草稿" } });
-    sessionStatus = status; fireEvent(window, new Event("focus")); await screen.findByRole("link", { name: "使用 GitHub 登录" });
+    sessionStatus = status; fireEvent(window, new Event("focus")); await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(screen.queryByDisplayValue("私有草稿")).toBeNull(); expect(screen.queryByRole("heading", { name: "研究甲" })).toBeNull();
   });
   it("clears the previous member when the authenticated identity changes", async () => {
@@ -310,7 +310,7 @@ describe("independent management navigation and header account", () => {
   });
   it("requires login for a direct management URL and returns login to that URL", async () => {
     sessionStatus = 401; show("/research/admin");
-    const link = await screen.findByRole("link", { name: "使用 GitHub 登录" });
+    const link = await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     expect(link.getAttribute("href")).toContain("return_to=%2F%23%2Fresearch%2Fadmin");
     expect(screen.getByRole("heading", { name: "管理后台", level: 1 })).toBeTruthy();
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/api/admin/"))).toBe(false);
@@ -360,14 +360,15 @@ describe("independent management navigation and header account", () => {
 
 describe("automatic session checks and failure-only retry", () => {
   const checks = () => fetcher.mock.calls.filter(([path]) => path === "/api/session").length;
-  it("shows GitHub and a collapsed local admin disclosure after a normal anonymous result", async () => {
-    sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 登录" });
+  it("shows unified login, registration and GitHub actions after a normal anonymous result", async () => {
+    sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     const gate = screen.getByRole("region", { name: "研究查询" });
-    expect(within(gate).getByRole("button", { name: "管理员本地账密登录" }).getAttribute("aria-expanded")).toBe("false");
-    expect(within(gate).queryByLabelText("密码")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(1);
+    expect(within(gate).queryByRole("button")).toBeNull(); expect(within(gate).getAllByRole("link")).toHaveLength(3);
+    expect(within(gate).getByRole("link", { name: "前往登录" }).getAttribute("href")).toBe("/login?next=%2Fresearch");
+    expect(within(gate).getByRole("link", { name: "注册新账号" }).getAttribute("href")).toBe("/register?next=%2Fresearch");
     expect(screen.queryByText("重新检查登录状态")).toBeNull(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    expect(screen.getByText("研究查询须由管理员开通，访客无权限使用。")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "GitHub 登录" })).toBeTruthy();
+    expect(screen.getByText("开放注册，注册后即可开始研究。支持用户名和密码登录，也可使用 GitHub 账号登录。")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "登录" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("仍可公开浏览");
   });
   it("checks automatically on an authenticated return and coalesces focus/visibility/pageshow without losing a draft", async () => {
@@ -380,7 +381,7 @@ describe("automatic session checks and failure-only retry", () => {
     expect(screen.queryByText("正在确认登录状态…")).toBeNull(); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     await act(async () => { resolve(json(session)); });
     expect(checks()).toBe(before + 1); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "使用 GitHub 登录" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "使用 GitHub 账号登录" })).toBeNull();
   });
   it.each(["anonymous", "member"])("explains a network failure safely and removes retry when recovery returns %s", async (result) => {
     hook = (path) => path === "/api/session" ? Promise.reject(new TypeError("raw transport detail token=do-not-display")) : undefined;
@@ -390,7 +391,7 @@ describe("automatic session checks and failure-only retry", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
     expect(screen.queryByText("无法连接登录服务，请检查网络后重试。")).toBeNull();
-    if (result === "anonymous") expect(screen.getByRole("link", { name: "使用 GitHub 登录" })).toBeTruthy();
+    if (result === "anonymous") expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
     else await screen.findByLabelText("账号菜单 @controlled-a");
   });
   it("explains service failure without exposing the raw response, and retries automatically into the member view", async () => {
@@ -411,7 +412,7 @@ describe("automatic session checks and failure-only retry", () => {
   });
 
   it("automatically discovers a login from another tab without a retry button", async () => {
-    sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 登录" });
+    sessionStatus = 401; show("/research"); await screen.findByRole("link", { name: "使用 GitHub 账号登录" });
     sessionStatus = 200; fireEvent(document, new Event("visibilitychange"));
     await screen.findByLabelText("账号菜单 @controlled-a"); await screen.findByRole("button", { name: /研究甲/ });
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
@@ -442,7 +443,7 @@ describe("automatic session checks and failure-only retry", () => {
     expect(screen.getByText("登录状态检查未完成，请重试。")).toBeTruthy(); expect(document.body.textContent).not.toContain("private diagnostic");
     hook = undefined; sessionStatus = 401; fireEvent.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "重试" })).toBeNull());
-    expect(screen.getByRole("link", { name: "使用 GitHub 登录" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
   });
   it.each([false, true])("does not restore private contents from a check completed after logout (all=%s)", async (all) => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "退出后应移除的草稿" } });
@@ -466,7 +467,7 @@ describe("automatic session checks and failure-only retry", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await screen.findByText("登录会话已失效，请重新登录。");
     await act(async () => { resolve(json(session)); });
     expect(screen.queryByText("第一份报告问题")).toBeNull(); expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
-    expect(screen.getByRole("link", { name: "使用 GitHub 登录" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
   });
   it("clears private contents when a failed background check outlives the known session expiry", async () => {
     show(); await screen.findByText("第二份报告问题");
@@ -718,7 +719,7 @@ describe("approved management tables and confirmed limits", () => {
   it("clears all management data when a protected response revokes admin permission", async () => {
     await management(); hook = (path) => path.startsWith("/api/admin/members?") ? Promise.resolve(json({ detail: { code: "admin_required", message: "此操作需要管理员权限。" } }, 403)) : undefined;
     fireEvent.click(screen.getByRole("button", { name: "刷新" })); await screen.findByText("当前账号没有管理权限，请重新登录后核对。");
-    expect(screen.queryByRole("table")).toBeNull(); expect(screen.queryByRole("spinbutton")).toBeNull(); expect(screen.getByRole("link", { name: "使用 GitHub 登录" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull(); expect(screen.queryByRole("spinbutton")).toBeNull(); expect(screen.getByRole("link", { name: "使用 GitHub 账号登录" })).toBeTruthy();
   });
 });
 

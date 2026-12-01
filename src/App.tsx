@@ -1,5 +1,5 @@
 import "./style.css";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import Dashboard from "./Dashboard";
 import ResearchQuery from "./pages/ResearchQuery";
 import {
@@ -59,6 +59,8 @@ import {
   type Asset,
   type ChapterKey,
 } from "./types";
+const AuthLoginPage = lazy(() => import("./pages/AuthLoginPage"));
+const AuthRegisterPage = lazy(() => import("./pages/AuthRegisterPage"));
 const statusLabels: Record<string, string> = {
   available: "可阅读",
   zero_candidates: "零候选",
@@ -173,6 +175,8 @@ export default function App() {
     [mobile, setMobile] = useState(false);
   const location = useLocation();
   const research = useMatch("/research");
+  const authRoute = location.pathname === "/login" || location.pathname === "/register";
+  const workbenchRoute = !!research || location.pathname === "/research/admin" || location.pathname === "/research/archives";
   const routeReportId = location.pathname.split("/")[2];
   const currentReportId = catalog?.items.some(
     (i) => i.id === routeReportId && i.status === "available",
@@ -328,7 +332,11 @@ export default function App() {
           </div>
         </header>
         <main id="main-content" tabIndex={-1}>
-          {research ? <ResearchQuery /> : error ? (
+          {authRoute ? (
+            <Suspense fallback={<div className="loading">正在打开登录页面…</div>}>
+              <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
+            </Suspense>
+          ) : workbenchRoute ? <ResearchQuery /> : error ? (
             <State title="日报索引加载失败" error>
               {error}
             </State>

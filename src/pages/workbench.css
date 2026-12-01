@@ -230,9 +230,6 @@
 
 .wb-record-report { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border-default, #d0ded5); }
 
-.wb-local-login { margin-top: 1.25rem; max-width: 22rem; }
-.wb-local-toggle { font-size: .875rem; }
-.wb-local-form { display: grid; gap: .65rem; margin-top: 1rem; }
-.wb-local-form input { width: 100%; box-sizing: border-box; }
-.wb-local-form button { margin-top: .35rem; }
-.wb-local-error { margin: .25rem 0 0; color: var(--danger, #b42318); font-size: .875rem; }
+.wb-provider-badge { display: inline-flex; align-items: center; padding: .12rem .45rem; margin: .3rem .25rem .15rem 0; border: 1px solid var(--border-default); border-radius: 999px; font-size: .72rem; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.wb-provider-github { background: var(--bg-subtle); color: var(--ink-secondary); }
+.wb-provider-local { background: var(--brand-soft); color: var(--brand-primary); }

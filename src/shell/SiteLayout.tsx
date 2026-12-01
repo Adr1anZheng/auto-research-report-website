@@ -341,7 +341,7 @@ export default function SiteLayout({
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden || privateResearch} />
+      <ResearchAssistant hidden={assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
     </div>
   );
 }
