@@ -5,7 +5,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SiteLayout from "./SiteLayout";
 import { WorkbenchSessionProvider } from "../pages/WorkbenchSession";
-import { siteLoginReturn } from "../pages/workbench-navigation";
+import { safeNextPath } from "../pages/workbench-navigation";
 
 const member = { user_id: "a", github_id: 11, github_login: "controlled-a", is_admin: false, status: "active", daily_generation_limit: 5, active_job_limit: 1 };
 const session = { authenticated: true, member, csrf_token: "controlled-csrf", expires_at: "2099-01-01T00:00:00Z" };
@@ -28,20 +28,20 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resto
 
 describe("shared same-origin login entry", () => {
   it.each(["/", "/reports", "/reports/2026-11-28?version=abc&section=chapter-3", "/topics/kv-cache", "/group-mods/mod-1", "/research?study=s1&job=j1&token=discard"])("offers login without restricting the public page at %s", async (path) => {
-    show(path); const link = await header().findByRole("link", { name: "GitHub 登录" });
+    show(path); const link = await header().findByRole("link", { name: "登录" });
     const href = new URL(link.getAttribute("href")!, "https://workbench.example.org");
     const [pathname, query] = path.split("?");
-    expect(href.pathname).toBe("/auth/github/login"); expect(href.searchParams.get("return_to")).toBe(siteLoginReturn(pathname, query ? "?" + query : ""));
+    expect(href.pathname).toBe("/login"); expect(href.searchParams.get("next")).toBe(safeNextPath(pathname + (query ? "?" + query : "")));
     expect(screen.getByTestId("page-location").textContent).toBe(path);
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
     expect(fetcher.mock.calls.map(([input]) => input)).toEqual(["/api/session"]);
   });
   it("automatically adopts login from another tab and keeps the current public route", async () => {
-    show(); await header().findByRole("link", { name: "GitHub 登录" });
+    show(); await header().findByRole("link", { name: "登录" });
     fetcher.mockResolvedValue(json(session));
     await act(async () => { fireEvent(window, new Event("focus")); fireEvent(window, new Event("pageshow")); fireEvent(document, new Event("visibilitychange")); });
     await header().findByLabelText("账号菜单 @controlled-a"); expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(header().queryByRole("link", { name: "GitHub 登录" })).toBeNull();
+    expect(header().queryByRole("link", { name: "登录" })).toBeNull();
     expect(screen.getByTestId("page-location").textContent).toBe("/topics/kv-cache");
   });
   it.each([false, true])("reuses the account menu for real logout semantics (all=%s)", async (all) => {
@@ -53,17 +53,17 @@ describe("shared same-origin login entry", () => {
     await screen.findByText(all ? "已退出所有设备。" : "已退出当前设备。");
     const request = fetcher.mock.calls.find(([path]) => path === (all ? "/api/session/logout-all" : "/api/session/logout"));
     expect(request?.[1].headers["X-CSRF-Token"]).toBe("controlled-csrf");
-    await header().findByRole("link", { name: "GitHub 登录" });
+    await header().findByRole("link", { name: "登录" });
     expect(screen.getByTestId("page-location").textContent).toBe("/reports");
   });
   it("retains an unconfirmed logout and exposes only its explicit retry", async () => {
     fetcher.mockResolvedValueOnce(json(session)); show(); fireEvent.click(await header().findByLabelText("账号菜单 @controlled-a"));
     fetcher.mockRejectedValue(new TypeError("raw logout token=private")); fireEvent.click(header().getByRole("button", { name: "退出当前设备" }));
     const retry = await screen.findByRole("button", { name: "重试退出" });
-    expect(header().queryByRole("link", { name: "GitHub 登录" })).toBeNull(); expect(header().getByLabelText("退出尚未确认")).toBeTruthy();
+    expect(header().queryByRole("link", { name: "登录" })).toBeNull(); expect(header().getByLabelText("退出尚未确认")).toBeTruthy();
     const before = fetcher.mock.calls.length; fireEvent(window, new Event("focus")); expect(fetcher.mock.calls).toHaveLength(before);
     fetcher.mockResolvedValue(new Response(null, { status: 204 })); fireEvent.click(retry);
-    await screen.findByText("已退出当前设备。"); await header().findByRole("link", { name: "GitHub 登录" });
+    await screen.findByText("已退出当前设备。"); await header().findByRole("link", { name: "登录" });
     expect(document.body.textContent).not.toContain("token=private");
   });
 });
@@ -82,7 +82,7 @@ describe("non-research login feedback", () => {
     await act(async () => { fireEvent(window, new Event("focus")); }); expect(fetcher).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("link", { name: "前往日报档案" }));
     expect(screen.getByText(String(notice))).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-    const link = header().getByRole("link", { name: "GitHub 登录" }); expect(link.getAttribute("href")).toContain(encodeURIComponent("/#/reports"));
+    const link = header().getByRole("link", { name: "登录" }); expect(link.getAttribute("href")).toContain(encodeURIComponent("/reports"));
     expect(document.body.textContent).not.toContain("token=private");
   });
   it.each(["network", "service"])("shows a safe %s failure and removes retry on recovery", async (kind) => {
@@ -100,15 +100,14 @@ describe("non-research login feedback", () => {
 describe("Pages stays outside the private session origin", () => {
   it.each(["/", "/reports/2026-11-28?version=abc", "/topics/kv-cache", "/group-mods/mod-1", "/research?study=s1&job=j1"])("uses only the configured fixed host from %s", async (path) => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", "https://research.example.org"); show(path);
-    const link = header().getByRole("link", { name: "GitHub 登录" }); const href = new URL(link.getAttribute("href")!);
-    expect(href.origin).toBe("https://research.example.org"); expect(href.pathname).toBe("/auth/github/login");
-    const [pathname, query] = path.split("?"); expect(href.searchParams.get("return_to")).toBe(siteLoginReturn(pathname, query ? "?" + query : ""));
+    const link = header().getByRole("link", { name: "登录" }); const href = new URL(link.getAttribute("href")!);
+    expect(href.href).toBe("https://research.example.org/#/login");
     await act(async () => { fireEvent(window, new Event("focus")); fireEvent(window, new Event("pageshow")); }); expect(fetcher).not.toHaveBeenCalled();
     expect(screen.queryByLabelText(/账号菜单 @/)).toBeNull();
   });
-  it.each(["", "http://example.org", "https://name:secret@example.org", "https://example.org/path", "https://example.org/?token=x", "https://temporary.trycloudflare.com"])("offers no local or unsafe auth request for configuration %s", (configured) => {
+  it.each(["", "http://example.org", "https://name:secret@example.org", "https://example.org/path", "https://example.org/?token=x", "https://temporary.trycloudflare.com", "https://a.trycloudflare.com.", "https:evil.com", "https://example.org.\n", "https://trycloudflare.com"])("offers no local or unsafe auth request for configuration %s", (configured) => {
     vi.stubEnv("VITE_WORKBENCH_MODE", ""); vi.stubEnv("VITE_WORKBENCH_ORIGIN", configured); show("/");
-    expect(header().queryByRole("link", { name: "GitHub 登录" })).toBeNull(); expect(screen.getByText("登录暂不可用，请联系管理员。")).toBeTruthy();
+    expect(header().queryByRole("link", { name: "登录" })).toBeNull(); expect(screen.getByText("登录暂不可用，请联系管理员。")).toBeTruthy();
     expect(fetcher).not.toHaveBeenCalled(); expect(document.querySelector('a[href^="/auth/"]')).toBeNull();
   });
 });

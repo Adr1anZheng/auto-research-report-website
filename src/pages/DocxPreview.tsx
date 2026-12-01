@@ -12,6 +12,8 @@ const TopicPages = lazy(() => import("./TopicPages"));
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
 const GroupMods = lazy(() => import("./GroupMods"));
+const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
+const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
 
 function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   const { day: requestedDay } = useParams();
@@ -39,9 +41,10 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
 
 export default function DocxPreview() {
   const { pathname } = useLocation();
+  const authRoute = pathname === "/login" || pathname === "/register";
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
-  const result = useJson<Catalog>(topicRoute || groupRoute ? undefined : "catalog.json");
+  const result = useJson<Catalog>(authRoute || topicRoute || groupRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
     () => (catalog?.schemaVersion === 1 ? Object.keys(catalog.days).sort().reverse() : []),
@@ -55,7 +58,11 @@ export default function DocxPreview() {
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute}>
-      {groupRoute ? (
+      {authRoute ? (
+        <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
+          <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
+        </Suspense>
+      ) : groupRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开组内 MOD…</div>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense>
       ) : pathname === "/contributors" ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开贡献者页面…</div>}>

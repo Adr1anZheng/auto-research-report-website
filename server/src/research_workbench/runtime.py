@@ -1,20 +1,78 @@
 """One website dispatcher process per persistent directory."""
 
 import os
+import stat
 from pathlib import Path
+
+
+def open_private_directory(directory: Path, *, create=False):
+    """Pin a POSIX directory without following links or unsafe writable ancestors."""
+    directory = Path(directory).expanduser()
+    if ".." in directory.parts:
+        raise ValueError("parent traversal is not allowed")
+    directory = directory.absolute()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(directory.anchor, flags)
+    try:
+        for component in directory.parts[1:]:
+            metadata = os.fstat(descriptor)
+            if metadata.st_mode & stat.S_IWOTH and not metadata.st_mode & stat.S_ISVTX:
+                raise ValueError("unsafe world-writable ancestor directory")
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(component, mode=0o700, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        if os.fstat(descriptor).st_mode & stat.S_IWOTH:
+            raise ValueError("immediate directory must not be world-writable")
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 class InstanceLock:
     """Use an OS advisory lock, released automatically if the process exits."""
 
     def __init__(self, directory: Path):
-        self.directory = Path(directory).expanduser().resolve()
+        directory = Path(directory).expanduser()
+        if ".." in directory.parts:
+            raise ValueError("parent traversal is not allowed")
+        self.directory = directory.absolute()
         self.stream = None
 
     def __enter__(self):
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        descriptor = os.open(self.directory / ".instance.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        self.stream = os.fdopen(descriptor, "r+b")
+        if os.name == "posix":
+            directory = open_private_directory(self.directory, create=True)
+            try:
+                descriptor = os.open(
+                    ".instance.lock",
+                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                    0o600,
+                    dir_fd=directory,
+                )
+                try:
+                    metadata = os.fstat(descriptor)
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                        raise ValueError("instance lock must be a regular file with one link")
+                    os.fchmod(descriptor, 0o600)
+                    self.stream = os.fdopen(descriptor, "r+b")
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+            finally:
+                os.close(directory)
+        else:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor = os.open(self.directory / ".instance.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            self.stream = os.fdopen(descriptor, "r+b")
         try:
             if os.name == "nt":
                 import msvcrt

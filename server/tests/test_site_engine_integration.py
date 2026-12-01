@@ -139,6 +139,7 @@ class Engine:
     def start(self, resume=False, bind_retries=3):
         command = [
             self.python,
+            "-B",  # Acceptance processes must not write bytecode into engine source trees.
             "-u",
             str(self.script),
             "--state-dir",
@@ -783,7 +784,7 @@ assert count==1
 print(json.dumps({'accepted':True,'expiredNewIdsRejected':2,'executionCount':count,'retained':retained['status'],'started':retained['started']}))
 """
     output = subprocess.check_output(
-        [python, "-I", "-c", probe, str(tmp_path / "real-engine-clock-state")],
+        [python, "-I", "-B", "-c", probe, str(tmp_path / "real-engine-clock-state")],
         input=json.dumps(
             {
                 "websiteNow": env.clock[0],

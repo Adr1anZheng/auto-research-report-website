@@ -1,18 +1,19 @@
+import { identityText } from "./workbench-admin-model";
 import { dateText, listDateText, workbenchStageLabels } from "./workbench-ui";
 import { deadlineReached } from "./workbench-retention";
 
 /** Display models, not wire DTOs; all names and inputs come from authorized catalog responses. */
 export type AdminGenerationRow = {
-  id: string; studyId: string; ownerId: string; githubLogin?: string; studyName?: string; number: number;
+  id: string; studyId: string; ownerId: string; githubLogin?: string | null; username?: string; studyName?: string; number: number;
   query: string; status: "queued" | "running" | "failed" | "complete"; stage?: string; error?: string;
   createdAt: string; reportId?: string;
 };
 export type AdminReportRow = {
-  id: string; studyId: string; ownerId: string; githubLogin?: string; studyName?: string; number: number;
+  id: string; studyId: string; ownerId: string; githubLogin?: string | null; username?: string; studyName?: string; number: number;
   query: string; finishedAt?: string; readableUntil?: string; archived: boolean; contentReady: boolean;
 };
 const statusLabels = { queued: "排队中", running: "生成中", failed: "生成失败", complete: "已生成" };
-const memberName = (row: { githubLogin?: string; ownerId: string }) => row.githubLogin ? "@" + row.githubLogin : "账号 " + row.ownerId;
+const memberName = (row: { githubLogin?: string | null; username?: string; ownerId: string }) => identityText(row.ownerId, row.githubLogin, row.username);
 export function AllGenerationTable({ entries, available, onRecord }: { entries: AdminGenerationRow[]; available: boolean; onRecord: (id: string) => void }) {
   return <div className="wb-admin-scroll" role="region" aria-label="全部生成记录，可横向滚动" tabIndex={0}><table className="wb-admin-table wb-research-record-table" aria-label="全部生成记录"><thead><tr><th scope="col">成员</th><th scope="col">研究</th><th scope="col">生成编号</th><th scope="col">提问</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col">操作</th></tr></thead>
     <tbody>{entries.map(row=><tr key={row.id} data-testid={`admin-generation-${row.id}`}><td>{memberName(row)}</td><td>{row.studyName || "研究"}<small className="wb-member-id">{row.studyId}</small></td><th scope="row"><span>#{row.number}</span><small className="wb-member-id">{row.id}</small></th><td className="wb-record-query">{row.query}</td>

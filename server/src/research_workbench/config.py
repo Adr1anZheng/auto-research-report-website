@@ -191,6 +191,17 @@ def authentication_config(config, environment=None):
             env.get("WORKBENCH_DEFAULT_ACTIVE_LIMIT", "1"), "default_active_job_limit", 1, 100
         ),
         login_return_path="/#/research",
+        trusted_proxy_client_ip_header=env.get("WORKBENCH_TRUSTED_PROXY_CLIENT_IP_HEADER", ""),
+        **{
+            name: integer(env.get("WORKBENCH_" + name.upper(), str(default)), name, 1, 100000)
+            for name, default in (
+                ("local_register_rate_limit", 10),
+                ("local_login_ip_rate_limit", 20),
+                ("local_login_account_rate_limit", 10),
+                ("local_login_max_failures", 5),
+                ("local_login_lockout_seconds", 900),
+            )
+        },
     )
     if not result.configured:
         raise ValueError("fixed-origin OAuth and bootstrap identity must be configured")

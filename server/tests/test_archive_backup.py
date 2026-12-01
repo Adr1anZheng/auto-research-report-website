@@ -43,6 +43,8 @@ def state(tmp_path, monkeypatch):
         CREATE TABLE wb_research_deliveries(job_id TEXT,execution_id TEXT,remote_revision INT);
         INSERT INTO wb_research_deliveries VALUES('original-job','fixed-execution',8);
         CREATE TABLE wb_auth_schema(version INT);
+        INSERT INTO wb_auth_schema VALUES(2);
+        CREATE TABLE wb_auth_local_credentials(user_id TEXT,password_hash TEXT);
         CREATE TABLE wb_auth_audit(id TEXT);
         CREATE TABLE wb_research_studies(id TEXT);
         CREATE TABLE wb_research_audit(id TEXT);

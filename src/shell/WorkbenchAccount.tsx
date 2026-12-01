@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, Github, LogOut } from "lucide-react";
+import { ChevronDown, LogIn, LogOut } from "lucide-react";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
-import { adminLocation, archivesLocation, safeResearchContext, siteLoginReturn } from "../pages/workbench-navigation";
-import { workbenchEntry } from "../pages/workbench-api";
+import { adminLocation, archivesLocation, loginLocation, registerLocation, loginRouteFor, safeResearchContext } from "../pages/workbench-navigation";
+import { workbenchLoginEntry } from "../pages/workbench-api";
 import { dateText } from "../pages/workbench-ui";
 import "./workbench-account.css";
 
@@ -18,33 +18,38 @@ export default function WorkbenchAccount() {
   }, []);
   useEffect(() => { menu.current?.removeAttribute("open"); }, [location.key]);
   if (!state?.session) {
-    const returnTo = siteLoginReturn(location.pathname, location.search);
-    const fixedEntry = workbenchEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
-    const loginPath = `/auth/github/login?${new URLSearchParams({ return_to: returnTo })}`;
-    const href = import.meta.env.VITE_WORKBENCH_MODE === "enabled" ? loginPath : fixedEntry ? new URL(loginPath, fixedEntry).href : undefined;
+    const publicLoginHref = workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN);
     const logoutUnconfirmed = state?.logoutRetry != null;
-    const label = logoutUnconfirmed ? "退出待确认" : "GitHub 登录";
-    const content = <><Github size={17} aria-hidden="true" /><span>{label}</span></>;
+    const label = logoutUnconfirmed ? "退出待确认" : "登录";
+    const content = <><LogIn size={16} aria-hidden="true" /><span>{label}</span></>;
     if (state?.checking || logoutUnconfirmed) return <span className="wb-header-signin wb-header-signin-pending" role="status" aria-label={state.checking ? "正在确认登录状态" : "退出尚未确认"}>{content}</span>;
-    if (href) return <a className="wb-header-signin" href={href} aria-label="GitHub 登录">{content}</a>;
+    if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") return <Link className="wb-header-signin" to={loginRouteFor(location.pathname, location.search)} aria-label="登录">{content}</Link>;
+    if (publicLoginHref) return <a className="wb-header-signin" href={publicLoginHref} aria-label="登录">{content}</a>;
     return <details className="wb-header-account wb-header-signin-unavailable" ref={menu} onKeyDown={(event) => {
       if (event.key === "Escape") { menu.current?.removeAttribute("open"); trigger.current?.focus(); }
     }}>
-      <summary className="wb-header-signin" aria-label="GitHub 登录" ref={(element) => { trigger.current = element; }}>{content}</summary>
+      <summary className="wb-header-signin" aria-label="登录" ref={(element) => { trigger.current = element; }}>{content}</summary>
       <div className="wb-account-menu" role="status">登录暂不可用，请联系管理员。</div>
     </details>;
   }
   const { session, logout, rememberResearch } = state;
+  const member = session.member, github = member.auth_provider === "github";
+  const accountName = github
+    ? (member.github_login || member.username ? `@${member.github_login || member.username}` : `账号 ${member.user_id}`)
+    : member.display_name || member.username;
+  const initial = Array.from(github ? member.github_login || member.username : accountName)[0]?.toLocaleUpperCase() || "?";
   const context = safeResearchContext(location.state?.researchReturn) ?? state.research;
   function close() { menu.current?.removeAttribute("open"); }
   return <details className="wb-header-account" ref={menu} onKeyDown={(event) => {
     if (event.key === "Escape") { close(); trigger.current?.focus(); event.stopPropagation(); }
   }}>
-    <summary ref={(element) => { trigger.current = element; }} aria-label={`账号菜单 @${session.member.github_login}`}>
-      <Github size={17} aria-hidden="true" /><span className="wb-header-login">@{session.member.github_login}</span><ChevronDown size={13} aria-hidden="true" />
+    <summary ref={(element) => { trigger.current = element; }} aria-label={`账号菜单 ${github ? accountName : member.username}`}>
+      <span className="wb-avatar-initial" aria-hidden="true">{initial}</span><span className="wb-header-login">{accountName}</span><ChevronDown size={13} aria-hidden="true" />
     </summary>
     <nav className="wb-account-menu" aria-label="账号操作">
-      <p className="wb-account-identity">@{session.member.github_login}</p>
+      <p className="wb-account-identity">{accountName}</p>
+      {!github && member.display_name !== member.username && <p className="wb-account-username">@{member.username}</p>}
+      <span className="wb-account-source">{github ? "GitHub" : "本地账号"}</span>
       <p className="wb-account-expiry">当前设备会话至 {dateText(session.expires_at)}</p>
       <Link to={context.path} state={{ researchRestore: context }} onClick={close}>我的研究</Link>
       <Link to={archivesLocation} onClick={(event) => {
@@ -66,7 +71,7 @@ export default function WorkbenchAccount() {
 /** Research pages already show these messages beside their existing login area. */
 export function WorkbenchSessionNotice() {
   const state = useWorkbenchSession(), location = useLocation();
-  if (!state || state.checking || /^\/research(?:\/|$)/.test(location.pathname)) return null;
+  if (!state || state.checking || /^\/research(?:\/|$)/.test(location.pathname) || [loginLocation, registerLocation].includes(location.pathname)) return null;
   const { session, message, checkError, connection, validating, checkSession, logoutRetry, logout } = state;
   const notice = session ? connection : message;
   if (!notice && !checkError && logoutRetry === null) return null;
