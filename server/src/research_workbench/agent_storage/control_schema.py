@@ -192,11 +192,21 @@ CREATE TABLE wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE wb_auth_schema(version INTEGER PRIMARY KEY);
 CREATE TABLE wb_auth_sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES wb_auth_members(user_id),
  created_at REAL NOT NULL,last_seen_at REAL NOT NULL,expires_at REAL NOT NULL,revoked_at REAL,revoke_reason TEXT);
+CREATE INDEX wb_auth_session_user ON wb_auth_sessions(user_id);
 CREATE TABLE wb_auth_oauth(state_hash TEXT PRIMARY KEY,binding_hash TEXT NOT NULL,verifier TEXT NOT NULL,return_to TEXT NOT NULL,expires_at REAL NOT NULL);
 CREATE TABLE wb_auth_invitations(token_hash TEXT PRIMARY KEY,actor_user_id TEXT NOT NULL REFERENCES wb_auth_members(user_id),github_id INTEGER NOT NULL,github_login TEXT NOT NULL,expires_at REAL NOT NULL);
 CREATE TABLE wb_auth_notices(token_hash TEXT PRIMARY KEY,code TEXT NOT NULL,github_login TEXT,expires_at REAL NOT NULL);
 CREATE TABLE wb_auth_audit(event_id TEXT PRIMARY KEY,actor_user_id TEXT,action TEXT NOT NULL,target_user_id TEXT,created_at REAL NOT NULL,result TEXT NOT NULL);
 """
+_AUTH_INDEX_DDL = """
+CREATE UNIQUE INDEX IF NOT EXISTS wb_auth_members_github_id_unique ON wb_auth_members(github_id) WHERE github_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS wb_auth_members_created_user ON wb_auth_members(created_at,user_id);
+CREATE INDEX IF NOT EXISTS wb_auth_members_login_nocase ON wb_auth_members(github_login COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS wb_auth_members_username_nocase ON wb_auth_members(username COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS wb_auth_audit_created_event ON wb_auth_audit(created_at DESC,event_id);
+CREATE INDEX IF NOT EXISTS wb_auth_audit_action_created ON wb_auth_audit(action,created_at DESC,event_id);
+"""
+
 _LEGACY_MEMBERS = """CREATE TABLE wb_auth_members (
  user_id TEXT PRIMARY KEY,github_id INTEGER {github_constraints},github_login TEXT NOT NULL,
  is_admin INTEGER NOT NULL CHECK(is_admin IN (0,1)),status TEXT NOT NULL CHECK(status IN ('active','disabled')),
@@ -278,14 +288,14 @@ def _schema_contract(auth_version, v4):
             if auth_version == 2:
                 credentials = credentials[: credentials.index(",\n failed_attempts")] + ")"
             ddl += credentials + ";"
+        if auth_version == 3:
+            ddl += _AUTH_INDEX_DDL
         if v4:
             ddl += (
                 """
 ALTER TABLE wb_auth_members ADD COLUMN role TEXT NOT NULL DEFAULT 'researcher' CHECK(role IN ('viewer','researcher','maintainer','admin'));
 ALTER TABLE wb_auth_members ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 1 CHECK(authz_version>=1);
 ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0 CHECK(authz_version>=0);
-CREATE UNIQUE INDEX wb_auth_members_github_id_unique ON wb_auth_members(github_id) WHERE github_id IS NOT NULL;
-CREATE INDEX wb_auth_members_username_nocase ON wb_auth_members(username COLLATE NOCASE);
 """
                 + CONTROL_DDL
             )
@@ -321,29 +331,79 @@ def _verify_definitions(db, auth_version, *, v4):
         # Validate optional legacy columns whenever present, too.
         if any(actual[k] != columns[k] for k in actual.keys() & columns.keys()):
             raise ControlSchemaError(f"invalid optional column definitions: {table}")
-        if table in CONTROL_PLANE_V4_TABLES or table in {
-            "wb_auth_members",
-            "wb_auth_sessions",
-            "wb_auth_local_credentials",
-        }:
-            sql = db.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
-            ).fetchone()[0]
-            if not checks <= _checks(sql):
-                raise ControlSchemaError(f"missing CHECK constraint: {table}")
-            actual_indexes = _indexes(db, table)
-            for name, signature in indexes.items():
-                if name.startswith("sqlite_autoindex_"):
-                    if signature not in actual_indexes.values():
-                        raise ControlSchemaError(f"missing UNIQUE constraint: {table}")
-                elif (
-                    name in {"wb_auth_members_github_id_unique", "wb_auth_members_username_nocase"}
-                    or table in CONTROL_PLANE_V4_TABLES
-                ):
-                    if actual_indexes.get(name) != signature:
-                        raise ControlSchemaError(f"missing or malformed index: {name}")
-            if not fks <= _foreign_keys(db, table):
-                raise ControlSchemaError(f"missing foreign key: {table}")
+        sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()[0]
+        if not checks <= _checks(sql):
+            raise ControlSchemaError(f"missing CHECK constraint: {table}")
+        actual_indexes = _indexes(db, table)
+        legacy = not v4 and _legacy_research(db)
+        for name, signature in indexes.items():
+            if name.startswith("sqlite_autoindex_"):
+                if signature not in actual_indexes.values():
+                    if legacy and table == "wb_research_studies" and len(signature[2]) == 2:
+                        continue
+                    raise ControlSchemaError(f"missing UNIQUE constraint: {table}")
+            elif actual_indexes.get(name) != signature:
+                if legacy and name in _LEGACY_ADDITIVE_INDEXES and name not in actual_indexes:
+                    continue
+                raise ControlSchemaError(f"missing or malformed index: {name}")
+        missing_fks = fks - _foreign_keys(db, table)
+        if legacy and table == "wb_research_jobs":
+            missing_fks = {fk for fk in missing_fks if len(fk) != 2}
+        if missing_fks:
+            raise ControlSchemaError(f"missing foreign key: {table}")
+
+
+# archive_v2.sql has the single-column study FK and five early research indexes.
+# The frozen v1/v2 fixtures add CATALOG_SCHEMA, but do not run SCHEMA again.
+_LEGACY_ADDITIVE_INDEXES = frozenset(
+    {
+        "wb_research_job_study_status",
+        "wb_research_study_expiry",
+        "wb_research_usage_day_owner",
+        "wb_research_audit_time",
+        "wb_research_audit_action_time",
+        "wb_research_delivery_finalized",
+    }
+)
+
+
+def _legacy_research(db):
+    return not {"study_name_snapshot", "report_id"} & _columns(db, "wb_research_jobs")
+
+
+def _upgrade_research_constraints(db):
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS wb_project_study_owner_identity ON wb_research_studies(id,owner_user_id)"
+    )
+    required = _schema_contract(3, True)["wb_research_jobs"][3]
+    if not required <= _foreign_keys(db, "wb_research_jobs"):
+        # Preserve the exact legacy column order and data while adding the
+        # composite ownership FK. foreign_keys is OFF for this offline migration.
+        sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='wb_research_jobs'"
+        ).fetchone()[0]
+        indexes = [
+            r[0]
+            for r in db.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name='wb_research_jobs' AND type IN ('index','trigger') AND sql IS NOT NULL"
+            )
+        ]
+        sql = (
+            sql[: sql.rfind(")")]
+            + ", FOREIGN KEY(study_id,owner_user_id) REFERENCES wb_research_studies(id,owner_user_id) ON DELETE CASCADE)"
+        )
+        sql = sql.replace("wb_research_jobs", "wb_research_jobs_v4_upgrade", 1)
+        db.execute(sql)
+        db.execute("INSERT INTO wb_research_jobs_v4_upgrade SELECT * FROM wb_research_jobs")
+        db.execute("DROP TABLE wb_research_jobs")
+        db.execute("ALTER TABLE wb_research_jobs_v4_upgrade RENAME TO wb_research_jobs")
+        for statement in indexes:
+            db.execute(statement)
+    for statement in (SCHEMA + DELIVERY_SCHEMA + CATALOG_SCHEMA).split(";"):
+        if statement.strip().startswith("CREATE INDEX"):
+            db.execute(statement)
 
 
 # Older genuine archive baselines lack these additive fields. All other baseline
@@ -422,40 +482,46 @@ def _check_sidecars(directory, basename):
 
 
 _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
-_CONTROL_PINS = set()
 _REUSABLE_SQLITE_FDS = {}
 
 
-def _check_sqlite_inode(path, directory, pinned, identity, previous_fds):
+def _descriptor_identities():
+    result = {}
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            info = os.fstat(int(descriptor))
+            result[int(descriptor)] = info.st_dev, info.st_ino
+        except OSError:
+            pass
+    return result
+
+
+def _check_sqlite_inode(path, directory, identity, previous_fds):
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)
     if (current.st_dev, current.st_ino) != identity:
         raise ControlSchemaError("Control-Plane database replaced during open")
-    if not Path("/proc/self/fd").is_dir():
-        raise ControlSchemaError("descriptor identity verification unavailable")
-    canonical = os.readlink(f"/proc/self/fd/{pinned}").removesuffix(" (deleted)")
+    canonical = os.readlink(f"/proc/self/fd/{directory}") + "/" + path.name
     found = None
+    # Inspect SQLite's existing descriptors only. Closing even an unrelated fd
+    # for this inode would release every POSIX record lock held by this process.
     for descriptor in os.listdir("/proc/self/fd"):
-        fd = int(descriptor)
-        if fd == pinned:
-            continue
         try:
-            target = os.readlink(f"/proc/self/fd/{fd}").removesuffix(" (deleted)")
-            info = os.fstat(fd)
+            info = os.fstat(int(descriptor))
+            target = os.readlink(f"/proc/self/fd/{descriptor}").removesuffix(" (deleted)")
         except OSError:
             continue
         actual = (info.st_dev, info.st_ino)
         if target in {str(path), canonical} and actual != identity:
             raise ControlSchemaError("SQLite opened a different database inode")
-        if fd in _CONTROL_PINS:
-            continue
+        fd = int(descriptor)
         if actual == identity and (
             previous_fds.get(fd) != actual or _REUSABLE_SQLITE_FDS.get(fd) == actual
         ):
             _safe_file(info)
             found = fd
     if found is None:
-        raise ControlSchemaError("SQLite database descriptor did not match pinned inode")
+        raise ControlSchemaError("SQLite database descriptor did not match expected inode")
     _REUSABLE_SQLITE_FDS.pop(found, None)
     return found
 
@@ -463,7 +529,7 @@ def _check_sqlite_inode(path, directory, pinned, identity, previous_fds):
 @contextmanager
 def _open_control(database_path, *, readonly=False):
     path = _path(database_path)
-    directory = pinned = None
+    directory = None
     try:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         directory = os.open(path.anchor, flags)
@@ -476,41 +542,25 @@ def _open_control(database_path, *, readonly=False):
             directory = child
         if os.fstat(directory).st_mode & 0o022:
             raise ControlSchemaError("unsafe writable database parent")
-        with _CONTROL_DESCRIPTOR_LOCK:
-            pinned = os.open(
-                path.name,
-                (os.O_RDONLY if readonly else os.O_RDWR)
-                | os.O_NOFOLLOW
-                | os.O_CLOEXEC
-                | os.O_NONBLOCK,
-                dir_fd=directory,
-            )
-            _CONTROL_PINS.add(pinned)
-        info = os.fstat(pinned)
+        info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
         _safe_file(info)
         _check_sidecars(directory, path.name)
         identity = info.st_dev, info.st_ino
         uri = Path(f"/proc/self/fd/{directory}/{path.name}").as_uri() + (
             "?mode=ro" if readonly else "?mode=rw"
         )
-        # SQLite retains unused unix fds while another connection holds a POSIX
-        # lock. Track only descriptors we actually verified, never an arbitrary
-        # pre-existing fd, and serialize descriptor bookkeeping (not transactions).
+        # SQLite can retain unused unix descriptors while another connection
+        # holds locks. Track only our verified SQLite descriptors, never open one
+        # ourselves, and do not mistake an unrelated pre-existing fd for this open.
         with _CONTROL_DESCRIPTOR_LOCK:
-            previous_fds = {}
-            for descriptor in os.listdir("/proc/self/fd"):
-                try:
-                    previous = os.fstat(int(descriptor))
-                    previous_fds[int(descriptor)] = (previous.st_dev, previous.st_ino)
-                except OSError:
-                    pass
-            for fd, old_identity in list(_REUSABLE_SQLITE_FDS.items()):
-                if previous_fds.get(fd) != old_identity:
+            previous_fds = _descriptor_identities()
+            for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
+                if previous_fds.get(fd) != previous:
                     _REUSABLE_SQLITE_FDS.pop(fd)
             db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
             try:
                 db.execute("PRAGMA schema_version").fetchone()
-                sqlite_fd = _check_sqlite_inode(path, directory, pinned, identity, previous_fds)
+                sqlite_fd = _check_sqlite_inode(path, directory, identity, previous_fds)
                 _check_sidecars(directory, path.name)
             except BaseException:
                 db.close()
@@ -530,10 +580,6 @@ def _open_control(database_path, *, readonly=False):
     except OSError as exc:
         raise ControlSchemaError("unsafe Control-Plane database path") from exc
     finally:
-        if pinned is not None:
-            with _CONTROL_DESCRIPTOR_LOCK:
-                _CONTROL_PINS.discard(pinned)
-                os.close(pinned)
         if directory is not None:
             os.close(directory)
 
@@ -628,13 +674,9 @@ def migrate_control_plane_to_v4(database_path):
                         db.execute(
                             "ALTER TABLE wb_auth_local_credentials ADD COLUMN locked_until REAL"
                         )
-                for ddl in (
-                    "CREATE UNIQUE INDEX IF NOT EXISTS wb_auth_members_github_id_unique ON wb_auth_members(github_id) WHERE github_id IS NOT NULL",
-                    "CREATE INDEX IF NOT EXISTS wb_auth_members_created_user ON wb_auth_members(created_at,user_id)",
-                    "CREATE INDEX IF NOT EXISTS wb_auth_members_login_nocase ON wb_auth_members(github_login COLLATE NOCASE)",
-                    "CREATE INDEX IF NOT EXISTS wb_auth_members_username_nocase ON wb_auth_members(username COLLATE NOCASE)",
-                ):
-                    db.execute(ddl)
+                for ddl in _AUTH_INDEX_DDL.split(";"):
+                    if ddl.strip():
+                        db.execute(ddl)
                 if "role" not in _columns(db, "wb_auth_members"):
                     db.execute(
                         "ALTER TABLE wb_auth_members ADD COLUMN role TEXT NOT NULL DEFAULT 'researcher' CHECK(role IN ('viewer','researcher','maintainer','admin'))"
@@ -650,12 +692,7 @@ def migrate_control_plane_to_v4(database_path):
                     db.execute(
                         "ALTER TABLE wb_auth_sessions ADD COLUMN authz_version INTEGER NOT NULL DEFAULT 0 CHECK(authz_version>=0)"
                     )
-                # The frozen legacy auth fixture predates the composite parent key.
-                # id is already unique; adding this index is lossless and gives SQLite
-                # the exact parent key required by the new project-settings FK.
-                db.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS wb_project_study_owner_identity ON wb_research_studies(id,owner_user_id)"
-                )
+                _upgrade_research_constraints(db)
                 for ddl in CONTROL_DDL.split(";"):
                     if ddl.strip():
                         db.execute(ddl)

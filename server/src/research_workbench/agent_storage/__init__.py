@@ -1,8 +1,10 @@
 """Phase 2A storage primitives; explicit offline migration, no automatic service wiring.
 
 Report ingestion requires an authoritative finite cutoff. Background source/node
-writes can fence both KB generation and source version; retracted memories remain
-permanently blocked. Cold readers reconcile durable rewrite intents before loading.
+writes require matching source versions and can fence KB generation; opaque source
+changes require compare-and-swap. Transitive provenance governs search, summary
+budgets, and deletion. Retracted identities remain permanently blocked. Cold readers
+fsync recovered archives before committing pointers and removing rewrite intents.
 """
 
 from .cold_retention import (

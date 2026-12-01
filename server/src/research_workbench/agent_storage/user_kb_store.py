@@ -206,7 +206,7 @@ CREATE TABLE agent_memories (
 CREATE TABLE kb_sources (
  source_key TEXT PRIMARY KEY,source_id TEXT NOT NULL,source_type TEXT NOT NULL,source_version TEXT NOT NULL DEFAULT '1' CHECK(length(source_version)>0),
  study_id TEXT,title TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('ready','blocked','summary_only','deleted')),
- readable_until REAL,created_at REAL NOT NULL,updated_at REAL NOT NULL,UNIQUE(source_type,source_id)
+ readable_until REAL CHECK(readable_until IS NULL OR (typeof(readable_until) IN ('integer','real') AND readable_until > 0 AND readable_until < 9e999)),created_at REAL NOT NULL,updated_at REAL NOT NULL,UNIQUE(source_type,source_id)
 );
 CREATE TABLE kb_nodes (
  id INTEGER PRIMARY KEY,node_id TEXT NOT NULL UNIQUE,source_id TEXT NOT NULL REFERENCES kb_sources(source_key) ON DELETE CASCADE,
@@ -239,7 +239,7 @@ CREATE TABLE highlight_notes (
  UNIQUE(source_app,external_note_id)
 );
 CREATE TABLE agent_source_refs (
- source_id TEXT NOT NULL REFERENCES kb_sources(source_key),target_type TEXT NOT NULL,
+ source_id TEXT NOT NULL REFERENCES kb_sources(source_key),target_type TEXT NOT NULL CHECK(target_type IN ('node','message','memory','note','session','source','notepad','turn','tool','event')),
  target_id TEXT NOT NULL,PRIMARY KEY(source_id,target_type,target_id)
 );
 CREATE INDEX agent_source_targets ON agent_source_refs(target_type,target_id);
@@ -283,6 +283,79 @@ def _check_owner(db, owner):
         raise ValueError("unsupported private schema version")
 
 
+def _stat_database_file(directory, name):
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("private database file must be regular with a single link")
+    if stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("private database files require 0600")
+    return info
+
+
+def _database_identity(directory):
+    name = "agent_kb.sqlite3"
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        try:
+            fd = os.open(
+                name,
+                os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=directory,
+            )
+        except FileExistsError:
+            pass  # Another initializer won. Never open its potentially locked inode.
+        else:
+            os.close(fd)  # Only the newly created file, before SQLite connects.
+    info = _stat_database_file(directory, name)
+    return info.st_dev, info.st_ino
+
+
+_SQLITE_DESCRIPTOR_LOCK = threading.RLock()
+_REUSABLE_SQLITE_FDS = {}
+
+
+def _descriptor_identities():
+    result = {}
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            info = os.fstat(int(descriptor))
+            result[int(descriptor)] = info.st_dev, info.st_ino
+        except OSError:
+            pass
+    return result
+
+
+def _check_kb_inode(directory, identity, previous_fds=None):
+    info = _stat_database_file(directory, "agent_kb.sqlite3")
+    if (info.st_dev, info.st_ino) != identity:
+        raise OwnerMismatchError("private database replaced during open")
+    canonical = os.readlink(f"/proc/self/fd/{directory}") + "/agent_kb.sqlite3"
+    found = None
+    for descriptor in os.listdir("/proc/self/fd"):
+        try:
+            info = os.fstat(int(descriptor))
+            target = os.readlink(f"/proc/self/fd/{descriptor}").removesuffix(" (deleted)")
+        except OSError:
+            continue
+        actual = info.st_dev, info.st_ino
+        if target == canonical and actual != identity:
+            raise OwnerMismatchError("SQLite opened a different private database inode")
+        fd = int(descriptor)
+        if actual == identity and (
+            previous_fds is None
+            or previous_fds.get(fd) != actual
+            or _REUSABLE_SQLITE_FDS.get(fd) == actual
+        ):
+            found = fd
+    if found is None:
+        raise OwnerMismatchError("SQLite private database descriptor did not match expected inode")
+    if previous_fds is not None:
+        _REUSABLE_SQLITE_FDS.pop(found, None)
+    return found
+
+
 def _sidecars(directory, *, newly_created=()):
     existing = set()
     for name in ("agent_kb.sqlite3-wal", "agent_kb.sqlite3-shm", "agent_kb.sqlite3-journal"):
@@ -292,8 +365,12 @@ def _sidecars(directory, *, newly_created=()):
             continue
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError("unsafe private database sidecar")
-        fd = _regular_file(directory, name, os.O_RDWR, tighten=name in newly_created)
-        os.close(fd)
+        identity = info.st_dev, info.st_ino
+        if name in newly_created and info.st_mode & 0o077:
+            os.chmod(name, 0o600, dir_fd=directory)
+        current = _stat_database_file(directory, name)
+        if (current.st_dev, current.st_ino) != identity:
+            raise ValueError("private database sidecar replaced")
         existing.add(name)
     return existing
 
@@ -304,15 +381,104 @@ def _rebuild_fts(db):
     db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts) VALUES('rebuild')")
 
 
+def _valid_cutoff(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
 def _report_unreadable(source, now):
     cutoff = source["readable_until"]
-    return (
-        source["state"] == "summary_only"
-        or (
-            source["source_type"] == "report"
-            and (type(cutoff) not in (int, float) or not math.isfinite(cutoff) or cutoff <= 0)
+    return source["state"] == "summary_only" or (
+        (source["source_type"] == "report" or cutoff is not None)
+        and not (_valid_cutoff(cutoff) and now < cutoff)
+    )
+
+
+def _readable_sql(alias):
+    return f"""(({alias}.source_type!='report' AND {alias}.readable_until IS NULL) OR
+        COALESCE((typeof({alias}.readable_until) IN ('integer','real')
+        AND {alias}.readable_until > 0 AND {alias}.readable_until < 9e999
+        AND {alias}.readable_until > ?),0))"""
+
+
+# UNION (not UNION ALL) also terminates on cyclic provenance. Edges are monotonic.
+_SOURCE_LINEAGE = """WITH RECURSIVE source_lineage(source_key,ancestor_key) AS (
+ SELECT source_key,source_key FROM kb_sources
+ UNION SELECT l.source_key,r.source_id FROM source_lineage l
+ JOIN agent_source_refs r ON r.target_type='source' AND r.target_id=l.ancestor_key
+)"""
+_NODE_LINEAGE = (
+    _SOURCE_LINEAGE
+    + """, node_lineage(node_id,source_key) AS (
+ SELECT n.node_id,l.ancestor_key FROM kb_nodes n JOIN source_lineage l ON l.source_key=n.source_id
+ UNION SELECT r.target_id,l.ancestor_key FROM agent_source_refs r
+ JOIN source_lineage l ON l.source_key=r.source_id WHERE r.target_type='node'
+)"""
+)
+
+
+def _source_key(db, identity):
+    if not isinstance(identity, str) or not identity:
+        raise ValueError("source key required")
+    rows = db.execute(
+        "SELECT source_key FROM kb_sources WHERE source_key=? OR source_id=? ORDER BY source_key=? DESC",
+        (identity, identity, identity),
+    ).fetchall()
+    if not rows:
+        raise ValueError("source not found")
+    if len(rows) > 1 and rows[0][0] != identity:
+        raise VersionConflictError("ambiguous source identity")
+    return rows[0][0]
+
+
+def _source_ancestors(db, source_keys):
+    result = set()
+    for key in source_keys:
+        result.update(
+            r[0]
+            for r in db.execute(
+                _SOURCE_LINEAGE + " SELECT ancestor_key FROM source_lineage WHERE source_key=?",
+                (key,),
+            )
         )
-        or (cutoff is not None and now >= cutoff)
+    return result
+
+
+def _derived_sources(db, source_key):
+    return {
+        r[0]
+        for r in db.execute(
+            _SOURCE_LINEAGE + " SELECT source_key FROM source_lineage WHERE ancestor_key=?",
+            (source_key,),
+        )
+    }
+
+
+def _linked_node_ids(db, source_key):
+    return [
+        r[0]
+        for r in db.execute(
+            _NODE_LINEAGE + " SELECT node_id FROM node_lineage WHERE source_key=? ORDER BY node_id",
+            (source_key,),
+        )
+    ]
+
+
+def _summary_chars(db, report_key, *, exclude_node=None):
+    # Python length includes content after embedded NULs, unlike SQLite length(TEXT).
+    return sum(
+        len(r[0]) + len(r[1])
+        for r in db.execute(
+            _NODE_LINEAGE
+            + """ SELECT n.title,n.body FROM kb_nodes n
+        WHERE n.retention_class='user_summary' AND (? IS NULL OR n.node_id!=?)
+        AND EXISTS(SELECT 1 FROM node_lineage l WHERE l.node_id=n.node_id AND l.source_key=?)""",
+            (exclude_node, exclude_node, report_key),
+        )
     )
 
 
@@ -342,12 +508,21 @@ class _Entry:
     connection: sqlite3.Connection
     directory: int
     identity: tuple[int, int]
+    sqlite_fd: int
     in_use: int = 0
     thread_id: int | None = None
 
     def close(self):
         try:
-            self.connection.close()
+            with _SQLITE_DESCRIPTOR_LOCK:
+                self.connection.close()
+                try:
+                    info = os.fstat(self.sqlite_fd)
+                except OSError:
+                    _REUSABLE_SQLITE_FDS.pop(self.sqlite_fd, None)
+                else:
+                    if (info.st_dev, info.st_ino) == self.identity:
+                        _REUSABLE_SQLITE_FDS[self.sqlite_fd] = self.identity
         finally:
             os.close(self.directory)
 
@@ -369,13 +544,14 @@ class UserKBConnectionPool:
 
     def _open(self, owner):
         with private_user_directory(self.data_dir, owner, create=True) as directory:
-            fd = _regular_file(directory, "agent_kb.sqlite3", os.O_RDWR | os.O_CREAT)
-            try:
-                info = os.fstat(fd)
-                identity = (info.st_dev, info.st_ino)
-                existing_sidecars = _sidecars(directory)
-                # Pin parent until SQLite closes. Reject a filename replacement before
-                # exposing the connection (application admins cannot write this tree).
+            identity = _database_identity(directory)
+            existing_sidecars = _sidecars(directory)
+            # Only the directory is pinned. SQLite alone owns DB/SHM descriptors.
+            with _SQLITE_DESCRIPTOR_LOCK:
+                previous_fds = _descriptor_identities()
+                for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
+                    if previous_fds.get(fd) != previous:
+                        _REUSABLE_SQLITE_FDS.pop(fd)
                 db = sqlite3.connect(
                     f"/proc/self/fd/{directory}/agent_kb.sqlite3",
                     timeout=30,
@@ -383,65 +559,70 @@ class UserKBConnectionPool:
                     check_same_thread=False,
                 )
                 try:
-                    current = os.stat("agent_kb.sqlite3", dir_fd=directory, follow_symlinks=False)
-                    if (current.st_dev, current.st_ino) != identity:
-                        raise OwnerMismatchError("private database replaced during open")
-                    db.row_factory = sqlite3.Row
-                    db.execute("PRAGMA busy_timeout=10000")
-                    db.execute("PRAGMA foreign_keys=ON")
-                    db.execute("PRAGMA secure_delete=ON")
-                    for attempt in range(10):
-                        try:
-                            db.execute("PRAGMA journal_mode=WAL")
-                            break
-                        except sqlite3.OperationalError as exc:
-                            if "locked" not in str(exc).lower() or attempt == 9:
-                                raise
-                            sleep(0.01 * (attempt + 1))
-                    db.execute("BEGIN IMMEDIATE")
-                    try:
-                        exists = db.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_kb_meta'"
-                        ).fetchone()
-                        if exists:
-                            _check_owner(db, owner)
-                        else:
-                            _execute_schema(db)
-                            db.execute(
-                                "INSERT INTO agent_kb_meta(singleton,owner_user_id,schema_version,kb_generation) VALUES(1,?,1,1)",
-                                (owner,),
-                            )
-                        db.commit()
-                    except BaseException:
-                        db.rollback()
-                        raise
-                    _sidecars(
-                        directory,
-                        newly_created={
-                            "agent_kb.sqlite3-wal",
-                            "agent_kb.sqlite3-shm",
-                            "agent_kb.sqlite3-journal",
-                        }
-                        - existing_sidecars,
-                    )
-                    return _Entry(db, os.dup(directory), identity)
+                    db.execute("PRAGMA schema_version").fetchone()
+                    sqlite_fd = _check_kb_inode(directory, identity, previous_fds)
                 except BaseException:
                     db.close()
                     raise
-            finally:
-                os.close(fd)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA busy_timeout=10000")
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA secure_delete=ON")
+                for attempt in range(10):
+                    try:
+                        db.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as exc:
+                        if "locked" not in str(exc).lower() or attempt == 9:
+                            raise
+                        sleep(0.01 * (attempt + 1))
+                _sidecars(
+                    directory,
+                    newly_created={
+                        "agent_kb.sqlite3-wal",
+                        "agent_kb.sqlite3-shm",
+                        "agent_kb.sqlite3-journal",
+                    }
+                    - existing_sidecars,
+                )
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    exists = db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_kb_meta'"
+                    ).fetchone()
+                    if exists:
+                        _check_owner(db, owner)
+                    else:
+                        _execute_schema(db)
+                        db.execute(
+                            "INSERT INTO agent_kb_meta(singleton,owner_user_id,schema_version,kb_generation) VALUES(1,?,1,1)",
+                            (owner,),
+                        )
+                    db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
+                _check_kb_inode(directory, identity)
+                _sidecars(
+                    directory,
+                    newly_created={
+                        "agent_kb.sqlite3-wal",
+                        "agent_kb.sqlite3-shm",
+                        "agent_kb.sqlite3-journal",
+                    }
+                    - existing_sidecars,
+                )
+                return _Entry(db, os.dup(directory), identity, sqlite_fd)
+            except BaseException:
+                db.close()
+                raise
 
     def _validate(self, owner, entry):
         with private_user_directory(self.data_dir, owner) as directory:
-            fd = _regular_file(directory, "agent_kb.sqlite3", os.O_RDONLY)
-            try:
-                info = os.fstat(fd)
-                if (info.st_dev, info.st_ino) != entry.identity:
-                    raise OwnerMismatchError("private database replaced")
-                _check_owner(entry.connection, owner)
-                _sidecars(directory)
-            finally:
-                os.close(fd)
+            _check_kb_inode(directory, entry.identity)
+            _check_owner(entry.connection, owner)
+            _sidecars(directory)
 
     @contextmanager
     def acquire(self, owner_user_id):
@@ -609,13 +790,18 @@ class UserKBStore:
         if source is None:
             raise ValueError("source not found")
         archived = _report_unreadable(source, now)
+        for key in _source_ancestors(db, [source_id]):
+            ancestor = UserKBStore._live_source(db, key)
+            if ancestor is None:
+                raise SourceDeletedError("source lineage unavailable")
+            archived |= _report_unreadable(ancestor, now)
         if excerpt and archived:
             raise SourceArchivedError("report excerpt expired")
         return source, archived
 
     @staticmethod
     def _refs(db, source_ids, target_type, target_id, now, *, excerpt=False):
-        for source_id in set(source_ids):
+        for source_id in {_source_key(db, ref) for ref in source_ids}:
             UserKBStore._source(db, source_id, now, excerpt=excerpt)
             db.execute(
                 "INSERT OR IGNORE INTO agent_source_refs VALUES(?,?,?)",
@@ -663,6 +849,8 @@ class UserKBStore:
             or readable_until <= 0
         ):
             raise ValueError("report sources require a finite readable_until cutoff")
+        if readable_until is not None and not _valid_cutoff(readable_until):
+            raise ValueError("finite positive readable_until required")
         now = self._now(now)
         with self.transaction(owner_user_id) as db:
             self._generation(db, expected_kb_generation)
@@ -680,6 +868,13 @@ class UserKBStore:
                 ).fetchone()
             ):
                 raise VersionConflictError("source identity already has a key")
+            source_refs = {_source_key(db, ref) for ref in source_refs} | {
+                r[0]
+                for r in db.execute(
+                    "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
+                    (key,),
+                )
+            }
             for ref in source_refs:
                 self._source(db, ref, now)
             if expected_source_version is not None and (
@@ -695,8 +890,20 @@ class UserKBStore:
                 )
                 if previous is not None and incoming is not None and incoming < previous:
                     raise VersionConflictError("source version cannot decrease")
+                if (
+                    old["source_version"] != source_version
+                    and (previous is None or incoming is None)
+                    and expected_source_version is None
+                ):
+                    raise VersionConflictError(
+                        "opaque source version changes require compare-and-swap"
+                    )
                 # Expiry cannot be extended or cleared by a late ingest.
-                if old["readable_until"] is not None:
+                if _report_unreadable(old, now):
+                    state = "summary_only" if state != "blocked" else state
+                    if not _valid_cutoff(old["readable_until"]):
+                        readable_until = None
+                if _valid_cutoff(old["readable_until"]):
                     readable_until = (
                         min(old["readable_until"], readable_until)
                         if readable_until is not None
@@ -704,7 +911,11 @@ class UserKBStore:
                     )
                 if old["state"] in {"blocked", "summary_only"}:
                     state = old["state"]
-            if readable_until is not None and now >= readable_until and state != "blocked":
+            if (
+                readable_until is not None
+                and not (_valid_cutoff(readable_until) and now < readable_until)
+                and state != "blocked"
+            ):
                 state = "summary_only"
             db.execute(
                 "INSERT INTO kb_sources VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET source_version=excluded.source_version,study_id=excluded.study_id,title=excluded.title,state=excluded.state,readable_until=excluded.readable_until,updated_at=excluded.updated_at",
@@ -721,6 +932,16 @@ class UserKBStore:
                     now,
                 ),
             )
+            self._refs(db, source_refs, "source", key, now)
+            for ref in _source_ancestors(db, [key]):
+                ancestor = db.execute(
+                    "SELECT * FROM kb_sources WHERE source_key=?", (ref,)
+                ).fetchone()
+                if (
+                    ancestor["source_type"] == "report"
+                    and _summary_chars(db, ref) > MAX_RETAINED_SUMMARY_CHARS
+                ):
+                    raise ValueError("report summary budget exceeded")
             self._bump(db)
             return "updated" if old else "created"
 
@@ -745,7 +966,7 @@ class UserKBStore:
     ):
         # Provenance is monotonic: omitting an older edge on an update must not
         # evade its lifecycle fence or its share of a report's summary budget.
-        source_refs = set(source_refs) | {
+        source_refs = {_source_key(db, ref) for ref in source_refs} | {
             r[0]
             for r in db.execute(
                 "SELECT source_id FROM agent_source_refs WHERE target_type='node' AND target_id=?",
@@ -755,22 +976,15 @@ class UserKBStore:
         source, archived = self._source(
             db, source_id, now, excerpt=retention_class == "source_excerpt"
         )
+        self._check_node_identity(db, node_id, kind, memory_id=memory_id, note_id=note_id)
         report_keys = set()
-        for ref in {source_id, *source_refs}:
+        for ref in _source_ancestors(db, {source_id, *source_refs}):
             referenced, _ = self._source(db, ref, now, excerpt=retention_class == "source_excerpt")
             if referenced["source_type"] == "report":
                 report_keys.add(ref)
         if retention_class == "user_summary":
             for report in report_keys:
-                # SQLite length(TEXT) stops at NUL; count complete Python strings
-                # so embedded NULs cannot conceal retained characters.
-                retained = sum(
-                    len(row[0]) + len(row[1])
-                    for row in db.execute(
-                        "SELECT body,title FROM kb_nodes n WHERE retention_class='user_summary' AND node_id!=? AND (source_id=? OR EXISTS(SELECT 1 FROM agent_source_refs r WHERE r.target_type='node' AND r.target_id=n.node_id AND r.source_id=?))",
-                        (node_id, report, report),
-                    )
-                )
+                retained = _summary_chars(db, report, exclude_node=node_id)
                 if retained + len(body) + len(title[:256]) > MAX_RETAINED_SUMMARY_CHARS:
                     raise ValueError("report summary budget exceeded")
         if retention_class == "metadata":
@@ -820,6 +1034,31 @@ class UserKBStore:
         if session_id is not None:
             self._refs(db, {source_id, *source_refs}, "session", session_id, now)
 
+    @staticmethod
+    def _check_node_identity(db, node_id, kind, *, memory_id=None, note_id=None):
+        memories = {memory_id} if memory_id else set()
+        if node_id.startswith("memory:"):
+            memories.add(node_id.removeprefix("memory:"))
+        elif kind == "memory_atom":
+            memories.add(node_id)
+        for identity in memories:
+            UserKBStore._live_source(db, "memory:" + identity)
+        notes = {note_id} if note_id else set()
+        if node_id.startswith("note:"):
+            notes.add(node_id.split(":", 2)[1])
+        for identity in notes:
+            if (
+                db.execute(
+                    "SELECT 1 FROM kb_tombstones WHERE source_type='note' AND source_id IN (?,?) AND permanently_blocked=1",
+                    (identity, "note:" + identity),
+                ).fetchone()
+                or db.execute(
+                    "SELECT 1 FROM highlight_notes WHERE note_id=? AND deleted_at IS NOT NULL",
+                    (identity,),
+                ).fetchone()
+            ):
+                raise SourceDeletedError("note permanently deleted")
+
     def upsert_kb_node(
         self,
         owner_user_id,
@@ -844,9 +1083,10 @@ class UserKBStore:
         with self.transaction(owner_user_id) as db:
             source_id = source_key or source_id
             self._generation(db, expected_kb_generation)
+            self._check_node_identity(db, node_id, kind)
             current, _ = self._source(db, source_id, self._now(now))
-            if source_key is not None and source_version is None:
-                raise VersionConflictError("source_key writes require source_version")
+            if source_version is None:
+                raise VersionConflictError("source writes require source_version")
             for version in (source_version, expected_source_version):
                 if version is not None and _source_version(version) != current["source_version"]:
                     raise VersionConflictError("stale source version")
@@ -889,23 +1129,28 @@ class UserKBStore:
         with self.connection(owner_user_id) as db:
             if not safe:
                 return []
-            # Every additional provenance edge is checked, including multi-source memory.
             rows = db.execute(
-                """SELECT n.*,(SELECT node_id FROM kb_nodes p WHERE p.id=n.parent_id) parent_node_id,s.state source_state,s.readable_until,
-              (s.state='summary_only' OR (s.source_type='report' AND s.readable_until IS NULL) OR (s.readable_until IS NOT NULL AND s.readable_until<=?)
-               OR EXISTS(SELECT 1 FROM agent_source_refs ar JOIN kb_sources ax ON ax.source_key=ar.source_id
-                 WHERE ar.target_type='node' AND ar.target_id=n.node_id AND (ax.state='summary_only' OR (ax.source_type='report' AND ax.readable_until IS NULL) OR ax.readable_until<=?))) source_archived
-              FROM kb_nodes_fts f JOIN kb_nodes n ON n.id=f.rowid JOIN kb_sources s ON s.source_key=n.source_id
-              WHERE kb_nodes_fts MATCH ? AND s.state NOT IN ('deleted','blocked')
-              AND NOT EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.source_id=s.source_id AND t.permanently_blocked=1)
-              AND NOT EXISTS(SELECT 1 FROM agent_memories m WHERE (n.memory_id=m.memory_id OR s.source_key='memory:'||m.memory_id) AND (m.state='retracted' OR m.deleted_at IS NOT NULL))
-              AND (n.retention_class!='source_excerpt' OR (s.state!='summary_only' AND ((s.source_type!='report' AND s.readable_until IS NULL) OR s.readable_until>?)))
-              AND NOT EXISTS(SELECT 1 FROM agent_source_refs r JOIN kb_sources x ON x.source_key=r.source_id
-                WHERE r.target_type='node' AND r.target_id=n.node_id AND
-                (x.state IN ('deleted','blocked') OR EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.source_id=x.source_id AND t.permanently_blocked=1)
-                 OR (n.retention_class='source_excerpt' AND (x.state='summary_only' OR (x.source_type='report' AND x.readable_until IS NULL) OR x.readable_until<=?))))
-              AND (? IS NULL OR n.study_id=?) ORDER BY rank,n.node_id LIMIT ?""",
-                (now, now, safe, now, now, study_id, study_id, limit),
+                _NODE_LINEAGE
+                + f""", source_status AS (
+                  SELECT s.*, (s.state='summary_only' OR NOT {_readable_sql("s")}) archived,
+                  (s.state IN ('deleted','blocked') OR EXISTS(
+                    SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
+                    AND (t.source_id=s.source_key OR (t.source_type=s.source_type AND t.source_id=s.source_id)))) denied
+                  FROM kb_sources s
+                )
+                SELECT n.*,(SELECT node_id FROM kb_nodes p WHERE p.id=n.parent_id) parent_node_id,
+                  s.state source_state,s.readable_until,
+                  EXISTS(SELECT 1 FROM node_lineage l JOIN source_status x ON x.source_key=l.source_key
+                    WHERE l.node_id=n.node_id AND x.archived) source_archived
+                FROM kb_nodes_fts f JOIN kb_nodes n ON n.id=f.rowid JOIN kb_sources s ON s.source_key=n.source_id
+                WHERE kb_nodes_fts MATCH ?
+                AND NOT EXISTS(SELECT 1 FROM node_lineage l JOIN source_status x ON x.source_key=l.source_key
+                  WHERE l.node_id=n.node_id AND (x.denied OR (n.retention_class='source_excerpt' AND x.archived)))
+                AND NOT EXISTS(SELECT 1 FROM agent_memories m WHERE
+                  (n.memory_id=m.memory_id OR n.node_id='memory:'||m.memory_id OR s.source_key='memory:'||m.memory_id)
+                  AND (m.state='retracted' OR m.deleted_at IS NOT NULL))
+                AND (? IS NULL OR n.study_id=?) ORDER BY rank,n.node_id LIMIT ?""",
+                (now, safe, study_id, study_id, limit),
             ).fetchall()
             return [dict(row) | {"source_archived": bool(row["source_archived"])} for row in rows]
 

@@ -145,7 +145,13 @@ foreign_key_check 必须为空才提交；finally 恢复 foreign_keys=ON。
 独立 verifier 必须 mode=ro 核验 32 表、三个版本、完整 v4 列定义、基线必需列、
 默认值、CHECK、UNIQUE、索引及 FK。Workbench marker 只允许缺失（旧基线）或 `'4'`；
 任何其他值必须在写入前拒绝。DB 与 sidecars 经目录 fd、O_NOFOLLOW、单链接与权限校验，
-打开后核验 SQLite 实际 fd 与固定 inode 一致。
+打开后核验 SQLite 实际 fd 与 stat 记录的 inode 一致。只 pin 父目录 fd；已有 DB、
+-wal、-shm、-journal 一律用 dir_fd + follow_symlinks=False 的 stat 检查，禁止额外
+open/close 这些文件，以免释放进程内 SQLite POSIX record locks。新 private DB 仅以
+O_CREAT|O_EXCL|O_NOFOLLOW 创建；竞争失败后回到 stat。通过 /proc/self/fd 的
+fstat/readlink 核验 SQLite 已有 fd，不自行打开数据库。所有 32 表均核验 CHECK、FK、
+UNIQUE 与命名索引；旧 archive fixture 缺失的后加索引、study owner 唯一键及 jobs
+复合 owner FK 在离线迁移内补齐，保留原列顺序与所有行，v4 重验不再豁免。
 
 ### 5.2 双层物理隔离与威胁边界
 
@@ -229,7 +235,12 @@ session detail；长期 memory 和独立用户 notes 保持各自生命周期。
 session/key/old hash/new hash/staged name，再 replace、fsync 目标目录、提交 DB hash、
 删除 intent 并 fsync。load/rewrite/journal replay 在 cold 操作锁下先恢复 intent：
 只接受 target 的 old/new hash，必要时验证 staging 后完成 replace 与 DB 更新；
-任何第三种 hash 必须 fail closed，不允许忽略篡改检测。
+任何第三种 hash 必须 fail closed，不允许忽略篡改检测。即使 recovery 发现 target
+已是 new hash，仍须先 fsync YYYY-MM 目录，再 commit DB hash，最后 unlink intent
+并 fsync intents 目录；fsync 失败不得推进 DB 或移除 intent。
+L1 session_summary 共用每个关联 report 的剩余摘要预算（含传递来源）；不足时截断，
+剩余为 0 时写 metadata 路由、空 body 与纯 session identifier title，保留来源引用，
+不能因已满预算阻塞 cold archive。
 
 Lazy-load 验证 owner、相对 key allowlist、O_NOFOLLOW、regular/single-link/0600、
 压缩长度与 SHA。默认 compressed ≤16 MiB、decompressed ≤64 MiB、line ≤256 KiB，
@@ -270,6 +281,15 @@ note_sync_cursors、note_write_receipts，以及 external-content FTS5 `kb_nodes
 撤回 memory 永久 tombstone；source/node 写入在事务内重验 generation、source version、
 全部来源生命周期。report 必须有有限正数 readable_until；NULL 按不可读处理。
 每个 report 的全部 user_summary（含 title/body）总计最多 1200 字符。
+位置参数与关键字 source_id/source_key 共用相同版本门禁：node 必须提交当前
+source_version；opaque source version 变更必须显式 expected_source_version CAS。
+memory:<id>、memory_atom 与 note:<id> 的身份 tombstone 独立于所选 source 检查。
+source_refs 原子落入 agent_source_refs(target_type='source',target_id=source_key)，
+旧 lineage edge 不得通过省略参数移除。搜索、1200 字符预算、到期清理、主动删除、
+cold redaction 均递归追踪 source lineage；主动删除同时 tombstone 全部派生 source。
+readable_until 除 NULL 外只允许有限正数；SQL 同时要求 numeric typeof、>0、<9e999、
+>now，Python 使用有限正数与严格 now<cutoff 检查。数据库损坏写入 Infinity、字符串、
+非正数或 report NULL 时仍拒绝摘录，cleanup 将无效 cutoff 归一化为 NULL。
 删除、撤回、到期及归档清理在 `PRAGMA secure_delete=ON` 下 rebuild FTS5，
 清除 shadow segments 的旧文本；禁止启用 SQLite 3.42 的 FTS5 secure-delete 选项。
 unicode61 配合确定性 CJK bigrams/unigrams 与英文技术 tokens，所有 MATCH token 引号化。

@@ -17,11 +17,18 @@ from uuid import uuid4
 
 from .user_kb_store import (
     MAX_RETAINED_SUMMARY_CHARS,
+    SourceDeletedError,
+    _derived_sources,
     _json,
+    _linked_node_ids,
     _private_child,
+    _readable_sql,
     _rebuild_fts,
     _regular_file,
     _report_unreadable,
+    _source_ancestors,
+    _summary_chars,
+    _valid_cutoff,
     build_search_text,
     private_user_directory,
     validate_strict_user_id,
@@ -55,13 +62,7 @@ def _references(value, source_id):
 
 
 def _linked_nodes(db, report_id):
-    return [
-        r[0]
-        for r in db.execute(
-            "SELECT node_id FROM kb_nodes WHERE source_id=? OR node_id IN (SELECT target_id FROM agent_source_refs WHERE source_id=? AND target_type='node') ORDER BY node_id",
-            (report_id, report_id),
-        )
-    ]
+    return _linked_node_ids(db, report_id)
 
 
 def _tainted_sessions(db, report_id, refs):
@@ -88,16 +89,15 @@ def _tainted_sessions(db, report_id, refs):
 
 def _scrub_hot(kb_store, db, report_id, now, *, deleted):
     # Provenance is authoritative; embedded IDs are an additional conservative guard.
+    sources = _derived_sources(db, report_id)
     refs = {
-        (r[0], r[1])
-        for r in db.execute(
-            "SELECT target_type,target_id FROM agent_source_refs WHERE source_id=?", (report_id,)
-        )
+        (r[1], r[2])
+        for r in db.execute("SELECT source_id,target_type,target_id FROM agent_source_refs")
+        if r[0] in sources
     }
-    raw_id = db.execute(
-        "SELECT source_id FROM kb_sources WHERE source_key=?", (report_id,)
-    ).fetchone()[0]
-    identities = {report_id, raw_id}
+    identities = sources | {
+        r[1] for r in db.execute("SELECT source_key,source_id FROM kb_sources") if r[0] in sources
+    }
     sessions = _tainted_sessions(db, identities, refs)
     turns = {
         r[0] for r in db.execute("SELECT turn_id,session_id FROM agent_turns") if r[1] in sessions
@@ -168,10 +168,13 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "DELETE FROM agent_source_refs WHERE target_type='tool' AND target_id=?",
                 (row["call_id"],),
             )
-    notes = db.execute(
-        "SELECT * FROM highlight_notes WHERE report_id=? OR source_id=? OR note_id IN (SELECT target_id FROM agent_source_refs WHERE source_id=? AND target_type='note')",
-        (report_id, report_id, report_id),
-    ).fetchall()
+    notes = [
+        row
+        for row in db.execute("SELECT * FROM highlight_notes")
+        if row["source_id"] in sources
+        or row["report_id"] in sources
+        or ("note", row["note_id"]) in refs
+    ]
     for note in notes:
         if deleted:
             kb_store.delete_highlight_note(
@@ -185,9 +188,12 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "UPDATE highlight_notes SET highlight_text='',source_archived=1,updated_at=? WHERE note_id=?",
                 (now, note["note_id"]),
             )
-    db.execute(
-        "UPDATE kb_ingest_outbox SET state='cancelled',error_code=? WHERE source_id IN (?,?) AND (? OR operation='upsert') AND state IN ('pending','running')",
-        ("source_deleted" if deleted else "source_archived", report_id, raw_id, int(deleted)),
+    db.executemany(
+        "UPDATE kb_ingest_outbox SET state='cancelled',error_code=? WHERE source_id=? AND (? OR operation='upsert') AND state IN ('pending','running')",
+        [
+            ("source_deleted" if deleted else "source_archived", identity, int(deleted))
+            for identity in identities
+        ],
     )
     if deleted:
         for session in sessions:
@@ -226,8 +232,13 @@ def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
         if source["state"] == "blocked":
             return False  # retention must never turn a denied source into a readable one
         db.execute(
-            "UPDATE kb_sources SET state='summary_only',title=?,updated_at=? WHERE source_key=?",
-            (report_id, now, report_id),
+            "UPDATE kb_sources SET state='summary_only',title=?,updated_at=?,readable_until=? WHERE source_key=?",
+            (
+                report_id,
+                now,
+                source["readable_until"] if _valid_cutoff(source["readable_until"]) else None,
+                report_id,
+            ),
         )
         remaining = MAX_RETAINED_SUMMARY_CHARS
         for node_id in _linked_nodes(db, report_id):
@@ -264,7 +275,7 @@ def sweep_expired_reports(kb_store, owner_user_id, *, now=None):
         reports = [
             r[0]
             for r in db.execute(
-                "SELECT source_key FROM kb_sources WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND (readable_until IS NULL OR readable_until<=? OR readable_until>1.7976931348623157e308)",
+                f"SELECT source_key FROM kb_sources s WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND (state='summary_only' OR NOT {_readable_sql('s')})",
                 (now,),
             )
         ]
@@ -343,15 +354,27 @@ def purge_deleted_report(
             (raw_id, now),
         )
         db.execute(
-            "INSERT INTO kb_sources VALUES(?,?,'report','1',NULL,'','deleted',NULL,?,?) ON CONFLICT(source_key) DO UPDATE SET state='deleted',title='',updated_at=excluded.updated_at",
+            "INSERT INTO kb_sources VALUES(?,?,'report','1',NULL,'','deleted',NULL,?,?) ON CONFLICT(source_key) DO UPDATE SET state='deleted',title='',readable_until=NULL,updated_at=excluded.updated_at",
             (report_id, raw_id, now, now),
         )
+        for key in _derived_sources(db, report_id):
+            row = db.execute(
+                "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (key,)
+            ).fetchone()
+            db.execute(
+                "INSERT INTO kb_tombstones VALUES(?,?,1,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET permanently_blocked=1",
+                (*row, now),
+            )
+            db.execute(
+                "UPDATE kb_sources SET state='deleted',title='',readable_until=NULL,updated_at=? WHERE source_key=?",
+                (now, key),
+            )
         kb_store._bump(db, generation=True)
     with kb_store.transaction(owner_user_id) as db:
         _scrub_hot(kb_store, db, report_id, now, deleted=True)
         kb_store._delete_nodes(db, _linked_nodes(db, report_id))
         db.execute(
-            "DELETE FROM agent_source_refs WHERE source_id=? AND target_type!='session'",
+            "DELETE FROM agent_source_refs WHERE source_id=? AND target_type NOT IN ('session','source')",
             (report_id,),
         )
         _rebuild_fts(db)
@@ -591,9 +614,11 @@ def _finish_rewrite(kb_store, owner, intent):
                 os.replace(
                     intent["staged_name"], filename, src_dir_fd=directory, dst_dir_fd=directory
                 )
-                os.fsync(directory)
             elif actual != intent["new_sha256"]:
                 raise ColdArchiveError("cold archive SHA-256 mismatch during rewrite recovery")
+            # Recovery may see the renamed file before the original directory fsync.
+            # Make the target durable even when it already has new_sha256.
+            os.fsync(directory)
         writer.execute(
             "UPDATE agent_sessions SET cold_sha256=? WHERE session_id=? AND cold_sha256=?",
             (intent["new_sha256"], intent["session_id"], intent["old_sha256"]),
@@ -813,10 +838,13 @@ def _archive_inactive_sessions(kb_store, owner_user_id, *, now, inactive_seconds
                         (session_id,),
                     )
                 ]
-                denied = writer.execute(
-                    "SELECT 1 FROM agent_source_refs r JOIN kb_sources s ON s.source_key=r.source_id WHERE r.target_type='session' AND r.target_id=? AND (s.state IN ('deleted','blocked') OR EXISTS(SELECT 1 FROM kb_tombstones t WHERE t.source_id=s.source_id AND t.permanently_blocked=1))",
-                    (session_id,),
-                ).fetchone()
+                session_sources = _source_ancestors(writer, session_sources)
+                denied = False
+                for ref in session_sources:
+                    try:
+                        kb_store._source(writer, ref, now)
+                    except SourceDeletedError:
+                        denied = True
                 writer.execute(
                     "INSERT OR IGNORE INTO kb_sources VALUES(?,?,'session','1',?,?,'ready',NULL,?,?)",
                     (
@@ -829,15 +857,31 @@ def _archive_inactive_sessions(kb_store, owner_user_id, *, now, inactive_seconds
                     ),
                 )
                 if not denied:
+                    node_id = source_id + ":summary"
+                    kb_store._refs(writer, session_sources, "source", source_id, now)
+                    remaining = MAX_RETAINED_SUMMARY_CHARS
+                    for ref in _source_ancestors(writer, {source_id, *session_sources}):
+                        ancestor, _ = kb_store._source(writer, ref, now)
+                        if ancestor["source_type"] == "report":
+                            remaining = min(
+                                remaining,
+                                max(
+                                    0,
+                                    MAX_RETAINED_SUMMARY_CHARS
+                                    - _summary_chars(writer, ref, exclude_node=node_id),
+                                ),
+                            )
+                    title = current["title"][: min(256, remaining)]
+                    body = (current["summary"] or "Archived session")[: remaining - len(title)]
                     kb_store._node(
                         writer,
-                        source_id + ":summary",
+                        node_id,
                         source_id,
                         level=1,
                         kind="session_summary",
-                        retention_class="user_summary",
-                        title=current["title"],
-                        body=current["summary"] or "Archived session",
+                        retention_class="user_summary" if remaining else "metadata",
+                        title=title if remaining else source_id,
+                        body=body if remaining else "",
                         session_id=session_id,
                         source_refs=session_sources,
                         now=now,
@@ -862,15 +906,21 @@ def _redact_records(db, records, now, *, force_source=None):
     blocked = {
         r[0] for r in db.execute("SELECT source_id FROM kb_tombstones WHERE permanently_blocked=1")
     }
-    blocked.update(
-        r[0]
-        for r in db.execute(
-            "SELECT source_key FROM kb_sources WHERE state IN ('deleted','blocked','summary_only') OR (source_type='report' AND readable_until IS NULL) OR readable_until<=?",
-            (now,),
-        )
-    )
+    sources = [dict(row) for row in db.execute("SELECT * FROM kb_sources")]
+    blocked_keys = {
+        row["source_key"]
+        for row in sources
+        if row["state"] in {"deleted", "blocked"}
+        or _report_unreadable(row, now)
+        or row["source_id"] in blocked
+        or row["source_key"] in blocked
+    }
     if force_source:
-        blocked.add(force_source)
+        blocked_keys.add(force_source)
+    for key in list(blocked_keys):
+        blocked_keys.update(_derived_sources(db, key))
+    blocked.update(blocked_keys)
+    blocked.update(row["source_id"] for row in sources if row["source_key"] in blocked_keys)
     refs = {}
     for source, kind, target in db.execute(
         "SELECT source_id,target_type,target_id FROM agent_source_refs"

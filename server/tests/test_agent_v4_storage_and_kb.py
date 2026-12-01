@@ -650,7 +650,7 @@ def test_strict_owner_ids(bad):
 def test_private_paths_modes_owner_content_isolation(kb):
     assert validate_strict_user_id(OWNER) == OWNER
     source(kb)
-    kb.upsert_kb_node(OWNER, "secret-node", REPORT, body="ownerprivatesentinel")
+    kb.upsert_kb_node(OWNER, "secret-node", REPORT, body="ownerprivatesentinel", source_version=1)
     for user in (OTHER, ADMIN):
         assert kb.search_kb_nodes(user, "ownerprivatesentinel") == []
     directory = kb.data_dir / "private-agents" / OWNER
@@ -814,14 +814,14 @@ def test_bilingual_fts_insert_update_delete_integrity_and_safe_query(kb):
     text = "中文向量检索优化 vLLM KV-Offload 2610.35868"
     search_text = build_search_text(text)
     assert all(t in search_text for t in ("中", "中文", "向量", "vLLM", "KV-Offload", "2610.35868"))
-    kb.upsert_kb_node(OWNER, "n", REPORT, body=text)
+    kb.upsert_kb_node(OWNER, "n", REPORT, body=text, source_version=1)
     for query in ("中文", "向量检索", "中", "vLLM", "KV-Offload", "2610.35868"):
         assert [r["node_id"] for r in kb.search_kb_nodes(OWNER, query)] == ["n"]
     for query in ('" OR *', "NOT NEAR(foo) ^ : column", "vLLM OR private", "***", "()"):
         assert kb.search_kb_nodes(OWNER, query) == []
     assert '"OR"' in build_safe_fts_query('OR "')
     assert kb.verify_fts_integrity(OWNER)
-    kb.upsert_kb_node(OWNER, "n", REPORT, body="更新后的数据 replacement")
+    kb.upsert_kb_node(OWNER, "n", REPORT, body="更新后的数据 replacement", source_version=1)
     assert not kb.search_kb_nodes(OWNER, "vLLM")
     assert kb.search_kb_nodes(OWNER, "更新")
     kb.delete_kb_node(OWNER, "n")
@@ -987,16 +987,22 @@ def test_unknown_note_tombstones_identity_and_visibility(kb):
 
 def test_cutoff_query_and_cleaner_keep_only_bounded_summaries_notes_identifiers(kb):
     source(kb, readable_until=NOW + 1)
-    kb.upsert_kb_node(OWNER, "excerpt", REPORT, body="originalexcerptsecret")
+    kb.upsert_kb_node(OWNER, "excerpt", REPORT, body="originalexcerptsecret", source_version=1)
     kb.upsert_kb_node(
         OWNER,
         "summary",
         REPORT,
         retention_class="user_summary",
         body=("concisesummary " + "字" * 2000)[:MAX_RETAINED_SUMMARY_CHARS],
+        source_version=1,
     )
     kb.upsert_kb_node(
-        OWNER, "metadata", REPORT, retention_class="metadata", body="mustnotbeindexed"
+        OWNER,
+        "metadata",
+        REPORT,
+        retention_class="metadata",
+        body="mustnotbeindexed",
+        source_version=1,
     )
     note(kb)
     assert kb.search_kb_nodes(OWNER, "originalexcerptsecret", now=NOW)
@@ -1027,7 +1033,7 @@ def test_cutoff_query_and_cleaner_keep_only_bounded_summaries_notes_identifiers(
     assert note(kb, 2, highlight_text="", now=NOW + 1)["result_code"] == "updated"
     source(kb, source_version=2, readable_until=NOW + 10000)
     with pytest.raises(SourceArchivedError):
-        kb.upsert_kb_node(OWNER, "late", REPORT, body="lateexcerpt")
+        kb.upsert_kb_node(OWNER, "late", REPORT, body="lateexcerpt", source_version=2)
     assert kb.verify_fts_integrity(OWNER)
 
 
@@ -1058,7 +1064,13 @@ def prepare_archive(store, *, report=True, at=NOW - 181 * 86400):
     )
     if report:
         store.upsert_kb_node(
-            OWNER, "detail", REPORT, session_id=session, body="sessiondetailsecret", now=at
+            OWNER,
+            "detail",
+            REPORT,
+            session_id=session,
+            body="sessiondetailsecret",
+            now=at,
+            source_version=1,
         )
     return session
 
@@ -1190,9 +1202,14 @@ def test_report_deletion_cascade_cold_rewrite_and_backup_journal_replay(kb, tmp_
     kb.confirm_memory(OWNER, memory)
     note(kb)
     kb.upsert_kb_node(
-        OWNER, "summary", REPORT, retention_class="user_summary", body="retainedsummarysecret"
+        OWNER,
+        "summary",
+        REPORT,
+        retention_class="user_summary",
+        body="retainedsummarysecret",
+        source_version=1,
     )
-    kb.upsert_kb_node(OWNER, "metadata", REPORT, retention_class="metadata")
+    kb.upsert_kb_node(OWNER, "metadata", REPORT, retention_class="metadata", source_version=1)
     with kb.transaction(OWNER) as db:
         db.execute(
             "INSERT INTO agent_tool_calls VALUES('tool',?,'read','{}',?, ?,?)",
@@ -1231,7 +1248,7 @@ def test_report_deletion_cascade_cold_rewrite_and_backup_journal_replay(kb, tmp_
             == 1
         )
         assert not db.execute(
-            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type!='session'",
+            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type NOT IN ('session','source')",
             (REPORT,),
         ).fetchone()
         assert db.execute("SELECT state FROM kb_ingest_outbox").fetchone()[0] == "cancelled"
@@ -1442,7 +1459,12 @@ def test_cold_archive_rechecks_activity_after_snapshot(kb, monkeypatch):
 def test_fts_cleanup_rebuilds_only_retained_text_and_wipes_expired_hot_payloads(kb):
     source(kb, readable_until=NOW + 1)
     kb.upsert_kb_node(
-        OWNER, "summary", REPORT, retention_class="user_summary", body="concise retainedsummary"
+        OWNER,
+        "summary",
+        REPORT,
+        retention_class="user_summary",
+        body="concise retainedsummary",
+        source_version=1,
     )
     session = kb.create_session(OWNER)
     turn = kb.create_turn(OWNER, session)
@@ -1845,13 +1867,16 @@ def test_memory_undo_permanently_fences_all_late_writes(kb):
             "memory:" + memory,
             retention_class="user_note",
             body="undoprivatesecret",
+            source_version=1,
         )
     kb.upsert_kb_source(OWNER, "safe", source_type="note")
     for action in (
         lambda: kb.upsert_kb_source(
             OWNER, "safe", source_type="note", expected_kb_generation=generation
         ),
-        lambda: kb.upsert_kb_node(OWNER, "stale", "safe", expected_kb_generation=generation),
+        lambda: kb.upsert_kb_node(
+            OWNER, "stale", "safe", expected_kb_generation=generation, source_version=1
+        ),
     ):
         with pytest.raises(VersionConflictError):
             action()
@@ -1859,7 +1884,9 @@ def test_memory_undo_permanently_fences_all_late_writes(kb):
         lambda: kb.upsert_kb_source(
             OWNER, "safe", source_type="note", source_refs=["memory:" + memory]
         ),
-        lambda: kb.upsert_kb_node(OWNER, "refghost", "safe", source_refs=["memory:" + memory]),
+        lambda: kb.upsert_kb_node(
+            OWNER, "refghost", "safe", source_refs=["memory:" + memory], source_version=1
+        ),
     ):
         with pytest.raises(SourceDeletedError):
             action()
@@ -1914,7 +1941,7 @@ def test_corrupt_null_report_cutoff_denies_all_excerpt_paths(kb):
         db.execute("UPDATE kb_sources SET readable_until=NULL WHERE source_key=?", (REPORT,))
     assert not kb.search_kb_nodes(OWNER, "excerptsecret")
     with pytest.raises(SourceArchivedError):
-        kb.upsert_kb_node(OWNER, "invalidcutoff", REPORT, body="excerptsecret")
+        kb.upsert_kb_node(OWNER, "invalidcutoff", REPORT, body="excerptsecret", source_version=1)
     with pytest.raises(SourceArchivedError):
         note(kb, 2)
     assert "coldexcerptsecret" not in json.dumps(load_cold_session(kb, OWNER, session))
@@ -1928,9 +1955,11 @@ def test_corrupt_null_report_cutoff_denies_all_excerpt_paths(kb):
 def test_node_self_fk_cascades_subtree_refs_and_vacuum_preserves_fts(kb):
     source(kb)
     for name, parent in [("gap", None), ("root", None), ("child", "root"), ("grandchild", "child")]:
-        kb.upsert_kb_node(OWNER, name, REPORT, parent_node_id=parent, body=name + "secret")
+        kb.upsert_kb_node(
+            OWNER, name, REPORT, parent_node_id=parent, body=name + "secret", source_version=1
+        )
     with pytest.raises(ValueError, match="cycle"):
-        kb.upsert_kb_node(OWNER, "root", REPORT, parent_node_id="grandchild")
+        kb.upsert_kb_node(OWNER, "root", REPORT, parent_node_id="grandchild", source_version=1)
     kb.delete_kb_node(OWNER, "gap")
     with kb.connection(OWNER) as db:
         before = [tuple(r) for r in db.execute("SELECT id,node_id FROM kb_nodes ORDER BY id")]
@@ -1975,9 +2004,11 @@ def test_deleted_private_terms_erased_from_fts_shadow_blocks(kb, operation):
     elif operation == "archive":
         session = kb.create_session(OWNER, now=NOW - 181 * 86400)
         kb.upsert_kb_source(OWNER, "sessiondetail", source_type="session")
-        kb.upsert_kb_node(OWNER, "erase", "sessiondetail", body=secret, session_id=session)
+        kb.upsert_kb_node(
+            OWNER, "erase", "sessiondetail", body=secret, session_id=session, source_version=1
+        )
     else:
-        kb.upsert_kb_node(OWNER, "erase", REPORT, body=secret)
+        kb.upsert_kb_node(OWNER, "erase", REPORT, body=secret, source_version=1)
     with kb.connection(OWNER) as db:
         assert db.execute("PRAGMA secure_delete").fetchone()[0] == 1
         assert any(
@@ -2035,15 +2066,14 @@ def test_delete_note_cross_resolves_both_identifiers(kb):
 def test_two_independent_pools_concurrently_initialize_same_new_db(tmp_path, monkeypatch):
     pools = [UserKBConnectionPool(tmp_path), UserKBConnectionPool(tmp_path)]
     barrier = threading.Barrier(2)
-    regular = kb_module._regular_file
+    identity = kb_module._database_identity
 
-    def simultaneous(directory, name, flags, **kwargs):
-        fd = regular(directory, name, flags, **kwargs)
-        if name == "agent_kb.sqlite3" and flags & os.O_CREAT:
-            barrier.wait(timeout=10)
-        return fd
+    def simultaneous(directory):
+        result = identity(directory)
+        barrier.wait(timeout=10)
+        return result
 
-    monkeypatch.setattr(kb_module, "_regular_file", simultaneous)
+    monkeypatch.setattr(kb_module, "_database_identity", simultaneous)
 
     def opened(pool):
         with pool.acquire(OWNER) as db:
@@ -2084,11 +2114,17 @@ def test_existing_loose_private_sidecar_is_never_chmodded(tmp_path, suffix):
 def test_report_summary_budget_is_cumulative_at_ingest_and_cleanup(kb):
     source(kb, readable_until=NOW + 1)
     for name in ("a", "b"):
-        kb.upsert_kb_node(OWNER, name, REPORT, retention_class="user_summary", body=name * 600)
+        kb.upsert_kb_node(
+            OWNER, name, REPORT, retention_class="user_summary", body=name * 600, source_version=1
+        )
     with pytest.raises(ValueError, match="summary budget"):
-        kb.upsert_kb_node(OWNER, "c", REPORT, retention_class="user_summary", body="overflow")
+        kb.upsert_kb_node(
+            OWNER, "c", REPORT, retention_class="user_summary", body="overflow", source_version=1
+        )
     with pytest.raises(ValueError, match="summary budget"):
-        kb.upsert_kb_node(OWNER, "a", REPORT, retention_class="user_summary", body="a" * 601)
+        kb.upsert_kb_node(
+            OWNER, "a", REPORT, retention_class="user_summary", body="a" * 601, source_version=1
+        )
     kb.upsert_kb_source(OWNER, "alias", source_type="note")
     with pytest.raises(ValueError, match="summary budget"):
         kb.upsert_kb_node(
@@ -2098,6 +2134,7 @@ def test_report_summary_budget_is_cumulative_at_ingest_and_cleanup(kb):
             source_refs=[REPORT],
             retention_class="user_summary",
             body="overflow",
+            source_version=1,
         )
     with kb.transaction(OWNER) as db:
         db.execute(
@@ -2161,7 +2198,13 @@ def test_deleted_report_session_titles_cannot_reappear_in_cold_or_l1(kb, provena
     message = kb.append_message(OWNER, session, "taintedmessagesecret", turn_id=turn, now=old)
     memory = kb.propose_memory(OWNER, session, "taintedmemorysecret", now=old)
     kb.upsert_kb_node(
-        OWNER, "taintednode", REPORT, session_id=session, body="taintednodesecret", now=old
+        OWNER,
+        "taintednode",
+        REPORT,
+        session_id=session,
+        body="taintednodesecret",
+        now=old,
+        source_version=1,
     )
     with kb.transaction(OWNER) as db:
         db.execute("DELETE FROM agent_source_refs")
@@ -2346,11 +2389,21 @@ def test_report_key_alias_cannot_bypass_identity_budget_or_deletion(kb):
 def test_summary_budget_counts_text_after_embedded_nul(kb):
     source(kb)
     kb.upsert_kb_node(
-        OWNER, "nul-summary", REPORT, retention_class="user_summary", body="\x00" + "私" * 1199
+        OWNER,
+        "nul-summary",
+        REPORT,
+        retention_class="user_summary",
+        body="\x00" + "私" * 1199,
+        source_version=1,
     )
     with pytest.raises(ValueError, match="summary budget"):
         kb.upsert_kb_node(
-            OWNER, "overflow-summary", REPORT, retention_class="user_summary", body="overflow"
+            OWNER,
+            "overflow-summary",
+            REPORT,
+            retention_class="user_summary",
+            body="overflow",
+            source_version=1,
         )
 
 
@@ -2365,3 +2418,516 @@ def test_epoch_floor_after_restoring_older_backup(control, tmp_path):
     restored.reconcile_authz_version_floor(OWNER, floor)
     with pytest.raises(ControlStoreError, match="authz_stale"):
         restored.verify_session_authz(token)
+
+
+def _posix_record_lock(fd):
+    import fcntl
+    import struct
+
+    # Linux struct flock: test byte is outside SQLite's DB and SHM lock ranges.
+    fcntl.fcntl(fd, fcntl.F_SETLK, struct.pack("hhqqi4x", fcntl.F_WRLCK, os.SEEK_SET, 4096, 1, 0))
+
+
+def _probe_parent_record_lock(path, *, held):
+    import subprocess
+    import sys
+
+    child = r"""
+import errno, fcntl, os, struct, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+lock = struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 4096, 1, 0)
+found = struct.unpack('hhqqi4x', fcntl.fcntl(fd, fcntl.F_GETLK, lock))
+held = sys.argv[2] == 'True'
+assert (found[0] != fcntl.F_UNLCK) == held, found
+if held:
+    assert found[4] == int(sys.argv[3]), found
+try:
+    fcntl.fcntl(fd, fcntl.F_SETLK, lock)
+except OSError as exc:
+    assert held and exc.errno in (errno.EAGAIN, errno.EACCES), exc
+else:
+    assert not held, 'parent POSIX lock was released'
+os.close(fd)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child, str(path), str(held), str(os.getpid())],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("operation", ["verify", "migrate", "upgrade", "store"])
+def test_control_operations_preserve_real_posix_record_locks(tmp_path, operation):
+    path = tmp_path / "workbench.sqlite3"
+    baseline(path)
+    if operation != "upgrade":
+        migrate_control_plane_to_v4(path)
+    with closing(sqlite3.connect(path)) as anchor:
+        anchor.execute("PRAGMA journal_mode=WAL")
+        anchor.execute("BEGIN")
+        anchor.execute("SELECT * FROM wb_auth_schema").fetchall()
+        fd = os.open(path, os.O_RDWR)
+        try:
+            _posix_record_lock(fd)
+            _probe_parent_record_lock(path, held=True)
+            if operation == "verify":
+                verify_control_plane_v4(path)
+            elif operation in {"migrate", "upgrade"}:
+                migrate_control_plane_to_v4(path)
+            else:
+                with ControlPlaneStore(path).connection() as db:
+                    assert db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0]
+            _probe_parent_record_lock(path, held=True)
+        finally:
+            os.close(fd)
+        _probe_parent_record_lock(path, held=False)
+
+
+@pytest.mark.parametrize("suffix", ["", "-shm", "-wal"])
+def test_private_checkout_and_new_pool_preserve_real_posix_record_locks(kb, suffix):
+    path = kb.data_dir / "private-agents" / OWNER / ("agent_kb.sqlite3" + suffix)
+    other = UserKBStore(kb.data_dir)
+    with kb.connection(OWNER) as anchor:
+        anchor.execute("BEGIN")
+        anchor.execute("SELECT * FROM agent_kb_meta").fetchall()
+        fd = os.open(path, os.O_RDWR)
+        try:
+            _posix_record_lock(fd)
+            _probe_parent_record_lock(path, held=True)
+            with kb.connection(OWNER):
+                _probe_parent_record_lock(path, held=True)
+            with other.connection(OWNER):
+                _probe_parent_record_lock(path, held=True)
+            if suffix != "-wal":
+                # SQLite uses record locks on DB/SHM, and retains their fds while
+                # another connection holds a read transaction. WAL has no such locks.
+                other.pool.close_all()
+                _probe_parent_record_lock(path, held=True)
+        finally:
+            other.pool.close_all()
+            os.close(fd)
+            anchor.rollback()
+        _probe_parent_record_lock(path, held=False)
+
+
+@pytest.mark.parametrize(
+    "table,fragment",
+    [
+        ("wb_research_reports", " CHECK(visibility_days=30)"),
+        ("wb_research_artifacts", " REFERENCES wb_research_reports(report_id) ON DELETE RESTRICT"),
+        ("wb_research_deliveries", " UNIQUE"),
+        (
+            "wb_research_jobs",
+            ", FOREIGN KEY(study_id,owner_user_id) REFERENCES wb_research_studies(id,owner_user_id) ON DELETE CASCADE",
+        ),
+    ],
+)
+def test_full_baseline_constraints_verified(control, tmp_path, table, fragment):
+    store, _ = control
+    with store.connection() as db:
+        statements = list(db.iterdump())
+    damaged = tmp_path / "damaged-baseline.sqlite3"
+    changed = False
+    with closing(sqlite3.connect(damaged)) as db:
+        for sql in statements:
+            if sql.startswith((f"CREATE TABLE {table} ", f'CREATE TABLE "{table}" ')):
+                assert fragment in sql
+                sql = sql.replace(fragment, "", 1)
+                changed = True
+            db.execute(sql)
+    assert changed
+    with pytest.raises(ControlSchemaError):
+        verify_control_plane_v4(damaged)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        "wb_reports_archive_due",
+        "wb_reports_owner_study",
+        "wb_reports_time",
+        "wb_reports_study_delete",
+        "wb_reports_owner_time",
+        "wb_reports_owner_expiry",
+        "wb_research_delivery_due",
+        "wb_research_delivery_finalized",
+        "wb_research_owner",
+        "wb_research_study_expiry",
+        "wb_research_job_study_status",
+        "wb_artifact_ops_due",
+        "wb_artifact_ops_unfinished",
+        "wb_auth_session_user",
+        "wb_auth_audit_created_event",
+        "wb_auth_audit_action_created",
+    ],
+)
+def test_all_baseline_named_indexes_are_required(control, index):
+    store, _ = control
+    with store.transaction() as db:
+        db.execute(f'DROP INDEX "{index}"')
+    with pytest.raises(ControlSchemaError):
+        verify_control_plane_v4(store.database_path)
+
+
+@pytest.mark.parametrize("style", ["positional", "source_id", "source_key"])
+def test_all_source_argument_forms_require_node_version(kb, style):
+    source(kb, source_version="v2")
+    args = (REPORT,) if style == "positional" else ()
+    kwargs = {} if args else {style: REPORT}
+    for extra in (
+        {},
+        {"source_version": "v1"},
+        {"source_version": "v2", "expected_source_version": "v1"},
+        {"source_version": "v2", "expected_kb_generation": 0},
+    ):
+        with pytest.raises(VersionConflictError):
+            kb.upsert_kb_node(OWNER, "positionghost", *args, **kwargs, **extra)
+    kb.upsert_kb_node(OWNER, "positionghost", *args, **kwargs, source_version="v2", body="current")
+    purge_deleted_report(kb, OWNER, REPORT)
+    with pytest.raises(SourceDeletedError):
+        kb.upsert_kb_node(OWNER, "positionghost", *args, **kwargs, source_version="v2")
+
+
+@pytest.mark.parametrize(
+    "old,new", [("revision-a", "revision-b"), ("revision-a", "2"), ("2", "revision-b")]
+)
+def test_opaque_source_version_changes_require_explicit_cas(kb, old, new):
+    source(kb, source_version=old)
+    source(kb, source_version=old)  # Same-version idempotence.
+    for version, expected in [(new, None), (new, "wrong"), (old, "wrong")]:
+        with pytest.raises(VersionConflictError):
+            source(kb, source_version=version, expected_source_version=expected)
+    source(kb, source_version=new, expected_source_version=old)
+    with kb.connection(OWNER) as db:
+        assert (
+            db.execute(
+                "SELECT source_version FROM kb_sources WHERE source_key=?", (REPORT,)
+            ).fetchone()[0]
+            == new
+        )
+
+
+@pytest.mark.parametrize("tombstone", [True, False])
+def test_memory_node_identity_cannot_resurrect_under_original_report(kb, tombstone):
+    source(kb)
+    session = kb.create_session(OWNER)
+    memory = kb.propose_memory(OWNER, session, "withdrawnsecret", source_ids=[REPORT])
+    kb.confirm_memory(OWNER, memory)
+    kb.undo_memory(OWNER, memory)
+    if not tombstone:
+        with kb.transaction(OWNER) as db:
+            db.execute("DELETE FROM kb_tombstones WHERE source_type='memory'")
+    for identity, kind in [("memory:" + memory, "chunk"), (memory, "memory_atom")]:
+        with pytest.raises(SourceDeletedError):
+            kb.upsert_kb_node(
+                OWNER, identity, REPORT, source_version=1, kind=kind, body="withdrawnsecret"
+            )
+    assert not kb.search_kb_nodes(OWNER, "withdrawnsecret")
+
+
+def test_node_cannot_change_source_or_reuse_deleted_note_identity(kb):
+    source(kb)
+    source(kb, "other-report")
+    kb.upsert_kb_node(OWNER, "stable-node", REPORT, source_version=1)
+    with pytest.raises(VersionConflictError):
+        kb.upsert_kb_node(OWNER, "stable-node", "other-report", source_version=1)
+    created = note(kb)
+    kb.delete_highlight_note(OWNER, created["note_id"], version=2)
+    for node_id in ["note:" + created["note_id"], "note:" + created["note_id"] + ":highlight"]:
+        with pytest.raises(SourceDeletedError):
+            kb.upsert_kb_node(OWNER, node_id, "other-report", source_version=1)
+
+
+def _derived_chain(kb, *, now=NOW, cutoff=NOW + 100):
+    source(kb, readable_until=cutoff, now=now)
+    kb.upsert_kb_source(OWNER, "derived", source_type="session", source_refs=[REPORT], now=now)
+    kb.upsert_kb_source(
+        OWNER, "twice-derived", source_type="note", source_refs=["derived"], now=now
+    )
+
+
+def test_source_lineage_is_persisted_transitive_and_cannot_be_laundered(kb):
+    _derived_chain(kb)
+    for key in ["derived", "twice-derived"]:
+        kb.upsert_kb_node(
+            OWNER, key + ":node", key, source_version=1, body="zzderivedprivatesecret"
+        )
+    with kb.connection(OWNER) as db:
+        assert db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type='source' AND target_id='derived'",
+            (REPORT,),
+        ).fetchone()
+        # Simulate denial before the cleaner runs.
+        db.execute("INSERT INTO kb_tombstones VALUES('report',?,1,1,?)", (REPORT, NOW))
+    assert not kb.search_kb_nodes(OWNER, "zzderivedprivatesecret")
+    with pytest.raises(SourceDeletedError):
+        kb.upsert_kb_source(
+            OWNER, "derived", source_type="session", source_version=2, source_refs=[]
+        )
+    purge_deleted_report(kb, OWNER, REPORT)
+    with kb.connection(OWNER) as db:
+        for key in ["derived", "twice-derived"]:
+            assert (
+                db.execute("SELECT state FROM kb_sources WHERE source_key=?", (key,)).fetchone()[0]
+                == "deleted"
+            )
+            assert db.execute(
+                "SELECT 1 FROM kb_tombstones WHERE source_id=? AND permanently_blocked=1", (key,)
+            ).fetchone()
+        assert db.execute("SELECT count(*) FROM kb_nodes").fetchone()[0] == 0
+        assert all(
+            b"zzderivedprivatesecret" not in bytes(r[0])
+            for r in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+    assert fts_count(kb, "zzderivedprivatesecret") == 0
+    assert kb.verify_fts_integrity(OWNER)
+
+
+def test_transitive_source_summaries_share_budget_and_expiry_cleanup(kb):
+    _derived_chain(kb, cutoff=NOW + 1)
+    for key in [REPORT, "derived", "twice-derived"]:
+        kb.upsert_kb_node(
+            OWNER,
+            key + ":summary",
+            key,
+            source_version=1,
+            retention_class="user_summary",
+            body="s" * 400,
+        )
+        kb.upsert_kb_node(
+            OWNER, key + ":excerpt", key, source_version=1, body="zztransitiveexcerpt"
+        )
+    with pytest.raises(ValueError, match="budget"):
+        kb.upsert_kb_node(
+            OWNER,
+            "overflow",
+            "twice-derived",
+            source_version=1,
+            retention_class="user_summary",
+            body="x",
+        )
+    # Omitting source_refs on update must preserve inherited expiry.
+    kb.upsert_kb_source(OWNER, "derived", source_type="session", source_version=2, source_refs=[])
+    assert not kb.search_kb_nodes(OWNER, "zztransitiveexcerpt", now=NOW + 1)
+    assert all(row["source_archived"] for row in kb.search_kb_nodes(OWNER, "s" * 400, now=NOW + 1))
+    with pytest.raises(SourceArchivedError):
+        kb.upsert_kb_node(
+            OWNER, "late-derived", "twice-derived", source_version=1, body="excerpt", now=NOW + 1
+        )
+    # Simulate an older producer exceeding the combined budget, including titles.
+    with kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE kb_nodes SET title='title',body=? WHERE retention_class='user_summary'",
+            ("s" * 700,),
+        )
+    assert sweep_expired_reports(kb, OWNER, now=NOW + 1) == 1
+    with kb.connection(OWNER) as db:
+        assert kb_module._summary_chars(db, REPORT) <= 1200
+        assert not db.execute(
+            "SELECT 1 FROM kb_nodes WHERE retention_class='source_excerpt'"
+        ).fetchone()
+        assert all(
+            b"zztransitiveexcerpt" not in bytes(r[0])
+            for r in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+
+
+@pytest.mark.parametrize("value", ["9e999", "-9e999", "0", "-1", "'invalid'", "NULL"])
+def test_corrupt_cutoffs_fail_closed_in_search_cold_load_and_cleanup(kb, value):
+    session = prepare_archive(kb)
+    note(kb)
+    archive_inactive_sessions(kb, OWNER)
+    with kb.connection(OWNER) as db:
+        if value != "NULL":
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(
+                    f"UPDATE kb_sources SET readable_until={value} WHERE source_key=?", (REPORT,)
+                )
+        db.execute("PRAGMA ignore_check_constraints=ON")
+        db.execute(f"UPDATE kb_sources SET readable_until={value} WHERE source_key=?", (REPORT,))
+        db.execute("PRAGMA ignore_check_constraints=OFF")
+    try:
+        assert not kb.search_kb_nodes(OWNER, "excerptsecret")
+        assert "coldexcerptsecret" not in json.dumps(load_cold_session(kb, OWNER, session))
+        with pytest.raises(SourceArchivedError):
+            kb.upsert_kb_node(OWNER, "corrupt-cutoff", REPORT, source_version=1, body="excerpt")
+        with pytest.raises(SourceArchivedError):
+            note(kb, 2)
+        assert sweep_expired_reports(kb, OWNER) == 1
+        assert not fts_count(kb, "excerptsecret")
+        assert (
+            "coldexcerptsecret" not in gzip.decompress(cold_path(kb, session).read_bytes()).decode()
+        )
+    finally:
+        with kb.connection(OWNER) as db:
+            db.execute("PRAGMA ignore_check_constraints=OFF")
+
+
+@pytest.mark.parametrize("fsync_fails", [False, True])
+def test_recovery_syncs_already_replaced_archive_before_commit_and_intent_unlink(
+    kb, monkeypatch, fsync_fails
+):
+    session = prepare_archive(kb)
+    archive_inactive_sessions(kb, OWNER)
+    path = cold_path(kb, session)
+    replace = os.replace
+
+    def crash_after_rename(src, dst, **kwargs):
+        result = replace(src, dst, **kwargs)
+        if str(dst).endswith(".jsonl.gz"):
+            raise RuntimeError("crash before directory fsync")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cold_module.os, "replace", crash_after_rename)
+        with pytest.raises(RuntimeError, match="crash"):
+            purge_deleted_report(kb, OWNER, REPORT)
+    intent_path = path.parents[2] / ".rewrite-intents" / (session + ".json")
+    intent = json.loads(intent_path.read_text())
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == intent["new_sha256"]
+    events = []
+    fsync, unlink = os.fsync, os.unlink
+
+    def synced(fd):
+        target = os.readlink(f"/proc/self/fd/{fd}")
+        events.append(("fsync", target))
+        if fsync_fails and target == str(path.parent):
+            raise OSError("directory sync failed")
+        return fsync(fd)
+
+    def unlinked(name, **kwargs):
+        events.append(("unlink", name))
+        return unlink(name, **kwargs)
+
+    with kb.connection(OWNER) as db:
+        db.set_trace_callback(lambda sql: events.append(("sql", sql)))
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(cold_module.os, "fsync", synced)
+                patch.setattr(cold_module.os, "unlink", unlinked)
+                if fsync_fails:
+                    with pytest.raises(ColdArchiveError, match="recovery file unavailable"):
+                        load_cold_session(kb, OWNER, session)
+                else:
+                    load_cold_session(kb, OWNER, session)
+        finally:
+            db.set_trace_callback(None)
+        digest = db.execute(
+            "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?", (session,)
+        ).fetchone()[0]
+    sync_index = events.index(("fsync", str(path.parent)))
+    if fsync_fails:
+        assert digest == intent["old_sha256"] and intent_path.exists()
+        assert not any(e[0] == "unlink" or e == ("sql", "COMMIT") for e in events)
+    else:
+        commit_index = events.index(("sql", "COMMIT"))
+        unlink_index = events.index(("unlink", session + ".json"))
+        assert sync_index < commit_index < unlink_index
+        assert events[unlink_index + 1] == ("fsync", str(intent_path.parent))
+        assert digest == intent["new_sha256"] and not intent_path.exists()
+
+
+@pytest.mark.parametrize("used", [1190, 1200])
+def test_full_or_partial_summary_budget_never_blocks_cold_session_routing(kb, used):
+    at = NOW - 181 * 86400
+    _derived_chain(kb, now=at)
+    kb.upsert_kb_node(
+        OWNER,
+        "existing-summary",
+        "twice-derived",
+        source_version=1,
+        retention_class="user_summary",
+        body="x" * used,
+        now=at,
+    )
+    session = kb.create_session(
+        OWNER,
+        title="reportderivedtitle",
+        summary="reportderivedsummary",
+        source_ids=["derived"],
+        now=at,
+    )
+    kb.append_message(OWNER, session, "reportexcerptsecret", source_ids=["derived"], now=at)
+    assert archive_inactive_sessions(kb, OWNER) == 1
+    with kb.connection(OWNER) as db:
+        node = db.execute(
+            "SELECT * FROM kb_nodes WHERE session_id=? AND kind='session_summary'", (session,)
+        ).fetchone()
+        assert node is not None
+        assert kb_module._summary_chars(db, REPORT) <= 1200
+        if used == 1200:
+            assert node["retention_class"] == "metadata" and node["body"] == ""
+            assert node["title"] == "session:" + session
+            assert "reportderived" not in node["search_text"]
+        else:
+            assert len(node["title"]) + len(node["body"]) <= 1200 - used
+    assert "reportexcerptsecret" in json.dumps(load_cold_session(kb, OWNER, session))
+    purge_deleted_report(kb, OWNER, REPORT)
+    assert "reportexcerptsecret" not in json.dumps(load_cold_session(kb, OWNER, session))
+    with kb.connection(OWNER) as db:
+        assert db.execute("SELECT count(*) FROM kb_nodes").fetchone()[0] == 0
+    assert kb.verify_fts_integrity(OWNER)
+
+
+@pytest.mark.parametrize("restore_name", [False, True])
+def test_private_sqlite_inode_substitution_with_existing_connection_fails_closed(
+    kb, tmp_path, monkeypatch, restore_name
+):
+    source(kb)
+    path = kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
+    spare, held = tmp_path / "spare.sqlite3", tmp_path / "held.sqlite3"
+    other = UserKBStore(kb.data_dir)
+    connect = sqlite3.connect
+    with kb.connection(OWNER) as anchor, closing(connect(spare)) as target:
+        anchor.backup(target)
+    spare.chmod(0o600)
+
+    def substitute(*args, **kwargs):
+        path.rename(held)
+        spare.rename(path)
+        db = connect(*args, **kwargs)
+        db.execute("PRAGMA schema_version")
+        if restore_name:
+            path.rename(spare)
+            held.rename(path)
+        return db
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(kb_module.sqlite3, "connect", substitute)
+            with pytest.raises(OwnerMismatchError):
+                with other.connection(OWNER):
+                    pass
+    finally:
+        if held.exists():
+            path.rename(spare)
+            held.rename(path)
+        other.pool.close_all()
+
+
+def test_validation_never_opens_existing_sqlite_files(control, kb, monkeypatch):
+    store, _ = control
+    source(kb)
+    other = UserKBStore(kb.data_dir)
+    original = os.open
+    calls = []
+
+    def guarded(path, flags, *args, **kwargs):
+        name = os.path.basename(os.fspath(path))
+        if name.startswith(("workbench.sqlite3", "agent_kb.sqlite3")):
+            calls.append(name)
+            pytest.fail("validation opened an existing SQLite inode")
+        return original(path, flags, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", guarded)
+            verify_control_plane_v4(store.database_path)
+            migrate_control_plane_to_v4(store.database_path)
+            with store.connection(), kb.connection(OWNER), other.connection(OWNER):
+                pass
+        assert calls == []
+    finally:
+        other.pool.close_all()
