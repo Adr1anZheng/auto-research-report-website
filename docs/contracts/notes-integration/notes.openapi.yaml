@@ -4,7 +4,7 @@
   "info": {
     "title": "Research Personal Agent v5.0 — Notes integration (Phase 2A)",
     "version": "1.0.0",
-    "description": "Private notes contract. All local mock credentials are PUBLIC TEST-ONLY fixtures. No production storage or services are used by the mock.\n\nHMAC canonical string is UTF-8, joined by LF with NO trailing newline:\nWB-NOTES-V1\n<integration-id>\n<timestamp>\n<nonce>\n<UPPERCASE_METHOD>\n<exact-path-and-query>\n<idempotency-key>\n<sha256(raw-body-bytes)>\nNever reserialize JSON before hashing. Reject CR/LF in every canonical field. Signature format: sha256=<64 lowercase hex characters>.\n\nVerification order: bounded body, duplicate security header/content-type/required-header checks; enabled integration and constant-time HMAC; ±300-second timestamp; atomic nonce insert; rate limit; parse and envelope/event-size checks; strict identity and explicit binding; active owner, role, source and project checks; full schema and semantic validation of every event; keyed raw-body idempotency; report ownership, optimistic concurrency, then lifecycle checks for actual upserts.\n\nStrict identity kinds: workbench_user_id UUID, immutable github_id integer, or explicit external_binding. Mutable github_login, username and email are rejected. All events are private. Dates must be RFC 3339, createdAt <= updatedAt and deletedAt >= createdAt. Position selectors require end > start; selector types cannot repeat. External URLs require http(s), no embedded credentials, and canonical arXiv IDs cannot have vN suffixes. Upserts require non-whitespace highlight or note text. Missing/cross-owner resources produce safe 404 responses. Every error has exactly error.code, error.message, error.requestId; messages contain no request bodies or secrets.\n\nRetry a signed write with a fresh timestamp and nonce and the same idempotency key and raw bytes. Nonce replay is checked before idempotency. Body digest storage uses keyed HMAC-SHA256. Deletions retain only minimum identity/version/timestamp tombstones and erase prior plaintext export snapshots. The mock stores data only in memory and serializes all post-body validation and commits within one JavaScript turn.\n\nLocal mock debug endpoints (documented with x-mock-only; not provider API): GET /healthz, GET /mock/state (sanitized IDs/counts only), POST /mock/reset (empty body). Defaults to 127.0.0.1:18795; non-loopback listening requires explicit opt-in. Test fixtures are defined by createDefaultFixtures() in mock_server.mjs.\nUnknown or repeated query parameters are rejected with 400 invalid_request. Duplicate security headers, including Cookie, are rejected. GET and DELETE bodies must be empty; their streamed byte ceiling still applies. All responses include Cache-Control: no-store and Vary: Cookie, Authorization. This document uses the JSON subset of YAML 1.2 so built-in JSON parsers can validate it without dependencies."
+    "description": "Private notes contract. All local mock credentials are PUBLIC TEST-ONLY fixtures. No production storage or services are used by the mock.\n\nHMAC canonical string is UTF-8, joined by LF with NO trailing newline:\nWB-NOTES-V1\n<integration-id>\n<timestamp>\n<nonce>\n<UPPERCASE_METHOD>\n<exact-path-and-query>\n<idempotency-key>\n<sha256(raw-body-bytes)>\nNever reserialize JSON before hashing. Reject CR/LF in every canonical field. Signature format: sha256=<64 lowercase hex characters>.\n\nVerification order: bounded body; duplicate security header and query checks; content-type and required-header checks; enabled integration and constant-time HMAC; ±300-second timestamp; prune expired nonces; read-only nonce replay check; rate limit; nonce capacity check and atomic insert; strict UTF-8/RFC 8259 parse and raw integer token checks; envelope and event-size checks; UUID normalization, strict identity and enabled binding; active owner, role, source and project checks; full schema and semantic validation of every event; keyed raw-body idempotency; report ownership; optimistic concurrency; permanent source block and lifecycle checks; commit and bounded receipt storage.\n\nStrict identity kinds: workbench_user_id UUID, immutable github_id integer, or explicit external_binding. Mutable github_login, username and email are rejected. All events are private. Dates must be RFC 3339, createdAt <= updatedAt and deletedAt >= createdAt. Position selectors require end > start; selector types cannot repeat. External URLs require http(s), no embedded credentials, and canonical arXiv IDs cannot have vN suffixes. Upserts require non-whitespace highlight or note text. Missing/cross-owner resources produce safe 404 responses. Every error has exactly error.code, error.message, error.requestId; messages contain no request bodies or secrets.\n\nRetry a signed write with a fresh timestamp and nonce and the same idempotency key and raw bytes. Nonce replay is checked before idempotency. Body digest storage uses keyed HMAC-SHA256. Deletions retain only minimum identity/version/timestamp tombstones and erase prior plaintext export snapshots. The mock stores data only in memory and serializes all post-body validation and commits within one JavaScript turn.\n\nLocal mock debug endpoints (documented with x-mock-only; not provider API): GET /healthz, GET /mock/state (sanitized IDs/counts only), POST /mock/reset (empty body, X-Mock-Reset: 1, allowed Origin when present). Defaults to 127.0.0.1:18795; non-loopback listening requires explicit opt-in. Test fixtures are defined by createDefaultFixtures() in mock_server.mjs.\nUnknown or repeated query parameters are rejected with 400 invalid_request. Duplicate security headers, including Cookie, are rejected. GET and DELETE bodies must be empty; their streamed byte ceiling still applies. All responses include Cache-Control: no-store and Vary: Cookie, Authorization. This document uses the JSON subset of YAML 1.2 so built-in JSON parsers can validate it without dependencies.\nJSON object keys must be unique after escape decoding at every depth (400 invalid_request); maximum container depth is 32. Integer fields use raw decimal tokens matching ^(?:0|[1-9][0-9]*)$, within 0..9007199254740991 and field minima; floats/exponents, even when rounded to integers, return 422 validation_failed. All UUID values are normalized lowercase. externalNoteId excludes dot segments, slash, backslash, C0/C1 controls and DEL."
   },
   "servers": [
     {
@@ -615,6 +615,10 @@
           "503": {
             "$ref": "#/components/responses/Error",
             "description": "storage_unavailable."
+          },
+          "422": {
+            "$ref": "#/components/responses/Error",
+            "description": "validation_failed."
           }
         },
         "x-error-codes": {
@@ -640,6 +644,9 @@
           ],
           "503": [
             "storage_unavailable"
+          ],
+          "422": [
+            "validation_failed"
           ]
         },
         "x-max-body-bytes": 131072,
@@ -653,7 +660,7 @@
         "tags": [
           "Private notes"
         ],
-        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewer role cannot upsert, even with notes:write. Idempotency-Key is required. Body externalNoteId/sourceApp must match path/query. Maximum raw body is 128 KiB. Validate the complete event and project/report ownership, then return stale/duplicate/conflict outcomes before applying source lifecycle checks to actual new upserts. Archived sources require highlightText=\"\" and non-empty noteMarkdown. A higher version may replace a note tombstone, but cannot resurrect a permanently deleted report.",
+        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewer role cannot upsert, even with notes:write. Idempotency-Key is required. Body externalNoteId/sourceApp must match path/query. Maximum raw body is 128 KiB. Validate the complete event and project/report ownership, then return stale/duplicate/conflict outcomes before applying source lifecycle checks to actual new upserts. Archived sources require highlightText=\"\" and non-empty noteMarkdown. A higher version may replace a note tombstone, but cannot resurrect a permanently deleted report. Referencing a permanently deleted report latches permanentlyBlockedSource on the note key, even if the upsert fails; subsequent deletes cannot clear it or retarget it away. Every newer upsert remains 410 source_deleted.",
         "security": [
           {
             "UserPAT": []
@@ -900,7 +907,7 @@
         "tags": [
           "Private notes"
         ],
-        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewers may delete their own notes. Idempotency-Key and positive safe integer X-Note-Version are required; no request body. Server stamps deletedAt. Unknown notes also receive tombstones. A same-version existing deletion is duplicate; a same-version upsert conflicts. Lower versions are ignored. All prior plaintext snapshots are purged on deletion.",
+        "description": "Requires PAT scope notes:write OR active WorkbenchSession + X-CSRF-Token + exact allowed Origin. Viewers may delete their own notes. Idempotency-Key and positive safe integer X-Note-Version are required; no request body. Server stamps deletedAt. Unknown notes also receive tombstones. A same-version existing deletion is duplicate; a same-version upsert conflicts. Lower versions are ignored. All prior plaintext snapshots are purged on deletion. Version precedence is checked before generating deletedAt: stale => 200 ignored_stale, equal deleted => 200 duplicate, equal active => 409 version_conflict. A newer delete stamps max(serverNow, existing.createdAt, existing.updatedAt), preserving future-dated notes chronology.",
         "security": [
           {
             "UserPAT": []
@@ -1059,7 +1066,7 @@
         "tags": [
           "Provider Pull Sync"
         ],
-        "description": "This route is exposed by the external notes provider. Its base URL is registered in integration configuration and NEVER taken from an untrusted webhook payload. The server entries here describe the workbench contract and local mock, not an instruction to fetch arbitrary URLs. Use IntegrationId + IntegrationSignature with X-Timestamp and X-Nonce; canonical method GET, exact path AND query, SHA-256 of an empty body, and an empty idempotency line if Idempotency-Key is omitted. This contract implements S2S HMAC only. Pagination returns upserts and delete tombstones. nextCursor is always a non-empty checkpoint, including when hasMore=false to retain a checkpoint for later polling. Unknown, expired, reset-invalidated or tampered cursors return 410 cursor_expired, including the local expired_cursor fixture. Cursors are opaque, signed, integration-bound and expire after 24 hours in the mock. Previously deleted note plaintext is removed from older export snapshots; sequence gaps are expected.",
+        "description": "This route is exposed by the external notes provider. Its base URL is registered in integration configuration and NEVER taken from an untrusted webhook payload. The server entries here describe the workbench contract and local mock, not an instruction to fetch arbitrary URLs. Use IntegrationId + IntegrationSignature with X-Timestamp and X-Nonce; canonical method GET, exact path AND query, SHA-256 of an empty body, and an empty idempotency line if Idempotency-Key is omitted. This contract implements S2S HMAC only. Require owner_user_id for exactly one enabled binding and active owner. Response identity names that owner; events contains only their upserts and delete tombstones in the integration sourceApp namespace. Every events[] item remains a pure PrivateNoteEvent. nextCursor is always a non-empty checkpoint, including when hasMore=false to retain a checkpoint for later polling. Unknown, expired, reset-invalidated or tampered cursors return 410 cursor_expired, including the local expired_cursor fixture. Cursors are stateless MAC-signed checkpoints bound to integrationId, normalized ownerUserId, reset epoch and owner-log offset; they expire after 24 hours. Cross-owner or cross-integration reuse returns 410 cursor_expired. Format: base64url(payloadJson).base64url(HMAC-SHA256(cursorMacKey, payloadJson)); payload: {v:1,integrationId,ownerUserId,epoch,offset,issuedAt,expiresAt}. The MAC is compared in constant time, 0 <= offset <= ownerLog.length, and now <= expiresAt. Reset increments epoch; restart changes the MAC key. Previously deleted note plaintext is removed from older export snapshots; sequence gaps are expected.",
         "security": [
           {
             "IntegrationId": [],
@@ -1077,10 +1084,21 @@
             "$ref": "#/components/parameters/PullIdempotencyKey"
           },
           {
+            "name": "owner_user_id",
+            "in": "query",
+            "required": true,
+            "description": "Exactly one bound active owner UUID, normalized lowercase. Included in the exact path and query covered by the HMAC. Missing: 400 invalid_request; malformed: 422 validation_failed; unbound/disabled binding: 400 identity_unbound; disabled owner: 403 forbidden.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "example": "11111111-1111-4111-8111-111111111111"
+          },
+          {
             "name": "since_cursor",
             "in": "query",
             "required": false,
-            "description": "Opaque integration-bound checkpoint; omit for initial export.",
+            "description": "Opaque integration-and-owner-bound checkpoint; omit for initial export. Cross-owner reuse returns 410 cursor_expired.",
             "schema": {
               "type": "string"
             }
@@ -1155,7 +1173,11 @@
                     }
                   ],
                   "nextCursor": "opaque-mock-checkpoint",
-                  "hasMore": false
+                  "hasMore": false,
+                  "identity": {
+                    "kind": "workbench_user_id",
+                    "value": "11111111-1111-4111-8111-111111111111"
+                  }
                 }
               }
             },
@@ -1176,7 +1198,7 @@
           },
           "400": {
             "$ref": "#/components/responses/Error",
-            "description": "invalid_request."
+            "description": "invalid_request, identity_unbound."
           },
           "401": {
             "$ref": "#/components/responses/Error",
@@ -1205,6 +1227,10 @@
           "503": {
             "$ref": "#/components/responses/Error",
             "description": "storage_unavailable."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "forbidden."
           }
         },
         "x-hmac-required-headers": [
@@ -1215,7 +1241,8 @@
         ],
         "x-error-codes": {
           "400": [
-            "invalid_request"
+            "invalid_request",
+            "identity_unbound"
           ],
           "401": [
             "invalid_signature",
@@ -1238,10 +1265,14 @@
           ],
           "503": [
             "storage_unavailable"
+          ],
+          "403": [
+            "forbidden"
           ]
         },
         "x-max-body-bytes": 1048576,
         "x-query-parameters": [
+          "owner_user_id",
           "since_cursor",
           "limit"
         ]
@@ -1391,7 +1422,21 @@
                           "externalNoteId": {
                             "type": "string",
                             "minLength": 1,
-                            "maxLength": 200
+                            "maxLength": 200,
+                            "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+                            "not": {
+                              "enum": [
+                                ".",
+                                ".."
+                              ]
+                            },
+                            "allOf": [
+                              {
+                                "not": {
+                                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                                }
+                              }
+                            ]
                           },
                           "sourceApp": {
                             "type": "string",
@@ -1436,7 +1481,21 @@
                           "externalNoteId": {
                             "type": "string",
                             "minLength": 1,
-                            "maxLength": 200
+                            "maxLength": 200,
+                            "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+                            "not": {
+                              "enum": [
+                                ".",
+                                ".."
+                              ]
+                            },
+                            "allOf": [
+                              {
+                                "not": {
+                                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                                }
+                              }
+                            ]
                           },
                           "sourceApp": {
                             "type": "string",
@@ -1464,7 +1523,8 @@
                         "tombstones",
                         "exportEvents",
                         "nonces",
-                        "idempotencyKeys"
+                        "idempotencyKeys",
+                        "rateBuckets"
                       ],
                       "properties": {
                         "activeNotes": {
@@ -1484,6 +1544,10 @@
                           "minimum": 0
                         },
                         "idempotencyKeys": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "rateBuckets": {
                           "type": "integer",
                           "minimum": 0
                         }
@@ -1582,7 +1646,7 @@
         "summary": "TEST-ONLY local mock diagnostic",
         "x-mock-only": true,
         "security": [],
-        "description": "Local mock only; empty request body. Never expose to production networks. Reset clears in-memory data but retains fixture configuration.",
+        "description": "Local mock only; empty request body. Never expose to production networks. Reset clears in-memory data but retains fixture configuration. Requires X-Mock-Reset: 1; any supplied Origin must be allowed. Duplicate security headers are rejected after bounded body reading. Reset increments the cursor epoch.",
         "responses": {
           "200": {
             "description": "Success.",
@@ -1632,6 +1696,10 @@
           "503": {
             "$ref": "#/components/responses/Error",
             "description": "storage_unavailable."
+          },
+          "403": {
+            "$ref": "#/components/responses/Error",
+            "description": "origin_rejected, csrf_invalid."
           }
         },
         "x-error-codes": {
@@ -1643,10 +1711,34 @@
           ],
           "503": [
             "storage_unavailable"
+          ],
+          "403": [
+            "origin_rejected",
+            "csrf_invalid"
           ]
         },
         "x-max-body-bytes": 131072,
-        "x-query-parameters": []
+        "x-query-parameters": [],
+        "parameters": [
+          {
+            "name": "X-Mock-Reset",
+            "in": "header",
+            "required": true,
+            "description": "Required non-simple CSRF header. Missing/wrong value: 403 csrf_invalid; duplicate: 400 invalid_request.",
+            "schema": {
+              "const": "1"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "description": "If present, must exactly match an allowed origin; otherwise 403 origin_rejected.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   },
@@ -1743,11 +1835,25 @@
         "name": "external_note_id",
         "in": "path",
         "required": true,
-        "description": "URL-encoded external note ID; must equal the PUT body externalNoteId.",
+        "description": "URL-encoded external note ID, 1..200 Unicode code points; excludes \".\", \"..\", slash, backslash, C0/C1 controls and DEL. Must equal the PUT body externalNoteId; invalid IDs return 422 validation_failed.",
         "schema": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200
+          "maxLength": 200,
+          "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+          "not": {
+            "enum": [
+              ".",
+              ".."
+            ]
+          },
+          "allOf": [
+            {
+              "not": {
+                "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+              }
+            }
+          ]
         },
         "example": "note-2026-001"
       },
@@ -1889,7 +1995,21 @@
           "externalNoteId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "allOf": [
+              {
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              }
+            ]
           },
           "sourceApp": {
             "type": "string",
@@ -1980,7 +2100,21 @@
           "externalNoteId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "allOf": [
+              {
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              }
+            ]
           },
           "sourceApp": {
             "type": "string",
@@ -2041,7 +2175,21 @@
           "externalNoteId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200
+            "maxLength": 200,
+            "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f-\\u009f]{1,200}$",
+            "not": {
+              "enum": [
+                ".",
+                ".."
+              ]
+            },
+            "allOf": [
+              {
+                "not": {
+                  "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]"
+                }
+              }
+            ]
           },
           "sourceApp": {
             "type": "string",
@@ -2200,6 +2348,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "identity",
           "events",
           "nextCursor",
           "hasMore"
@@ -2218,6 +2367,24 @@
           },
           "hasMore": {
             "type": "boolean"
+          },
+          "identity": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ],
+            "properties": {
+              "kind": {
+                "const": "workbench_user_id"
+              },
+              "value": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f-]+$"
+              }
+            }
           }
         }
       }

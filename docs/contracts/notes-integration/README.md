@@ -35,7 +35,7 @@ node docs/contracts/notes-integration/mock_server.mjs
 ```bash
 curl --silent --show-error http://127.0.0.1:18795/healthz
 curl --silent --show-error http://127.0.0.1:18795/mock/state
-curl --silent --show-error -X POST http://127.0.0.1:18795/mock/reset
+curl --silent --show-error -X POST -H 'X-Mock-Reset: 1' http://127.0.0.1:18795/mock/reset
 
 node --test docs/contracts/notes-integration/test_notes_contract.mjs
 python3 docs/contracts/notes-integration/hmac_signer.py --self-test
@@ -48,7 +48,7 @@ node docs/contracts/notes-integration/hmac_signer.mjs --self-test
 | --- | --- |
 | `GET /healthz` | 返回 `200`、`status: "ok"`、实际 host/port、服务名和 schemaVersion |
 | `GET /mock/state` | 仅返回测试 ID、笔记/墓碑摘要、计数与 `pullCursorHead`；不返回笔记正文、选区、密钥、签名或凭据哈希 |
-| `POST /mock/reset` | 无正文；清空笔记、墓碑、nonce、幂等记录、限流桶、导出日志和 cursor；保留夹具身份/权限配置 |
+| `POST /mock/reset` | 无正文；必须 `X-Mock-Reset: 1`；Origin 如存在必须精确匹配允许来源，否则 403 `origin_rejected`；缺少/错误 reset header 为 403 `csrf_invalid`，重复为 400 `invalid_request`；清空笔记、墓碑、nonce、幂等记录、限流桶、导出日志和 cursor；保留夹具身份/权限配置 |
 
 上述调试接口仅属于本地 Mock，在 OpenAPI 中标记为 `x-mock-only: true`；GET 同样要求空正文。不要将其开放到公网。所有接口拒绝未声明或重复的 query 参数（400 invalid_request）。
 
@@ -132,9 +132,9 @@ Mock 用固定 `state=archived` 表示已经进入 30 天归档限制期，不�
 | `GET /api/notes/v1/items/{external_note_id}?sourceApp=notes-app` | 返回完整活动事件及 `noteId`、`indexState`；未知、已删除或其他 owner 均为安全 404 |
 | `PUT /api/notes/v1/items/{external_note_id}?sourceApp=notes-app` | 正文为完整 `operation=upsert` 事件；路径/query 必须与正文一致 |
 | `DELETE /api/notes/v1/items/{external_note_id}?sourceApp=notes-app` | 无正文；`X-Note-Version` 是本次删除的新版本；服务端填写删除时间 |
-| `GET /notes/export?since_cursor=...&limit=100` | Pull Sync 补偿；返回 `events` / `nextCursor` / `hasMore`，包含删除墓碑 |
+| `GET /notes/export?owner_user_id=<uuid>&since_cursor=...&limit=100` | Pull Sync 补偿；返回 `identity` / `events` / `nextCursor` / `hasMore`，仅包含该 owner 的事件和删除墓碑 |
 
-Pull Sync 的 `/notes/export` 在真实架构中由**笔记服务提供方**暴露，工作台从预注册的 provider base URL 拉取；本 Mock 在同一 loopback 端口模拟这条导出链路。不要根据回调 payload 中的任意 URL 发起拉取。首次不传 `since_cursor`，之后保存并继续使用不透明的 `nextCursor`。`hasMore=false` 时也可能返回非空 checkpoint，用于后续轮询。Mock cursor 有效期为 24 小时，绑定 integration，重启/reset 后失效；遇到 `410 cursor_expired` 时丢弃旧 cursor 并重新拉取。
+Pull Sync 的 `/notes/export` 在真实架构中由**笔记服务提供方**暴露，工作台从预注册的 provider base URL 拉取；本 Mock 在同一 loopback 端口模拟这条导出链路。不要根据回调 payload 中的任意 URL 发起拉取。首次不传 `since_cursor`，之后保存并继续使用不透明的 `nextCursor`。`hasMore=false` 时也可能返回非空 checkpoint，用于后续轮询。每次必须提供 UUID `owner_user_id`（规范化为小写），其原始 query bytes 由 HMAC 覆盖。缺失返回 400 `invalid_request`，格式错误 422 `validation_failed`，无启用绑定 400 `identity_unbound`，用户停用 403 `forbidden`。返回 `identity: {kind: "workbench_user_id", value: ownerUserId}`，`events[]` 仍是纯 PrivateNoteEvent，仅包含该 owner 在该 integration/sourceApp 下的事件与墓碑。Mock cursor 有效期为 24 小时，同时绑定 integration 和 owner，跨 owner 使用返回 410 `cursor_expired`，重启/reset 后失效；遇到 `410 cursor_expired` 时丢弃旧 cursor 并重新拉取。
 
 OpenAPI 定义 **6 个**安全方案：`IntegrationId`、`IntegrationSignature`、`UserPAT`、`WorkbenchSession`、`CSRF`、`ExactOrigin`。前两者必须一起使用；Session 写入必须组合 CSRF + ExactOrigin。**Pull Sync 仅支持 HMAC**，X-Timestamp 与 X-Nonce 必填，不能把 User PAT 当作导出凭据。
 
@@ -159,18 +159,17 @@ WB-NOTES-V1
 
 `X-Timestamp` 为 0..9007199254740991 的非负安全整数 Unix 秒文本，最多 16 位十进制数字（不是毫秒）；拒绝小数、布尔值、指数形式和非数字。`X-Nonce` 为 22..200 个非空白可打印 ASCII 字符，至少 128 位随机性；两个参考实现默认生成 192 位随机 nonce。参与规范串的字段都拒绝 CR/LF 注入及不完整 Unicode surrogate。重复安全 header（包括 Cookie）一律拒绝。GET Pull Sync 使用空 body 的 SHA-256；省略 `Idempotency-Key` 时第七行仍保留为空行。
 
-### 4.2 验证顺序（八步）
+### 4.2 验证顺序
 
-1. 拒绝重复安全 header，限制原始 body 大小；检查 JSON Content-Type、必填 header 与幂等键格式。超大请求先返回 413。
-2. 查找已启用 integration，按原始 method/path/query/body 验证 HMAC，进行恒定时间比较。未知/停用 integration 与伪造签名统一返回 `401 invalid_signature`。
-3. HMAC 正确后检查 timestamp，允许闭区间 **±300 秒**；±301 秒返回 `401 timestamp_out_of_window`。
-4. 原子检查并登记 `(integration, nonce)`，然后限流；重放检查早于幂等检查。Mock 保留 nonce 到登记时间后 601 秒，覆盖未来时间边界。
-5. 严格解码 UTF-8/JSON，检查批次 envelope、单事件字节上限、identity 及显式绑定；校验用户状态、角色、sourceApp、project 所有权，并完整验证全部事件 Schema 和语义。
-6. 用带密钥的原始请求摘要查询幂等记录；同键同 bytes 返回缓存结果，同键不同 bytes 返回 `409 idempotency_conflict`。
-7. 预检整个批次所有 report 的存在性和 owner（包括现存笔记关联的来源），避免缺失/跨 owner 报告导致部分写入；失败为安全 404。
-8. 逐项执行版本判断，再对实际 upsert 执行来源生命周期判断、写笔记/最小墓碑和导出日志、缓存响应。批次中的来源/版本失败体现在该项 `status` / `errorCode`，必须逐项处理。
+Verification order: bounded body; duplicate security header and query checks; content-type and required-header checks; enabled integration and constant-time HMAC; ±300-second timestamp; prune expired nonces; read-only nonce replay check; rate limit; nonce capacity check and atomic insert; strict UTF-8/RFC 8259 parse and raw integer token checks; envelope and event-size checks; UUID normalization, strict identity and enabled binding; active owner, role, source and project checks; full schema and semantic validation of every event; keyed raw-body idempotency; report ownership; optimistic concurrency; permanent source block and lifecycle checks; commit and bounded receipt storage.
 
-限流会在 nonce 登记之后发生；被拒绝请求也不能简单原包重发。Mock 在收完 body 后同步执行上述检查/提交来模拟单进程原子性；正式后端需要自己的事务、唯一约束和持久幂等实现。
+先按 Content-Length 和实际流式字节限制 body（413），再拒绝重复安全 header（400）。HMAC 与时间窗通过后，从 nonce Map 头部删除过期项，在第一个未过期项停止；检查重放（409）后限流（429），通过容量检查后才原子登记 nonce。429 不新增 nonce。`maxNonces` 默认 50000，满时 503 `storage_unavailable`，绝不驱逐未过期 nonce；过期时间为单调存储时钟 now + 601 秒，覆盖 ±300 秒的签名窗口。时钟回退时只推迟过期，不提前释放 nonce。清理成本为摊销 O(1)。
+
+幂等回执使用有序 Map：`maxReceipts` 默认 10000，`receiptTtlSeconds` 默认 86400；从头清理过期记录，容量满时驱逐最旧回执。超过保留窗口的重试重新执行版本判断，可能不再返回原 requestId。闲置限流桶在 60 秒过期后清理。上述参数可通过 `createMockNotesServer(options)` 配置。Mock 在收完 body 后同步检查/提交；正式后端需要事务、唯一约束和持久幂等实现。
+
+JSON 使用零依赖 RFC 8259 递归下降解析器，最多 32 层容器。所有层级解码转义后检查重复 key（包括 `version` 与 `vers\u0069on`），错误为 400 `invalid_request`。每个数字保留 JSON Pointer 对应的原始 token；schemaVersion、github_id value、version、selector start/end 必须匹配 `^(?:0|[1-9][0-9]*)$` 且经 BigInt 检查不超过 9007199254740991，并满足字段最小值。`1.0`、`1e0`、精度截断的小数和负数均为 422 `validation_failed`。
+
+Cursor 无服务端登记表：格式为 `<base64url(payloadJson)>.<base64url(hmacSha256(cursorMacKey, payloadJson))>`，pull payload 为 `{v:1,integrationId,ownerUserId,epoch,offset,issuedAt,expiresAt}`。恒定时间验证 MAC，并检查版本、integration/owner、reset epoch、`now <= expiresAt` 与 `0 <= offset <= ownerLog.length`。ownerLog 保留被擦除快照的序号槽；只输出有效事件。reset 递增 epoch，重启更换密钥，任何校验失败为 410 `cursor_expired`。
 
 ### 4.3 Node.js API：直接发送本地 Batch Push
 
@@ -374,7 +373,13 @@ const end = utf16OffsetToCodePointOffset(text, 4);   // 3，选区 [2,3)
 
 ## 7. 幂等、版本并发、墓碑与来源生命周期
 
+所有 UUID（workbench_user_id、owner_user_id、projectId、reportId）在查找、比较和存储前统一转为小写。`externalNoteId` 为 1..200 个 Unicode code point，禁止 `.`、`..`、`/`、`\`、C0/C1 控制字符和 DEL；Batch 与 PUT/GET/DELETE 路径统一以 422 `validation_failed` 拒绝，避免创建无法寻址的笔记。
+
 笔记主键为 `(sourceApp, ownerUserId, externalNoteId)`，版本为 `1..9007199254740991` 的整数。完成格式和所有权检查后，stale/duplicate/conflict 优先返回；只有实际新写入才检查来源生命周期。`createdAt/updatedAt/deletedAt` 使用合法 RFC 3339 时间；`createdAt <= updatedAt`，delete 的 `deletedAt >= createdAt`，比较保留完整小数秒精度。upsert 的 `deletedAt` 只能省略或为 null；delete 必须显式带非空时间（用户 DELETE 则由服务端构造）。
+
+用户 DELETE 先判断版本：低版本返回 `ignored_stale`，同版已删除返回 `duplicate`，同版活动返回 409 `version_conflict`；仅新版本才生成 `deletedAt = max(serverNow, existing.createdAt, existing.updatedAt)`，可删除未来时间的笔记。
+
+引用永久删除报告的 upsert（即使被拒绝）或 delete 会在该笔记 key 上锁存 `permanentlyBlockedSource=true`；后续 delete 即使指向在线报告也不能清除该标记。所有更高版本 upsert 持续返回 PUT 410 / Batch 项 `source_deleted`；只有本地 reset 清空测试状态。
 
 upsert 必须带 target、highlightText、noteMarkdown、tags、color，highlightText 与 noteMarkdown 至少一项去空白后非空。字符串长度按 Unicode code point，highlightText 最多 20,000，noteMarkdown 最多 50,000；tags 最多 32 个且唯一，每项 1..64 字符。批次最多 100 个事件，raw body 最多 **1 MiB = 1,048,576 bytes**；单条 PUT raw body及批次内每个事件的 UTF-8 JSON 序列化结果最多 **128 KiB = 131,072 bytes**。字节上限可能先于字符上限触发。
 
@@ -473,12 +478,12 @@ OpenAPI 移除未实现的 PullSyncBearer，补齐本地调试端点、各路由
 | --- | --- |
 | `POST /api/integrations/notes/v1/events:batch` | 400, 401, 403, 404, 409, 413, 422, 429, 503 |
 | `GET /api/notes/v1/items` | 400, 401, 403, 404, 413, 422, 429, 503 |
-| `GET /api/notes/v1/items/{external_note_id}` | 400, 401, 403, 404, 413, 429, 503 |
+| `GET /api/notes/v1/items/{external_note_id}` | 400, 401, 403, 404, 413, 422, 429, 503 |
 | `PUT /api/notes/v1/items/{external_note_id}` | 400, 401, 403, 404, 409, 410, 413, 422, 429, 503 |
 | `DELETE /api/notes/v1/items/{external_note_id}` | 400, 401, 403, 404, 409, 413, 422, 429, 503 |
-| `GET /notes/export` | 400, 401, 409, 410, 413, 422, 429, 503 |
+| `GET /notes/export` | 400, 401, 403, 409, 410, 413, 422, 429, 503 |
 | `GET /healthz` | 400, 413, 503 |
 | `GET /mock/state` | 400, 413, 503 |
-| `POST /mock/reset` | 400, 413, 503 |
+| `POST /mock/reset` | 400, 403, 413, 503 |
 
 批次的 version_conflict / source_deleted / report_archived 仍属于 HTTP 200 的逐项结果。GET/DELETE 必须空正文；即使是读取请求，也先执行流式上限检查（/notes/export 为 1 MiB，其余读取与用户写入为 128 KiB）。

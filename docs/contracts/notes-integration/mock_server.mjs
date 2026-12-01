@@ -25,7 +25,7 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 const SOURCE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECURITY_HEADERS = new Set(['x-integration-id', 'x-timestamp', 'x-nonce', 'x-signature-256',
-  'idempotency-key', 'authorization', 'cookie', 'x-csrf-token', 'origin', 'x-note-version', 'content-type']);
+  'idempotency-key', 'authorization', 'cookie', 'x-csrf-token', 'origin', 'x-note-version', 'x-mock-reset', 'content-type']);
 const DEFAULT_ORIGINS = ['https://workbench.sage.org.ai', 'http://127.0.0.1:18795', 'http://localhost:18795'];
 const MESSAGES = {
   invalid_request: 'Invalid request.', identity_unbound: 'Identity is not bound to this integration.',
@@ -247,9 +247,95 @@ function readBody(req, ceiling) {
   });
 }
 
+// RFC 8259 grammar, duplicate decoded-key detection, and lossless wire numbers.
+// Paths use RFC 6901 escaping. Container depth includes the root container.
+export function parseStrictJson(rawText, { maxDepth = 32 } = {}) {
+  let at = 0;
+  const numberTokens = new Map();
+  const invalid = () => fail(400, 'invalid_request');
+  const whitespace = () => { while (/[\x20\t\r\n]/.test(rawText[at] ?? '\0')) at++; };
+  const pointer = key => key.replace(/~/g, '~0').replace(/\//g, '~1');
+  function string() {
+    if (rawText[at++] !== '"') invalid();
+    let value = '';
+    while (at < rawText.length) {
+      const char = rawText[at++];
+      if (char === '"') return value;
+      if (char.charCodeAt(0) < 0x20) invalid();
+      if (char !== '\\') { value += char; continue; }
+      const escape = rawText[at++];
+      const escapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+      if (own(escapes, escape)) value += escapes[escape];
+      else if (escape === 'u') {
+        const hex = rawText.slice(at, at + 4);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) invalid();
+        // UTF-16 code units join naturally into surrogate pairs in JS strings.
+        value += String.fromCharCode(parseInt(hex, 16)); at += 4;
+      } else invalid();
+    }
+    invalid();
+  }
+  function value(path, depth) {
+    whitespace();
+    const char = rawText[at];
+    if (char === '"') return string();
+    if (char === '{' || char === '[') {
+      if (depth >= maxDepth) invalid();
+      at++; whitespace();
+      const isObject = char === '{', end = isObject ? '}' : ']';
+      const result = isObject ? {} : [], keys = new Set();
+      if (rawText[at] === end) { at++; return result; }
+      while (true) {
+        whitespace();
+        let key = result.length;
+        if (isObject) {
+          key = string();
+          if (keys.has(key)) invalid();
+          keys.add(key); whitespace();
+          if (rawText[at++] !== ':') invalid();
+        }
+        const child = value(`${path}/${pointer(String(key))}`, depth + 1);
+        // Define own properties so __proto__ remains ordinary JSON data.
+        Object.defineProperty(result, key, { value: child, enumerable: true, writable: true, configurable: true });
+        whitespace();
+        const delimiter = rawText[at++];
+        if (delimiter === end) return result;
+        if (delimiter !== ',') invalid();
+      }
+    }
+    for (const [token, parsed] of [['true', true], ['false', false], ['null', null]]) {
+      if (rawText.startsWith(token, at)) { at += token.length; return parsed; }
+    }
+    const token = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(rawText.slice(at))?.[0];
+    if (!token) invalid();
+    at += token.length; numberTokens.set(path, token);
+    return Number(token);
+  }
+  if (typeof rawText !== 'string') invalid();
+  const parsed = value('', 0);
+  whitespace();
+  if (at !== rawText.length) invalid();
+  return { value: parsed, numberTokens };
+}
 function parseJson(raw) {
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); }
+  try { return parseStrictJson(new TextDecoder('utf-8', { fatal: true }).decode(raw)); }
   catch { fail(400, 'invalid_request'); }
+}
+function validateWireIntegers(numberTokens, batch) {
+  for (const [path, token] of numberTokens) {
+    const eventPath = batch ? path.replace(/^\/events\/[0-9]+(?=\/)/, '') : path;
+    const selector = /^\/target\/selectors\/[0-9]+\/(start|end)$/.exec(eventPath);
+    const integer = eventPath === '/version' || selector
+      || (batch && ['/schemaVersion', '/identity/value'].includes(path));
+    if (!integer) continue;
+    if (!/^(?:0|[1-9][0-9]*)$/.test(token) || BigInt(token) > 9007199254740991n
+        || (selector?.[1] !== 'start' && BigInt(token) < 1n)) fail(422, 'validation_failed');
+  }
+}
+function normalizeEvent(event) {
+  if (typeof event?.projectId === 'string') event.projectId = event.projectId.toLowerCase();
+  if (typeof event?.target?.reportId === 'string') event.target.reportId = event.target.reportId.toLowerCase();
+  return event;
 }
 function requireJson(req) {
   if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type'] ?? '')) fail(400, 'invalid_request');
@@ -283,10 +369,12 @@ function serverConfig(options) {
 export function createMockNotesServer(options = {}) {
   const { host } = serverConfig(options);
   const fixtures = options.fixtures ?? createDefaultFixtures();
-  const users = new Map(Object.values(fixtures.users).map(v => [v.userId, structuredClone(v)]));
+  const users = new Map(Object.values(fixtures.users).map(v => [v.userId.toLowerCase(), { ...structuredClone(v), userId: v.userId.toLowerCase(),
+    projectId: v.projectId?.toLowerCase(), projectIds: v.projectIds?.map(id => id.toLowerCase()) }]));
   const integrations = new Map(Object.values(fixtures.integrations).map(v => [v.integrationId, structuredClone(v)]));
-  const bindings = structuredClone(fixtures.bindings);
-  const reports = new Map(Object.values(fixtures.reports).map(v => [v.reportId, structuredClone(v)]));
+  const bindings = structuredClone(fixtures.bindings).map(b => ({ ...b, ownerUserId: b.ownerUserId.toLowerCase() }));
+  const reports = new Map(Object.values(fixtures.reports).map(v => [v.reportId.toLowerCase(), { ...structuredClone(v),
+    reportId: v.reportId.toLowerCase(), ownerUserId: v.ownerUserId.toLowerCase() }]));
   // Store only SHA-256(secret), indexed by prefix. Raw PATs are fixture data only.
   const pats = new Map(Object.values(fixtures.pats).map(({ token, ...metadata }) => {
     const match = /^wb_pat_([A-Za-z0-9]+)_([A-Za-z0-9_-]+)$/.exec(token);
@@ -304,28 +392,45 @@ export function createMockNotesServer(options = {}) {
   const maxBatchBytes = options.maxBatchBytes ?? 1024 * 1024;
   const maxSingleNoteBytes = options.maxSingleNoteBytes ?? 128 * 1024;
   const rateLimitPerMinute = options.rateLimitPerMinute ?? 1000;
-  for (const value of [maxBatchBytes, maxSingleNoteBytes, rateLimitPerMinute]) {
+  const maxNonces = options.maxNonces ?? 50000;
+  const maxReceipts = options.maxReceipts ?? 10000;
+  const receiptTtlSeconds = options.receiptTtlSeconds ?? 86400;
+  for (const value of [maxBatchBytes, maxSingleNoteBytes, rateLimitPerMinute, maxNonces, maxReceipts, receiptTtlSeconds]) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error('Mock limits must be positive safe integers');
   }
   const digestKey = randomBytes(32);
   const keyedDigest = value => createHmac('sha256', digestKey).update(value).digest('hex');
-  const notes = new Map(), nonces = new Map(), idempotency = new Map(), rates = new Map(), issuedCursors = new Set();
-  let log = [], sequence = 0, cursorEpoch = randomUUID();
+  const cursorMacKey = randomBytes(32);
+  const notes = new Map(), nonces = new Map(), receipts = new Map(), rateBuckets = new Map();
+  let log = [], sequence = 0, stateEpoch = 0, lastStorageTime = 0;
+  const storageTime = () => (lastStorageTime = Math.max(lastStorageTime, clock()));
+  const currentNote = key => {
+    const state = notes.get(key);
+    return state?.event ? state : undefined;
+  };
   const startedAt = Date.now();
   const noteKey = (owner, source, external) => JSON.stringify([source, owner, external]);
-  const bound = (integration, owner) => bindings.some(b => b.integrationId === integration && b.ownerUserId === owner);
-  const canExport = (integration, entry) => integration.sourceApp === entry.event?.sourceApp && bound(integration.integrationId, entry.ownerUserId);
+  const bound = (integration, owner) => bindings.some(b => b.integrationId === integration && b.ownerUserId === owner.toLowerCase() && b.enabled !== false);
 
+  // Insertion order follows monotonic expiry; each entry is visited only on removal.
+  function pruneHead(table, now = storageTime()) {
+    for (const [key, entry] of table) {
+      if (entry.expiresAt > now) break;
+      table.delete(key);
+    }
+  }
   function rateLimit(key) {
-    const now = clock();
-    const bucket = rates.get(key);
-    if (!bucket || now >= bucket.start + 60) rates.set(key, { start: now, count: 1 });
+    const now = storageTime();
+    pruneHead(rateBuckets, now);
+    const bucket = rateBuckets.get(key);
+    if (!bucket) rateBuckets.set(key, { expiresAt: now + 60, count: 1 });
     else if (bucket.count >= rateLimitPerMinute) fail(429, 'rate_limited');
     else bucket.count++;
   }
 
+  // Verification order: bounded body; duplicate security header and query checks; content-type and required-header checks; enabled integration and constant-time HMAC; ±300-second timestamp; prune expired nonces; read-only nonce replay check; rate limit; nonce capacity check and atomic insert; strict UTF-8/RFC 8259 parse and raw integer token checks; envelope and event-size checks; UUID normalization, strict identity and enabled binding; active owner, role, source and project checks; full schema and semantic validation of every event; keyed raw-body idempotency; report ownership; optimistic concurrency; permanent source block and lifecycle checks; commit and bounded receipt storage.
   function authenticateIntegration(req, raw, pull = false) {
-    // Steps 1..5. The caller has already bounded the body and rejected duplicates.
+    // The caller has already bounded the body and rejected duplicate headers/query keys.
     if (!pull) requireJson(req);
     const key = idempotencyKey(req, pull);
     for (const h of ['x-integration-id', 'x-timestamp', 'x-nonce', 'x-signature-256']) {
@@ -339,11 +444,12 @@ export function createMockNotesServer(options = {}) {
     if (!integration?.enabled || !verify(req.headers['x-signature-256'], integration.secret, fields)) fail(401, 'invalid_signature');
     const now = clock();
     if (Math.abs(now - Number(fields.timestamp)) > 300) fail(401, 'timestamp_out_of_window');
-    for (const [k, expiry] of nonces) if (expiry < now) nonces.delete(k);
+    pruneHead(nonces);
     const nonceKey = JSON.stringify([integrationId, sha256Hex(fields.nonce)]);
     if (nonces.has(nonceKey)) fail(409, 'replay_detected');
-    nonces.set(nonceKey, now + 601); // Synchronous check/insert, including future-dated requests.
     rateLimit(`integration:${integrationId}`);
+    if (nonces.size >= maxNonces) fail(503, 'storage_unavailable');
+    nonces.set(nonceKey, { expiresAt: storageTime() + 601 }); // Never evict an unexpired nonce.
     return { integration, key };
   }
 
@@ -370,7 +476,7 @@ export function createMockNotesServer(options = {}) {
       if (!credentials || credentials.revoked || credentials.active === false
           || (credentials.expiresAt && Date.parse(credentials.expiresAt) <= clock() * 1000)) fail(401, 'unauthenticated');
     }
-    const user = users.get(credentials.ownerUserId);
+    const user = users.get(credentials.ownerUserId.toLowerCase());
     if (!user || user.status !== 'active') fail(403, 'forbidden');
     if (credentials.authzVersion !== user.authzVersion) fail(401, 'authz_stale');
     const writing = ['PUT', 'DELETE'].includes(req.method);
@@ -388,11 +494,11 @@ export function createMockNotesServer(options = {}) {
   function resolveIdentity(identity, integration) {
     if (!validateIdentity(identity).valid) fail(422, 'validation_failed');
     let user;
-    if (identity.kind === 'workbench_user_id') user = users.get(identity.value);
+    if (identity.kind === 'workbench_user_id') user = users.get(identity.value.toLowerCase());
     else if (identity.kind === 'github_id') user = [...users.values()].find(u => u.githubId === identity.value);
     else {
       const binding = bindings.find(b => b.integrationId === integration.integrationId
-        && b.provider === identity.provider && b.externalUserId === identity.external_user_id);
+        && b.provider === identity.provider && b.externalUserId === identity.external_user_id && b.enabled !== false);
       user = binding && users.get(binding.ownerUserId);
     }
     if (!user || !bound(integration.integrationId, user.userId)) fail(400, 'identity_unbound');
@@ -401,22 +507,27 @@ export function createMockNotesServer(options = {}) {
 
   function checkProject(event, user) {
     if (object(event) && own(event, 'projectId') && exactRegex(UUID, event.projectId)
-        && event.projectId !== user.projectId && !(user.projectIds ?? []).includes(event.projectId)) fail(404, 'not_found');
+        && event.projectId.toLowerCase() !== user.projectId && !(user.projectIds ?? []).includes(event.projectId.toLowerCase())) fail(404, 'not_found');
   }
 
   function checkReportOwner(event, user) {
     if (!event.target?.reportId) return;
-    const report = reports.get(event.target.reportId);
+    const report = reports.get(event.target.reportId.toLowerCase());
     if (!report || report.ownerUserId !== user.userId) fail(404, 'not_found');
   }
 
   function savedResponse(scope, key, digest) {
-    const saved = idempotency.get(JSON.stringify([scope, key]));
+    pruneHead(receipts);
+    const saved = receipts.get(JSON.stringify([scope, key]));
     if (saved && saved.digest !== digest) fail(409, 'idempotency_conflict');
     return saved?.response;
   }
   function remember(scope, key, digest, response) {
-    idempotency.set(JSON.stringify([scope, key]), { digest, response: structuredClone(response) });
+    pruneHead(receipts);
+    const receiptKey = JSON.stringify([scope, key]);
+    receipts.delete(receiptKey);
+    while (receipts.size >= maxReceipts) receipts.delete(receipts.keys().next().value);
+    receipts.set(receiptKey, { digest, response: structuredClone(response), expiresAt: storageTime() + receiptTtlSeconds });
     return response;
   }
 
@@ -428,7 +539,8 @@ export function createMockNotesServer(options = {}) {
 
   function commit(event, user) {
     const key = noteKey(user.userId, event.sourceApp, event.externalNoteId);
-    const current = notes.get(key);
+    const noteState = notes.get(key);
+    const current = currentNote(key);
     // Retain only a source ID as tombstone metadata: no note/highlight/selector plaintext.
     const reportId = event.target?.reportId ?? current?.reportId;
     if (reportId) {
@@ -445,9 +557,14 @@ export function createMockNotesServer(options = {}) {
     }
     // Stale/equal versions cannot mutate state; return their concurrency result
     // before lifecycle checks, while ownership was already checked above.
+    const permanentlyBlockedSource = noteState?.permanentlyBlockedSource === true
+      || reports.get(reportId)?.state === 'deleted' || reports.get(current?.reportId)?.state === 'deleted';
+    // A failed first upsert can retain only this flag, without a note or export event.
+    // Later tombstones must carry it forward even when their reportId changes.
+    if (permanentlyBlockedSource) notes.set(key, { ...noteState, permanentlyBlockedSource: true });
     if (event.operation === 'upsert') {
       const report = reports.get(reportId);
-      if (report?.state === 'deleted' || reports.get(current?.reportId)?.state === 'deleted') {
+      if (permanentlyBlockedSource) {
         return result(event, current, 'source_deleted', 'source_deleted');
       }
       if (report?.state === 'archived' && event.highlightText !== '') {
@@ -463,48 +580,53 @@ export function createMockNotesServer(options = {}) {
       for (const entry of log) if (entry.key === key && entry.event?.operation === 'upsert') entry.event = null;
     }
     const record = { noteId: current?.noteId ?? randomUUID(), ownerUserId: user.userId, event: storedEvent,
-      digest, indexState: deleting ? 'deleted' : 'pending', sequence: ++sequence,
+      digest, permanentlyBlockedSource, indexState: deleting ? 'deleted' : 'pending', sequence: ++sequence,
       reportId: event.target?.reportId ?? (deleting ? current?.reportId : undefined),
       projectId: event.projectId ?? (deleting ? current?.projectId : undefined) };
     notes.set(key, record);
-    log.push({ key, ownerUserId: user.userId, sequence, event: structuredClone(storedEvent) });
+    log.push({ key, ownerUserId: user.userId, sourceApp: event.sourceApp, sequence, event: structuredClone(storedEvent) });
     return result(event, record, deleting ? 'deleted' : 'applied');
   }
 
-  function makeCursor(kind, scope, offset) {
-    const payload = Buffer.from(JSON.stringify({ kind, scope, offset, epoch: cursorEpoch, expires: clock() + 86400 })).toString('base64url');
-    const token = `${payload}.${keyedDigest(payload)}`;
-    issuedCursors.add(token);
-    return token;
+  function makeCursor(context, offset) {
+    const issuedAt = clock();
+    const payloadJson = JSON.stringify({ v: 1, ...context, epoch: stateEpoch, offset, issuedAt, expiresAt: issuedAt + 86400 });
+    return `${Buffer.from(payloadJson).toString('base64url')}.${createHmac('sha256', cursorMacKey).update(payloadJson).digest('base64url')}`;
   }
-  function readCursor(token, kind, scope) {
+  function readCursor(token, context, maxOffset, pull = false) {
     if (token === undefined) return 0;
-    const invalid = () => fail(kind === 'pull' ? 410 : 400, kind === 'pull' ? 'cursor_expired' : 'invalid_request');
-    if (!issuedCursors.has(token)) return invalid();
+    const invalid = () => fail(pull ? 410 : 400, pull ? 'cursor_expired' : 'invalid_request');
     try {
-      const [payload, mac, extra] = token.split('.');
-      if (extra || !equalSecret(mac, keyedDigest(payload))) return invalid();
-      const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-      if (value.kind !== kind || value.scope !== scope || value.epoch !== cursorEpoch || value.expires <= clock()
-          || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > sequence) return invalid();
+      if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(token)) return invalid();
+      const [payload, mac] = token.split('.');
+      const bytes = Buffer.from(payload, 'base64url'), signature = Buffer.from(mac, 'base64url');
+      const expected = createHmac('sha256', cursorMacKey).update(bytes).digest();
+      if (bytes.toString('base64url') !== payload || signature.toString('base64url') !== mac
+          || signature.length !== expected.length || !timingSafeEqual(signature, expected)) return invalid();
+      const value = JSON.parse(bytes.toString('utf8'));
+      if (value.v !== 1 || Object.entries(context).some(([key, expected]) => value[key] !== expected)
+          || value.epoch !== stateEpoch || !Number.isSafeInteger(value.issuedAt) || value.issuedAt > clock()
+          || !Number.isSafeInteger(value.expiresAt) || value.expiresAt < value.issuedAt || clock() > value.expiresAt
+          || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > maxOffset) return invalid();
       return value.offset;
     } catch { return invalid(); }
   }
 
   function reset() {
-    notes.clear(); nonces.clear(); idempotency.clear(); rates.clear(); issuedCursors.clear();
-    log = []; sequence = 0; cursorEpoch = randomUUID();
+    notes.clear(); nonces.clear(); receipts.clear(); rateBuckets.clear();
+    log = []; sequence = 0; stateEpoch++;
   }
 
   function stateSummary() {
+    pruneHead(nonces); pruneHead(receipts); pruneHead(rateBuckets);
     const summarize = record => ({ noteId: record.noteId, ownerUserId: record.ownerUserId,
       externalNoteId: record.event.externalNoteId, sourceApp: record.event.sourceApp,
       version: record.event.version, indexState: record.indexState });
-    const activeNotes = [...notes.values()].filter(n => n.event.operation === 'upsert').map(summarize);
-    const tombstones = [...notes.values()].filter(n => n.event.operation === 'delete').map(summarize);
+    const activeNotes = [...notes.values()].filter(n => n.event?.operation === 'upsert').map(summarize);
+    const tombstones = [...notes.values()].filter(n => n.event?.operation === 'delete').map(summarize);
     return { testOnly: true, activeNotes, tombstones,
       counts: { activeNotes: activeNotes.length, tombstones: tombstones.length,
-        exportEvents: log.filter(e => e.event !== null).length, nonces: nonces.size, idempotencyKeys: idempotency.size },
+        exportEvents: log.filter(e => e.event !== null).length, nonces: nonces.size, idempotencyKeys: receipts.size, rateBuckets: rateBuckets.size },
       pullCursorHead: sequence,
       fixtureIds: { userIds: [...users.keys()], integrationIds: [...integrations.keys()], reportIds: [...reports.keys()],
         projectIds: [...users.values()].map(u => u.projectId).filter(Boolean) } };
@@ -520,25 +642,32 @@ export function createMockNotesServer(options = {}) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     const send = (status, body) => { res.statusCode = status; res.end(JSON.stringify(body)); };
     try {
+      // Verification order: bounded body before duplicate security headers (413 before 400).
+      const rawPath = req.url?.split('?', 1)[0];
+      const raw = await readBody(req, rawPath === '/api/integrations/notes/v1/events:batch' || rawPath === '/notes/export'
+        ? maxBatchBytes : maxSingleNoteBytes);
       rejectDuplicateHeaders(req);
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) fail(400, 'invalid_request');
       const url = new URL(req.url, 'http://mock.invalid');
-      const isBatch = req.method === 'POST' && url.pathname === '/api/integrations/notes/v1/events:batch';
-      const isPull = req.method === 'GET' && url.pathname === '/notes/export';
-      const isList = req.method === 'GET' && url.pathname === '/api/notes/v1/items';
-      const itemMatch = /^\/api\/notes\/v1\/items\/([^/]+)$/.exec(url.pathname);
+      const isBatch = req.method === 'POST' && rawPath === '/api/integrations/notes/v1/events:batch';
+      const isPull = req.method === 'GET' && rawPath === '/notes/export';
+      const isList = req.method === 'GET' && rawPath === '/api/notes/v1/items';
+      // Match the raw path so WHATWG dot-segment normalization cannot hide invalid IDs.
+      const itemMatch = /^\/api\/notes\/v1\/items\/(.+)$/.exec(rawPath);
       const allowedQuery = isList ? ['sourceApp', 'projectId', 'reportId', 'includeTombstones', 'limit', 'cursor']
-        : isPull ? ['since_cursor', 'limit'] : itemMatch ? ['sourceApp'] : [];
+        : isPull ? ['owner_user_id', 'since_cursor', 'limit'] : itemMatch ? ['sourceApp'] : [];
       for (const name of url.searchParams.keys()) {
         if (!allowedQuery.includes(name) || url.searchParams.getAll(name).length !== 1) fail(400, 'invalid_request');
       }
       if (isBatch) {
-        const raw = await readBody(req, maxBatchBytes);
         const { integration, key } = authenticateIntegration(req, raw);
-        const body = parseJson(raw);
+        const parsed = parseJson(raw);
+        const body = parsed.value;
+        validateWireIntegers(parsed.numberTokens, true);
         if (!object(body) || Object.keys(body).some(k => !['schemaVersion', 'identity', 'events'].includes(k))
             || body.schemaVersion !== 1 || !Array.isArray(body.events) || body.events.length < 1 || body.events.length > 100) fail(422, 'validation_failed');
         if (body.events.some(e => Buffer.byteLength(JSON.stringify(e), 'utf8') > maxSingleNoteBytes)) fail(413, 'payload_too_large');
+        body.events.forEach(normalizeEvent);
         const user = resolveIdentity(body.identity, integration);
         if (user.status !== 'active') fail(403, 'forbidden');
         for (const event of body.events) {
@@ -562,25 +691,28 @@ export function createMockNotesServer(options = {}) {
         return send(200, remember(scope, key, digest, response));
       }
       if (isPull) {
-        const raw = await readBody(req, maxBatchBytes);
         const { integration } = authenticateIntegration(req, raw, true);
+        const owner = queryValue(url, 'owner_user_id');
+        if (owner === undefined) fail(400, 'invalid_request');
+        const user = resolveIdentity({ kind: 'workbench_user_id', value: owner }, integration);
+        if (user.status !== 'active') fail(403, 'forbidden');
+        const identity = { kind: 'workbench_user_id', value: user.userId };
+        const context = { integrationId: integration.integrationId, ownerUserId: user.userId };
+        const ownerLog = log.filter(e => e.ownerUserId === user.userId && e.sourceApp === integration.sourceApp);
         const limit = queryLimit(url, 100);
-        const offset = readCursor(queryValue(url, 'since_cursor'), 'pull', integration.integrationId);
-        const available = log.filter(e => e.sequence > offset && canExport(integration, e));
-        const page = available.slice(0, limit);
-        const hasMore = available.length > limit;
-        // A checkpoint is returned even on the final/empty page, for later polling.
-        const nextOffset = hasMore ? page.at(-1).sequence : sequence;
-        return send(200, { events: page.map(e => e.event), nextCursor: makeCursor('pull', integration.integrationId, nextOffset), hasMore });
+        const offset = readCursor(queryValue(url, 'since_cursor'), context, ownerLog.length, true);
+        const available = ownerLog.slice(offset).map((entry, i) => ({ ...entry, offset: offset + i + 1 })).filter(e => e.event);
+        const page = available.slice(0, limit), hasMore = available.length > limit;
+        const nextOffset = hasMore ? page.at(-1).offset : ownerLog.length;
+        return send(200, { identity, events: page.map(e => e.event), nextCursor: makeCursor(context, nextOffset), hasMore });
       }
       if (isList || (itemMatch && ['GET', 'PUT', 'DELETE'].includes(req.method))) {
-        const raw = await readBody(req, maxSingleNoteBytes);
         const user = authenticateUser(req);
         if (req.method !== 'PUT' && raw.length) fail(400, 'invalid_request');
         if (isList) {
           const sourceApp = queryValue(url, 'sourceApp');
-          const projectId = queryValue(url, 'projectId');
-          const reportId = queryValue(url, 'reportId');
+          const projectId = queryValue(url, 'projectId')?.toLowerCase();
+          const reportId = queryValue(url, 'reportId')?.toLowerCase();
           const tombstones = queryValue(url, 'includeTombstones', 'false');
           if ((sourceApp !== undefined && !exactRegex(SOURCE, sourceApp))
               || (projectId !== undefined && !exactRegex(UUID, projectId))
@@ -590,21 +722,22 @@ export function createMockNotesServer(options = {}) {
           if (reportId !== undefined) checkReportOwner({ target: { reportId } }, user);
           const limit = queryLimit(url, 50);
           const scope = stable([user.userId, sourceApp ?? null, projectId ?? null, reportId ?? null, tombstones]);
-          const offset = readCursor(queryValue(url, 'cursor'), 'list', scope);
-          const available = [...notes.values()].filter(n => n.ownerUserId === user.userId && n.sequence > offset
+          const context = { kind: 'list', scope, ownerUserId: user.userId, integrationId: null };
+          const offset = readCursor(queryValue(url, 'cursor'), context, sequence);
+          const available = [...notes.values()].filter(n => n.event && n.ownerUserId === user.userId && n.sequence > offset
             && (tombstones === 'true' || n.event.operation !== 'delete')
             && (sourceApp === undefined || n.event.sourceApp === sourceApp)
             && (projectId === undefined || n.projectId === projectId) && (reportId === undefined || n.reportId === reportId))
             .sort((a, b) => a.sequence - b.sequence);
           const page = available.slice(0, limit), hasMore = available.length > limit;
-          return send(200, { items: page.map(storedNote), nextCursor: hasMore ? makeCursor('list', scope, page.at(-1).sequence) : null, hasMore });
+          return send(200, { items: page.map(storedNote), nextCursor: hasMore ? makeCursor(context, page.at(-1).sequence) : null, hasMore });
         }
         let externalNoteId;
         try { externalNoteId = decodeURIComponent(itemMatch[1]); } catch { fail(400, 'invalid_request'); }
         const sourceApp = queryValue(url, 'sourceApp');
-        if ([...externalNoteId].length < 1 || [...externalNoteId].length > 200 || !externalNoteId.isWellFormed()
-            || !exactRegex(SOURCE, sourceApp)) fail(400, 'invalid_request');
-        const current = notes.get(noteKey(user.userId, sourceApp, externalNoteId));
+        if (schemaErrors(externalNoteId, SCHEMA.properties.externalNoteId).length) fail(422, 'validation_failed');
+        if (!exactRegex(SOURCE, sourceApp)) fail(400, 'invalid_request');
+        const current = currentNote(noteKey(user.userId, sourceApp, externalNoteId));
         if (req.method === 'GET') {
           if (!current || current.event.operation === 'delete') fail(404, 'not_found');
           return send(200, storedNote(current));
@@ -614,7 +747,9 @@ export function createMockNotesServer(options = {}) {
         let event, version;
         if (req.method === 'PUT') {
           requireJson(req);
-          event = parseJson(raw);
+          const parsed = parseJson(raw);
+          validateWireIntegers(parsed.numberTokens, false);
+          event = normalizeEvent(parsed.value);
           if (!validateNoteEvent(event).valid || event.operation !== 'upsert') fail(422, 'validation_failed');
           if (event.externalNoteId !== externalNoteId || event.sourceApp !== sourceApp) fail(422, 'validation_failed');
           checkProject(event, user);
@@ -627,31 +762,33 @@ export function createMockNotesServer(options = {}) {
         const saved = savedResponse(scope, key, digest);
         if (saved) return send(200, saved);
         if (req.method === 'DELETE') {
-          const now = new Date(clock() * 1000).toISOString();
-          if (current?.event.operation === 'delete' && current.event.version === version) {
-            // Server-generated timestamps cannot make a later same-version DELETE conflict.
-            return send(200, remember(scope, key, digest, { requestId, ...result({ ...current.event, version }, current, 'duplicate') }));
+          if (current && version <= current.event.version) {
+            if (version === current.event.version && current.event.operation !== 'delete') fail(409, 'version_conflict');
+            const status = version < current.event.version ? 'ignored_stale' : 'duplicate';
+            return send(200, remember(scope, key, digest, { requestId, ...result({ ...current.event, version }, current, status) }));
           }
-          const createdAt = current?.event.createdAt ?? now;
-          if (compareDateTimes(createdAt, now) > 0) fail(422, 'validation_failed');
+          const now = new Date(clock() * 1000).toISOString();
+          const deletedAt = [now, current?.event.createdAt, current?.event.updatedAt].filter(Boolean)
+            .reduce((latest, value) => compareDateTimes(latest, value) < 0 ? value : latest);
           event = { externalNoteId, sourceApp, version, operation: 'delete', visibility: 'private',
-            createdAt, updatedAt: now, deletedAt: now };
+            createdAt: current?.event.createdAt ?? now, updatedAt: deletedAt, deletedAt };
         }
         checkReportOwner(event, user);
         const outcome = commit(event, user);
         if (outcome.errorCode) fail(outcome.status === 'version_conflict' ? 409 : 410, outcome.errorCode);
         return send(200, remember(scope, key, digest, { requestId, ...outcome }));
       }
-      if (req.method === 'GET' && ['/healthz', '/mock/state'].includes(url.pathname)) {
-        if ((await readBody(req, maxSingleNoteBytes)).length) fail(400, 'invalid_request');
+      if (req.method === 'GET' && ['/healthz', '/mock/state'].includes(rawPath)) {
+        if (raw.length) fail(400, 'invalid_request');
       }
-      if (req.method === 'GET' && url.pathname === '/healthz') {
+      if (req.method === 'GET' && rawPath === '/healthz') {
         return send(200, { status: 'ok', service: 'workbench-notes-mock', schemaVersion: 1,
           host, port: server.address()?.port ?? null, uptimeMs: Date.now() - startedAt });
       }
-      if (req.method === 'GET' && url.pathname === '/mock/state') return send(200, stateSummary());
-      if (req.method === 'POST' && url.pathname === '/mock/reset') {
-        const raw = await readBody(req, maxSingleNoteBytes);
+      if (req.method === 'GET' && rawPath === '/mock/state') return send(200, stateSummary());
+      if (req.method === 'POST' && rawPath === '/mock/reset') {
+        if (req.headers.origin !== undefined && !allowedOrigins.has(req.headers.origin)) fail(403, 'origin_rejected');
+        if (req.headers['x-mock-reset'] !== '1') fail(403, 'csrf_invalid');
         if (raw.length) fail(400, 'invalid_request');
         reset(); return send(200, { status: 'ok', schemaVersion: 1 });
       }

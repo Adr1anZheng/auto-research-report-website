@@ -21,7 +21,7 @@ import {
 } from './hmac_signer.mjs';
 import {
   createDefaultFixtures, createMockNotesServer, startMockNotesServer,
-  validateIdentity, validateNoteEvent,
+  validateIdentity, validateNoteEvent, parseStrictJson,
 } from './mock_server.mjs';
 
 const here = name => fileURLToPath(new URL(name, import.meta.url));
@@ -152,7 +152,7 @@ function walk(value, visit) {
 }
 function assertWireContract(method, path, response) {
   const pathname = new URL(path, 'http://mock.invalid').pathname;
-  const item = /^\/api\/notes\/v1\/items\/[^/]+$/.test(pathname);
+  const item = path.split('?', 1)[0].startsWith(`${ITEMS}/`);
   const operation = openapi.paths[item ? `${ITEMS}/{external_note_id}` : pathname]?.[method.toLowerCase()];
   if (!operation) return;
   let definition = operation.responses[response.status];
@@ -267,8 +267,10 @@ function packet(h, events = [], options = {}) {
 }
 
 const push = (h, events, options) => http(h, packet(h, events, options));
+const ownerPath = (path, owner = identityA.value) =>
+  `${path}${path.includes('?') ? '&' : '?'}owner_user_id=${encodeURIComponent(owner)}`;
 const pull = (h, path = '/notes/export?limit=100') =>
-  http(h, packet(h, [], { method: 'GET', path }));
+  http(h, packet(h, [], { method: 'GET', path: path.includes('owner_user_id=') ? path : ownerPath(path) }));
 const state = async h => {
   const response = await http(h, { path: '/mock/state' });
   assert.equal(response.status, 200);
@@ -1093,7 +1095,7 @@ describe('Group D — local lifecycle, atomicity and safe-error regressions', ()
     const h = await localServer(t);
     assertResult(await push(h, [note()]));
     const checkpoint = (await pull(h)).body.nextCursor;
-    const reset = await http(h, { method: 'POST', path: '/mock/reset' });
+    const reset = await http(h, { method: 'POST', path: '/mock/reset', headers: { 'X-Mock-Reset': '1' } });
     assert.equal(reset.status, 200);
     assert.equal(reset.body.status, 'ok');
     const summary = await state(h);
@@ -1197,7 +1199,7 @@ describe('Group E — independent security audit regressions', () => {
   it('contains exactly seven delivery files and only built-in or in-directory imports', () => {
     const expected = ['README.md', 'hmac_signer.mjs', 'hmac_signer.py', 'mock_server.mjs',
       'note-event.schema.json', 'notes.openapi.yaml', 'test_notes_contract.mjs'];
-    assert.deepEqual(readdirSync(here('.')).sort(), expected.sort());
+    assert.deepEqual(readdirSync(here('.')).filter(name => name !== '__pycache__' && !name.endsWith('.pyc')).sort(), expected.sort());
     for (const file of expected.filter(name => name.endsWith('.mjs'))) {
       const code = readFileSync(here(file), 'utf8');
       for (const match of code.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
@@ -1314,7 +1316,7 @@ for fields in json.load(sys.stdin):
     assertResult(await put(h, foreign, { pat: 'otherResearcher' }));
     const first = await pull(h);
     assert.deepEqual(first.body.events.map(e => e.externalNoteId), [own.externalNoteId, erased.externalNoteId]);
-    const secondPull = path => http(h, packet(h, [], { method: 'GET', path,
+    const secondPull = path => http(h, packet(h, [], { method: 'GET', path: ownerPath(path, local.users.otherResearcher.userId),
       integrationId: second.integrationId, secret: second.secret }));
     const other = await secondPull('/notes/export');
     assert.deepEqual(other.body.events.map(e => e.externalNoteId), [foreign.externalNoteId]);
@@ -1409,5 +1411,346 @@ describe('Group F — final contract edge cases', () => {
     for (const value of Object.values(fixtures.pats)) assert.ok(readme.includes(value.token));
     assert.match(readme, /仅限本地 Mock 测试，严禁用于生产/);
     assert.equal(readme.includes('PullSyncBearer: []'), false);
+  });
+});
+
+describe('Group G — audit #99 regressions (H1/H2, M1–M6/M9, L1/L4)', () => {
+  for (const sameBatch of [false, true]) it(`H1: secondary delete cannot erase permanent block (${sameBatch ? 'one batch' : 'separate batches'})`, async t => {
+    const h = await localServer(t), id = fresh('permanent-block');
+    const events = [
+      { ...deletion(id, 1), target: { ...target(), reportId: fixtures.reports.deleted.reportId } },
+      note({ externalNoteId: id, version: 2, target: target('daily') }),
+      { ...deletion(id, 3), target: target() },
+      note({ externalNoteId: id, version: 4, target: target('daily') }),
+    ];
+    const expected = ['deleted', 'source_deleted', 'deleted', 'source_deleted'];
+    if (sameBatch) {
+      const response = await push(h, events);
+      expected.forEach((status, i) => assertResult(response, status, i));
+    } else {
+      for (const [i, event] of events.entries()) assertResult(await push(h, [event]), expected[i]);
+    }
+    assertError(await put(h, { ...events[3], version: 5 }), 410, 'source_deleted');
+    assertResult(await remove(h, id, 6), 'deleted');
+    assertError(await put(h, { ...events[3], version: 7, target: target() }), 410, 'source_deleted');
+    const exported = await pull(h);
+    assert.ok(exported.body.events.every(e => e.operation === 'delete' && validateNoteEvent(e).valid));
+    assert.equal((await state(h)).counts.activeNotes, 0);
+  });
+
+  for (const transport of ['PUT', 'batch']) it(`H1: rejected ${transport} upsert latches a deleted source even without an existing note`, async t => {
+    const h = await localServer(t);
+    const event = note({ target: { ...target(), reportId: fixtures.reports.deleted.reportId } });
+    if (transport === 'PUT') assertError(await put(h, event), 410, 'source_deleted');
+    else assertResult(await push(h, [event]), 'source_deleted');
+    assertError(await get(h, event.externalNoteId), 404, 'not_found');
+    assert.equal((await userRequest(h)).body.items.length, 0);
+    assertResult(await push(h, [{ ...deletion(event.externalNoteId, 2), target: target() }]), 'deleted');
+    assertResult(await push(h, [{ ...event, version: 3, target: target('daily') }]), 'source_deleted');
+    assertError(await put(h, { ...event, version: 4, target: target() }), 410, 'source_deleted');
+  });
+
+  it('H2: same integration and external ID remain isolated by owner, including tombstones and cursors', async t => {
+    const local = createDefaultFixtures(), ownerB = local.users.otherResearcher.userId;
+    local.bindings.push({ integrationId: integration.integrationId, ownerUserId: ownerB, enabled: true });
+    const h = await localServer(t, { fixtures: local });
+    const a = note({ externalNoteId: 'shared-external-id', target: target('daily'), noteMarkdown: 'owner A private' });
+    const b = { ...a, projectId: local.users.otherResearcher.projectId, noteMarkdown: 'owner B private' };
+    const identityB = { kind: 'workbench_user_id', value: ownerB };
+    assertResult(await push(h, [a]));
+    assertResult(await push(h, [b], { identity: identityB }));
+    const firstA = await pull(h), firstB = await pull(h, ownerPath('/notes/export', ownerB));
+    assert.deepEqual(firstA.body.identity, identityA); assert.deepEqual(firstB.body.identity, identityB);
+    assert.deepEqual(firstA.body.events, [a]); assert.deepEqual(firstB.body.events, [b]);
+    const [encoded, mac] = firstA.body.nextCursor.split('.');
+    assert.equal(Buffer.from(mac, 'base64url').length, 32);
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url'));
+    assert.deepEqual(payload, { v: 1, integrationId: integration.integrationId, ownerUserId: identityA.value,
+      epoch: 0, offset: 1, issuedAt: NOW, expiresAt: NOW + 86400 });
+    assertError(await pull(h, ownerPath(`/notes/export?since_cursor=${firstA.body.nextCursor}`, ownerB)), 410, 'cursor_expired');
+    assertError(await pull(h, `/notes/export?since_cursor=${firstB.body.nextCursor}`), 410, 'cursor_expired');
+    const signedForA = packet(h, [], { method: 'GET', path: ownerPath('/notes/export') });
+    assertError(await http(h, { ...signedForA, path: ownerPath('/notes/export', ownerB) }), 401, 'invalid_signature');
+    const tombstone = deletion(a.externalNoteId, 2);
+    assertResult(await push(h, [tombstone]), 'deleted');
+    assert.deepEqual((await pull(h)).body.events, [tombstone]);
+    assert.deepEqual((await pull(h, ownerPath('/notes/export', ownerB))).body.events, [b]);
+    assert.deepEqual((await pull(h, `/notes/export?since_cursor=${firstA.body.nextCursor}`)).body.events, [tombstone]);
+    assertResult(await push(h, [{ ...tombstone, version: 3 }], { identity: identityB }), 'deleted');
+    const lastB = await pull(h, ownerPath('/notes/export', ownerB));
+    assert.deepEqual(lastB.body.events, [{ ...tombstone, version: 3 }]);
+    assert.ok(lastB.body.events.every(e => conforms(e, schema, schema) && validateNoteEvent(e).valid));
+    assert.deepEqual((await pull(h)).body.events, [tombstone]);
+  });
+
+  it('H2: requires a valid, enabled binding and active single owner for export', async t => {
+    const local = createDefaultFixtures();
+    local.bindings.push({ integrationId: integration.integrationId, ownerUserId: local.users.otherResearcher.userId, enabled: false });
+    const h = await localServer(t, { fixtures: local });
+    const cases = [
+      ['/notes/export', 400, 'invalid_request'],
+      ['/notes/export?owner_user_id=', 422, 'validation_failed'],
+      [ownerPath('/notes/export', 'not-a-uuid'), 422, 'validation_failed'],
+      [ownerPath('/notes/export', local.users.unboundUser.userId), 400, 'identity_unbound'],
+      [ownerPath('/notes/export', local.users.otherResearcher.userId), 400, 'identity_unbound'],
+      [ownerPath('/notes/export', local.users.disabledUser.userId), 403, 'forbidden'],
+      [ownerPath(ownerPath('/notes/export')), 400, 'invalid_request'],
+    ];
+    for (const [path, status, code] of cases) assertError(await http(h, packet(h, [], { method: 'GET', path })), status, code);
+  });
+
+  it('M1: 429 never grows nonce storage, and replay still takes precedence over rate limiting', async t => {
+    const h = await localServer(t, { rateLimitPerMinute: 1 });
+    const first = packet(h, [note()]);
+    assertResult(await http(h, first));
+    for (let i = 0; i < 8; i++) assertError(await push(h, [note()]), 429, 'rate_limited');
+    assert.equal((await state(h)).counts.nonces, 1);
+    assertError(await http(h, first), 409, 'replay_detected');
+    h.clock.now += 60;
+    assert.equal((await state(h)).counts.rateBuckets, 0);
+    assertResult(await push(h, [note()]));
+    assert.equal((await state(h)).counts.nonces, 2);
+  });
+
+  it('M1: nonce capacity fails closed without evicting unexpired replay protection', async t => {
+    const h = await localServer(t, { maxNonces: 2 });
+    const first = packet(h, [note()], { timestamp: String(NOW + 300) });
+    assertResult(await http(h, first)); assertResult(await push(h, [note()]));
+    assertError(await push(h, [note()]), 503, 'storage_unavailable');
+    assert.equal((await state(h)).counts.nonces, 2);
+    assertError(await http(h, first), 409, 'replay_detected');
+    h.clock.now += 600;
+    assertError(await http(h, first), 409, 'replay_detected');
+    assertError(await push(h, [note()]), 503, 'storage_unavailable');
+    h.clock.now++;
+    assertResult(await push(h, [note()]));
+    assert.equal((await state(h)).counts.nonces, 1);
+    assertError(await http(h, first), 401, 'timestamp_out_of_window');
+  });
+
+  it('M1: receipt capacity evicts the oldest, and expired receipts and idle rate keys are pruned', async t => {
+    const h = await localServer(t, { maxReceipts: 2, receiptTtlSeconds: 60 });
+    const events = [note(), note(), note()];
+    for (let i = 0; i < events.length; i++) {
+      assertResult(await put(h, events[i], { idempotencyKey: `bounded-${i}` }));
+      assert.ok((await state(h)).counts.idempotencyKeys <= 2);
+    }
+    assertError(await put(h, { ...events[2], version: 2 }, { idempotencyKey: 'bounded-2' }), 409, 'idempotency_conflict');
+    assertResult(await put(h, { ...events[0], version: 2 }, { idempotencyKey: 'bounded-0' }));
+    h.clock.now += 60;
+    const summary = await state(h);
+    assert.equal(summary.counts.idempotencyKeys, 0); assert.equal(summary.counts.rateBuckets, 0);
+    assertResult(await put(h, { ...events[2], version: 2 }, { idempotencyKey: 'bounded-2' }));
+  });
+
+  it('M1: stateless cursors reject tampering, expire after the inclusive deadline, and fail after reset', async t => {
+    const h = await localServer(t);
+    assertResult(await push(h, [note()]));
+    const first = await pull(h), token = first.body.nextCursor;
+    const [encoded, mac] = token.split('.'), payload = JSON.parse(Buffer.from(encoded, 'base64url'));
+    for (const patch of [{ v: 2 }, { epoch: 5 }, { offset: -1 }, { offset: 999 }, { expiresAt: NOW + 999999 }, { ownerUserId: fixtures.users.viewer.userId }]) {
+      const forged = `${Buffer.from(JSON.stringify({ ...payload, ...patch })).toString('base64url')}.${mac}`;
+      assertError(await pull(h, `/notes/export?since_cursor=${forged}`), 410, 'cursor_expired');
+    }
+    assertError(await pull(h, `/notes/export?since_cursor=${encoded}.${mac[0] === 'A' ? 'B' : 'A'}${mac.slice(1)}`), 410, 'cursor_expired');
+    for (let i = 0; i < 10; i++) assert.equal((await pull(h)).body.nextCursor, token);
+    h.clock.now += 86400;
+    assert.equal((await pull(h, `/notes/export?since_cursor=${token}`)).status, 200);
+    h.clock.now++;
+    assertError(await pull(h, `/notes/export?since_cursor=${token}`), 410, 'cursor_expired');
+    const freshCursor = (await pull(h)).body.nextCursor;
+    assert.equal((await http(h, { method: 'POST', path: '/mock/reset', headers: { 'X-Mock-Reset': '1' } })).status, 200);
+    assertError(await pull(h, `/notes/export?since_cursor=${freshCursor}`), 410, 'cursor_expired');
+    assert.equal(JSON.parse(Buffer.from((await pull(h)).body.nextCursor.split('.')[0], 'base64url')).epoch, 1);
+    assert.equal(readFileSync(here('mock_server.mjs'), 'utf8').includes('issuedCursors'), false);
+  });
+
+  it('M2/M3: parser decodes escapes and surrogate pairs and records exact numeric JSON Pointers', () => {
+    const wire = String.raw`{"schemaVersion":1,"identity":{"value":10001},"events":[{"version":1.0000000000000001,"target":{"selectors":[{"start":0,"end":5}]}}],"a/b~":{"\uD83D\uDCDD":1e2},"__proto__":{"x":2},"escaped":"\"\\\/\b\f\n\r\t"}`;
+    const parsed = parseStrictJson(wire);
+    assert.deepEqual([...parsed.numberTokens], [['/schemaVersion', '1'], ['/identity/value', '10001'],
+      ['/events/0/version', '1.0000000000000001'], ['/events/0/target/selectors/0/start', '0'],
+      ['/events/0/target/selectors/0/end', '5'], ['/a~1b~0/📝', '1e2'], ['/__proto__/x', '2']]);
+    assert.deepEqual(parsed.value, JSON.parse(wire));
+    assert.equal(Object.getPrototypeOf(parsed.value), Object.prototype);
+    assert.equal(parsed.value['a/b~']['📝'], 100);
+    assert.doesNotThrow(() => parseStrictJson('['.repeat(32) + '0' + ']'.repeat(32)));
+    assert.throws(() => parseStrictJson('['.repeat(33) + '0' + ']'.repeat(33)), e => e.code === 'invalid_request');
+  });
+
+  it('M2: raw HTTP rejects decoded duplicate keys at every depth and excessive nesting', async t => {
+    const h = await localServer(t), event = note();
+    const batch = JSON.stringify(envelope([event]));
+    for (const rawBody of [
+      batch.replace('"schemaVersion":1', '"schemaVersion":999,"schemaVersion":1'),
+      batch.replace('"identity":{', '"identity":{"kind":"github_id",'),
+      batch.replace('"version":1', '"version":999,"version":1'),
+      batch.replace('"version":1', String.raw`"version":999,"vers\u0069on":1`),
+      batch.replace('"target":{', '"target":{"anchor":"duplicate",'),
+      '{"📝":0,"\\uD83D\\uDCDD":1}',
+      '['.repeat(33) + '0' + ']'.repeat(33),
+      '{"x":{"x":{"value":1,"val\\u0075e":2}}}',
+    ]) assertError(await push(h, [], { rawBody }), 400, 'invalid_request');
+    for (const key of ['"version"', String.raw`"vers\u0069on"`]) {
+      const rawBody = JSON.stringify(event).replace('"version":1', `"version":999,${key}:1`);
+      assertError(await put(h, event, { rawBody }), 400, 'invalid_request');
+    }
+    assert.equal((await state(h)).counts.activeNotes, 0);
+  });
+
+  it('M2: raw HTTP enforces RFC 8259 grammar and accepts legal escaped strings', async t => {
+    const h = await localServer(t);
+    for (const rawBody of ['{"x":1,}', '[1,]', '{x:1}', '{"x":01}', '{"x":+1}', '{"x":.1}', '{"x":1.}',
+      '{"x":1e}', '{"x":NaN}', '{"x":Infinity}', '{"x":"\\q"}', '{"x":"\\uXYZ0"}', '{"x":"\n"}', '{}{}', '\u00a0{}']) {
+      assertError(await push(h, [], { rawBody }), 400, 'invalid_request');
+    }
+    const event = note({ noteMarkdown: '📝\nquoted " text \\ slash / tab\t' });
+    const rawBody = JSON.stringify(envelope([event])).replace('📝', String.raw`\uD83D\uDCDD`);
+    assertResult(await push(h, [], { rawBody }));
+    assertStored(await get(h, event.externalNoteId), event);
+  });
+
+  for (const transport of ['PUT', 'batch']) it(`M3: ${transport} validates raw version and selector integer tokens before rounding`, async t => {
+    const h = await localServer(t);
+    const event = note({ target: { ...target('external'), selectors: [{ type: 'TextPositionSelector', start: 0, end: 5 }] } });
+    const base = JSON.stringify(transport === 'PUT' ? event : envelope([event]));
+    const cases = [
+      ...['1.0000000000000001', '1.0', '1e2', '1e0', '-1', '-0', '0', '9007199254740992'].map(value => ['"version":1', `"version":${value}`]),
+      ['"start":0', '"start":0.0000000000000001'], ['"start":0', '"start":0.0'],
+      ['"end":5', '"end":5.0000000000000001'], ['"end":5', '"end":5e0'],
+    ];
+    for (const [from, to] of cases) {
+      const rawBody = base.replace(from, to);
+      assertError(transport === 'PUT' ? await put(h, event, { rawBody }) : await push(h, [], { rawBody }), 422, 'validation_failed');
+    }
+    const rawBody = base.replace('"version":1', String.raw`"vers\u0069on":1.0000000000000001`);
+    assertError(transport === 'PUT' ? await put(h, event, { rawBody }) : await push(h, [], { rawBody }), 422, 'validation_failed');
+    const valid = { ...event, version: Number.MAX_SAFE_INTEGER };
+    assertResult(transport === 'PUT' ? await put(h, valid) : await push(h, [valid]));
+  });
+
+  it('M3: batch schemaVersion and github_id value use raw wire integers', async t => {
+    const h = await localServer(t), event = note();
+    const base = JSON.stringify(envelope([event], { kind: 'github_id', value: 10001 }));
+    for (const [from, to] of [
+      ['"schemaVersion":1', '"schemaVersion":1.0000000000000001'],
+      ['"schemaVersion":1', '"schemaVersion":1.0'], ['"schemaVersion":1', '"schemaVersion":1e0'],
+      ['"value":10001', '"value":10001.00000000000001'], ['"value":10001', '"value":10001.0000000000000001'],
+      ['"value":10001', '"value":1.0001e4'], ['"value":10001', '"value":9007199254740992'],
+    ]) assertError(await push(h, [], { rawBody: base.replace(from, to) }), 422, 'validation_failed');
+    assertResult(await push(h, [], { rawBody: base }));
+  });
+
+  for (const id of ['.', '..', 'a/b', 'a\\b', 'a\nb', 'a\n', 'a\r', 'a\0b', 'a\x1fb', 'a\x7fb', 'a\x80b', 'a\x9fb']) {
+    it(`M4: schema and Batch/PUT/GET/DELETE reject externalNoteId ${JSON.stringify(id)}`, async t => {
+      const h = await localServer(t), event = note({ externalNoteId: id });
+      assert.equal(validateNoteEvent(event).valid, false);
+      assert.equal(conforms(event, schema, schema), false);
+      assert.equal(conforms(id, openapi.components.parameters.ExternalNoteId.schema), false);
+      assertError(await push(h, [event]), 422, 'validation_failed');
+      assertError(await put(h, event), 422, 'validation_failed');
+      assertError(await get(h, id), 422, 'validation_failed');
+      assertError(await remove(h, id, 2), 422, 'validation_failed');
+      assert.equal((await state(h)).counts.activeNotes, 0);
+    });
+  }
+  it('M4: raw and encoded dot segments are rejected while safe Unicode IDs are addressable', async t => {
+    const h = await localServer(t);
+    for (const id of ['%2e', '%2E%2e', '%2f', '%5c', 'a/b', '../items']) {
+      for (const method of ['GET', 'PUT', 'DELETE']) assertError(await userRequest(h, { method, path: `${ITEMS}/${id}?sourceApp=notes-app` }), 422, 'validation_failed');
+    }
+    const event = note({ externalNoteId: '笔记📝 #?%..' });
+    assertResult(await push(h, [event])); assertStored(await get(h, event.externalNoteId), event);
+    assertResult(await put(h, { ...event, version: 2 })); assertResult(await remove(h, event.externalNoteId, 3), 'deleted');
+  });
+
+  it('M5: reset rejects cross-origin/simple requests and duplicate headers without clearing data', async t => {
+    const h = await localServer(t);
+    assertResult(await put(h, note()));
+    const reset = headers => http(h, { method: 'POST', path: '/mock/reset', headers });
+    assertError(await reset({ Origin: 'https://evil.example', 'X-Mock-Reset': '1' }), 403, 'origin_rejected');
+    assertError(await reset({ Origin: 'null', 'X-Mock-Reset': '1' }), 403, 'origin_rejected');
+    assertError(await reset({}), 403, 'csrf_invalid');
+    assertError(await reset({ Origin: h.origin }), 403, 'csrf_invalid');
+    assertError(await reset({ 'X-Mock-Reset': '0' }), 403, 'csrf_invalid');
+    assertError(await reset(['X-Mock-Reset', '1', 'x-mock-reset', '1']), 400, 'invalid_request');
+    assert.equal((await state(h)).counts.activeNotes, 1);
+    assert.equal((await reset({ Origin: h.origin, 'X-Mock-Reset': '1' })).status, 200);
+    assert.equal((await state(h)).counts.activeNotes, 0);
+    assert.equal((await reset({ 'X-Mock-Reset': '1' })).status, 200);
+  });
+
+  it('M6: future-dated v5 deletes resolve stale/conflict before stamping a newer tombstone', async t => {
+    const h = await localServer(t), future = '2027-01-01T00:00:00Z';
+    const event = note({ version: 5, createdAt: future, updatedAt: '2027-01-02T00:00:00.123456789Z' });
+    assertResult(await put(h, event));
+    assertResult(await remove(h, event.externalNoteId, 4), 'ignored_stale');
+    assertError(await remove(h, event.externalNoteId, 5), 409, 'version_conflict');
+    assertStored(await get(h, event.externalNoteId), event);
+    assertResult(await remove(h, event.externalNoteId, 6), 'deleted');
+    assertResult(await remove(h, event.externalNoteId, 6), 'duplicate');
+    const deleted = (await pull(h)).body.events[0];
+    assert.equal(deleted.deletedAt, event.updatedAt); assert.equal(deleted.updatedAt, event.updatedAt);
+    assert.equal(validateNoteEvent(deleted).valid, true);
+  });
+
+  it('M9: oversized Content-Length beats duplicate X-Timestamp', async t => {
+    const h = await localServer(t), rawBody = Buffer.alloc(1048577, 32);
+    const data = packet(h, [], { rawBody });
+    const headers = [...Object.entries(data.headers).flat(), 'x-timestamp', data.headers['X-Timestamp']];
+    assertError(await http(h, { ...data, headers }), 413, 'payload_too_large');
+    assert.equal((await state(h)).counts.nonces, 0);
+    assert.equal((await http(h)).status, 200);
+  });
+
+  it('M9: oversized chunked body beats duplicate X-Timestamp', async t => {
+    const h = await localServer(t);
+    const response = await new Promise((resolve, reject) => {
+      const req = request({ hostname: '127.0.0.1', port: h.port, method: 'POST', path: BATCH, agent: false,
+        headers: ['Host', `127.0.0.1:${h.port}`, 'Connection', 'close', 'Transfer-Encoding', 'chunked',
+          'X-Timestamp', String(NOW), 'x-timestamp', String(NOW)] }, res => {
+        const chunks = []; res.on('data', chunk => chunks.push(chunk)); res.on('error', reject);
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(Buffer.concat(chunks)) }));
+      });
+      req.on('error', reject); req.setTimeout(4000, () => req.destroy(new Error('chunked timeout')));
+      for (let i = 0; i < 65; i++) req.write(Buffer.alloc(16384, 32));
+      req.end();
+    });
+    assertError(response, 413, 'payload_too_large');
+    assert.equal((await http(h)).status, 200);
+  });
+
+  it('M9: README, OpenAPI and mock describe the exact same verification order', () => {
+    const order = openapi.info.description.match(/Verification order: [^\n]+/)[0];
+    assert.ok(readFileSync(here('README.md'), 'utf8').includes(order));
+    assert.ok(readFileSync(here('mock_server.mjs'), 'utf8').includes(order));
+    assert.ok(order.indexOf('bounded body') < order.indexOf('duplicate security header'));
+    assert.ok(order.indexOf('rate limit') < order.indexOf('nonce capacity check and atomic insert'));
+  });
+
+  it('L1: uppercase owner, project and report UUIDs resolve and store as lowercase', async t => {
+    const local = createDefaultFixtures(), lowerOwner = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+    const oldOwner = local.users.researcher.userId;
+    local.users.researcher.userId = lowerOwner.toUpperCase();
+    local.users.researcher.projectId = local.users.researcher.projectId.toUpperCase();
+    for (const b of local.bindings) if (b.ownerUserId === oldOwner) b.ownerUserId = lowerOwner.toUpperCase();
+    for (const p of [...Object.values(local.pats), ...Object.values(local.sessions)]) if (p.ownerUserId === oldOwner) p.ownerUserId = lowerOwner.toUpperCase();
+    for (const report of Object.values(local.reports)) {
+      report.reportId = report.reportId.toUpperCase();
+      if (report.ownerUserId === oldOwner) report.ownerUserId = lowerOwner.toUpperCase();
+    }
+    const h = await localServer(t, { fixtures: local });
+    const event = note(), upper = { ...event, projectId: event.projectId.toUpperCase(), target: { ...event.target, reportId: event.target.reportId.toUpperCase() } };
+    const upperIdentity = { kind: 'workbench_user_id', value: lowerOwner.toUpperCase() };
+    assertResult(await push(h, [upper], { identity: upperIdentity }));
+    assertStored(await get(h, event.externalNoteId), event);
+    assertResult(await put(h, { ...upper, version: 2 }));
+    const path = `${ITEMS}?projectId=${upper.projectId}&reportId=${upper.target.reportId}`;
+    assert.equal((await userRequest(h, { path })).body.items.length, 1);
+    const exported = await pull(h, ownerPath('/notes/export', upperIdentity.value));
+    assert.deepEqual(exported.body.identity, { kind: 'workbench_user_id', value: lowerOwner });
+    const cursor = exported.body.nextCursor;
+    assert.equal((await pull(h, ownerPath(`/notes/export?since_cursor=${cursor}`, lowerOwner))).status, 200);
+    assert.equal(JSON.parse(Buffer.from(cursor.split('.')[0], 'base64url')).ownerUserId, lowerOwner);
   });
 });
