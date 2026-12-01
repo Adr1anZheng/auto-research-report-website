@@ -10,6 +10,7 @@ from uuid import uuid4
 from ..archive_contract import (
     ARCHIVE_MIGRATION_PENDING,
     EXPECTED_WEBSITE_TABLES,
+    WORKSPACE_TABLES,
     require_archive_schema,
 )
 from ..local_admin import _AdminStore, _check_target
@@ -122,7 +123,10 @@ def _store(data_dir):
 
                     expected = EXPECTED_WEBSITE_V4_TABLES
             actual = {name for name in tables if not name.startswith("sqlite_")}
-            if actual - expected or (expected != EXPECTED_WEBSITE_TABLES and actual != expected):
+            expected = expected - WORKSPACE_TABLES
+            if actual & WORKSPACE_TABLES:
+                expected |= WORKSPACE_TABLES
+            if actual - expected or ("wb_agent_meta" in expected and actual != expected):
                 raise ValueError("legacy or unknown database cannot be adopted")
     with ExitStack() as resources:
         directory_fd = open_private_directory(directory, create=True)

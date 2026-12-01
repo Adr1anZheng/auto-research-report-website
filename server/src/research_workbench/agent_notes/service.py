@@ -7,13 +7,16 @@ erasure machinery owns its lifetime too. Neither table is an authorization sourc
 """
 
 import base64
+import fcntl
 import hashlib
 import hmac
 import inspect
 import json
 import math
+import os
 import re
 import secrets
+import stat
 from time import time
 from uuid import uuid4
 
@@ -39,6 +42,7 @@ from .validation import (
     json_bytes,
     require,
     uuid_value,
+    validate_note_event,
 )
 
 PREFIX = "@notes-v1:"
@@ -90,6 +94,42 @@ def _table(db, name):
     )
 
 
+def _receipt_mac_key(kb_store, auth_config):
+    domain = b"wb-notes-receipt-digest-v1"
+    secret = getattr(auth_config, "session_secret", None) or getattr(
+        auth_config, "github_client_secret", None
+    )
+    if secret:
+        return hmac.digest(secret.encode("utf-8"), domain, "sha256")
+    # Standalone routers have no server credential. Serialize first creation so
+    # simultaneous startups cannot observe a partially written key.
+    kb_store.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(
+        kb_store.data_dir / ".notes-receipt-mac.key",
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    with os.fdopen(descriptor, "r+b") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        metadata = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or stat.S_IMODE(metadata.st_mode) != 0o600
+            or metadata.st_nlink != 1
+            or metadata.st_uid != os.geteuid()
+        ):
+            raise ValueError("receipt MAC key must be private and regular")
+        secret = stream.read(33)
+        if not secret:
+            secret = secrets.token_bytes(32)
+            stream.write(secret)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if len(secret) != 32:
+            raise ValueError("invalid receipt MAC key file")
+    return hmac.digest(secret, domain, "sha256")
+
+
 class NotesService:
     def __init__(
         self,
@@ -107,6 +147,7 @@ class NotesService:
         self.research = research_store
         self.auth_config = auth_config
         self.clock = normalize_clock(clock)
+        self._receipt_mac_key = _receipt_mac_key(kb_store, auth_config)
 
     def current_member(self, member, *, writing=False):
         owner = (
@@ -147,7 +188,9 @@ class NotesService:
                 if separator and (name in names or name.lower().endswith("_session")):
                     sessions.append(part)
         authorization = request.headers.get("authorization")
-        if len(sessions) > 1 or (authorization is not None and sessions):
+        if len(sessions) > 1 or (
+            authorization is not None and any(request.headers.getlist("cookie"))
+        ):
             raise NotesError(400, "invalid_request")
         if authorization is not None:
             if session_only:
@@ -608,10 +651,11 @@ class NotesService:
             self.current_member(member, writing=event["operation"] == "upsert")
         # Bind only request semantics. Authentication key rotation and fresh
         # nonce/timestamp/signature fields must not change a durable receipt.
-        digest = _hash(
+        digest = _mac(
+            self._receipt_mac_key,
             json_bytes([integration.method, integration.path_and_query, integration.integration_id])
             + b"\n"
-            + raw_body
+            + raw_body,
         )
         idem_digest = _hash(integration.idempotency_key)
         # Reserve the integration-wide key first. A received intent is retried;
@@ -704,6 +748,63 @@ class NotesService:
             )
         return response
 
+    def _reconcile_cold_archived_notes(self, db, owner):
+        """Publish each archival transition once, under the owner's writer lock."""
+        for row in db.execute("SELECT * FROM highlight_notes WHERE deleted_at IS NULL").fetchall():
+            record = self._record(db, row["source_app"], row["external_note_id"])
+            if record is None or record.get("archivalRedactionSynced"):
+                continue
+            reports = self._reports(db, {}, record)
+            if row["report_id"]:
+                reports.add(row["report_id"])
+            if not reports:
+                continue
+            archived = bool(row["source_archived"])
+            for rid in reports:
+                state = self.report_state(owner, rid, db)
+                archived |= state["archived"]
+            try:
+                _, source_archived = self.kb._source(db, row["source_id"], self.clock())
+                archived |= source_archived
+            except SourceDeletedError:
+                continue
+            if not archived:
+                continue
+            stamp = max(
+                (iso_time(self.clock()), record["createdAt"], record["updatedAt"]),
+                key=datetime_parts,
+            )
+            version = max(record["version"], row["version"]) + 1
+            if (
+                not (row["note_markdown"] or "")
+                .strip()
+                .strip(
+                    "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+                )
+            ):
+                self.kb.delete_highlight_note(
+                    owner, row["note_id"], version=version, now=self.clock()
+                )
+                record.update(operation="delete", deletedAt=stamp, indexState="deleted")
+            else:
+                db.execute(
+                    "UPDATE highlight_notes SET highlight_text='',source_archived=1,version=?,updated_at=? WHERE note_id=?",
+                    (version, self.clock(), row["note_id"]),
+                )
+                self.kb._delete_nodes(
+                    db,
+                    [
+                        node[0]
+                        for node in db.execute(
+                            "SELECT node_id FROM kb_nodes WHERE note_id=? AND retention_class='source_excerpt'",
+                            (row["note_id"],),
+                        )
+                    ],
+                )
+                self.kb._bump(db)
+            record.update(version=version, updatedAt=stamp, archivalRedactionSynced=True, digest="")
+            self._save_record(db, record)
+
     def _view(self, db, owner, record):
         if record["operation"] == "delete":
             return {
@@ -748,6 +849,8 @@ class NotesService:
             return None
         event = json.loads(metadata[0])
         event.update(
+            version=record["version"],
+            updatedAt=record["updatedAt"],
             highlightText="" if archived else row["highlight_text"],
             noteMarkdown=row["note_markdown"],
             noteId=record["noteId"],
@@ -758,16 +861,17 @@ class NotesService:
     def get_item(self, member, source, external):
         self.current_member(member)
         with self.kb.transaction(member["user_id"]) as db:
+            self._reconcile_cold_archived_notes(db, member["user_id"])
             record = self._record(db, source, external)
             result = (
                 self._view(db, member["user_id"], record)
                 if record and record["operation"] != "delete"
                 else None
             )
-            if result is None:
-                raise NotesError(404, "not_found")
             self.current_member(member)
-            return result
+        if result is None:
+            raise NotesError(404, "not_found")
+        return result
 
     def _cursor(self, db, context, offset):
         payload = json_bytes(
@@ -832,6 +936,7 @@ class NotesService:
         self.current_member(member)
         self.check_project(owner, project)
         with self.kb.transaction(owner) as db:
+            self._reconcile_cold_archived_notes(db, owner)
             if report:
                 self.report_state(owner, report, db)
             for deleted in db.execute(
@@ -875,7 +980,9 @@ class NotesService:
                 return {
                     "identity": {"kind": "workbench_user_id", "value": owner},
                     "events": [
-                        {k: v for k, v in item.items() if k not in {"noteId", "indexState"}}
+                        validate_note_event(
+                            {k: v for k, v in item.items() if k not in {"noteId", "indexState"}}
+                        )
                         for _, item in page
                     ],
                     "nextCursor": checkpoint,

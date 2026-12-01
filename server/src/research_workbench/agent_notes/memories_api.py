@@ -115,6 +115,76 @@ class MemoriesService:
             "hasMore": len(items) > limit,
         }
 
+    def _erase_memory(self, db, owner, memory_id):
+        # Resolve the entire provenance closure before removing any edge. Both
+        # source keys and external source identities may name the same source.
+        identities = {memory_id, "memory:" + memory_id}
+        memories = {memory_id}
+        sources = db.execute("SELECT * FROM kb_sources").fetchall()
+        refs = db.execute("SELECT * FROM agent_source_refs").fetchall()
+        while True:
+            previous = (len(identities), len(memories))
+            for source in sources:
+                if source["source_key"] in identities or source["source_id"] in identities:
+                    identities.update((source["source_key"], source["source_id"]))
+            for ref in refs:
+                if ref["source_id"] not in identities:
+                    continue
+                if ref["target_type"] == "source":
+                    identities.add(ref["target_id"])
+                elif ref["target_type"] == "memory":
+                    memories.add(ref["target_id"])
+                    identities.update((ref["target_id"], "memory:" + ref["target_id"]))
+            if previous == (len(identities), len(memories)):
+                break
+        nodes = {
+            row["node_id"]
+            for row in db.execute("SELECT node_id,source_id,memory_id FROM kb_nodes")
+            if row["source_id"] in identities or row["memory_id"] in memories
+        }
+        nodes.update(
+            ref["target_id"]
+            for ref in refs
+            if ref["source_id"] in identities and ref["target_type"] == "node"
+        )
+        now = self.notes.clock()
+        for identity in memories:
+            self.kb._undo_memory(db, identity, now)
+        self.kb._delete_nodes(db, nodes)
+        # Notes can also reference derived sources; preserve their wire tombstone
+        # before removing the row holding its foreign key to the erased source.
+        for note in db.execute("SELECT * FROM highlight_notes").fetchall():
+            if note["source_id"] in identities:
+                self.kb.delete_highlight_note(
+                    owner, note["note_id"], version=note["version"] + 1, now=now
+                )
+                self.notes._record(db, note["source_app"], note["external_note_id"])
+                db.execute("DELETE FROM highlight_notes WHERE note_id=?", (note["note_id"],))
+        for source in sources:
+            if source["source_key"] not in identities:
+                continue
+            tombstone_ids = {source["source_id"]}
+            if source["source_type"] != "memory":
+                tombstone_ids.add(source["source_key"])
+            for identity in tombstone_ids:
+                db.execute(
+                    "INSERT INTO kb_tombstones VALUES(?,?,1,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET permanently_blocked=1",
+                    (source["source_type"], identity, now),
+                )
+        for identity in identities:
+            db.execute(
+                "DELETE FROM agent_source_refs WHERE source_id=? OR (target_type='source' AND target_id=?)",
+                (identity, identity),
+            )
+        for identity in identities:
+            db.execute("DELETE FROM kb_sources WHERE source_key=?", (identity,))
+            db.execute(
+                "UPDATE kb_ingest_outbox SET state='cancelled',error_code='source_deleted' WHERE source_id=? AND state IN ('pending','running')",
+                (identity,),
+            )
+        self.kb._bump(db, generation=True)
+        db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts) VALUES('rebuild')")
+
     def transition(self, member, memory_id, action):
         owner = member["user_id"]
         self.notes.current_member(member)
@@ -140,9 +210,9 @@ class MemoriesService:
                 else:
                     # agent_memories CHECK permits proposed/committed/retracted.
                     # Rejection uses the same permanent erasure as owner undo.
-                    self.kb.undo_memory(owner, memory_id)
+                    self._erase_memory(db, owner, memory_id)
             else:
-                self.kb.undo_memory(owner, memory_id)
+                self._erase_memory(db, owner, memory_id)
             self.notes.current_member(member, writing=action == "confirm")
             return self._payload(self._memory(db, memory_id))
 

@@ -576,7 +576,11 @@ class AuthService:
                     503, "github_unavailable", "GitHub 身份查询失败，请稍后重试。"
                 ) from None
             token = await asyncio.to_thread(
-                self.store.invitation, member.user_id, identity, self.config.invitation_seconds
+                self.store.invitation,
+                member.user_id,
+                identity,
+                self.config.invitation_seconds,
+                actor_authz_version=member.authz_version,
             )
             return {
                 "identity": identity.public(),
@@ -590,7 +594,11 @@ class AuthService:
             return {
                 "member": (
                     await asyncio.to_thread(
-                        self.store.admit, member.user_id, body.confirmation_token, self.config
+                        self.store.admit,
+                        member.user_id,
+                        body.confirmation_token,
+                        self.config,
+                        actor_authz_version=member.authz_version,
                     )
                 ).public()
             }
@@ -606,7 +614,11 @@ class AuthService:
             return {
                 "member": (
                     await asyncio.to_thread(
-                        self.store.update_member, member.user_id, user_id, changes
+                        self.store.update_member,
+                        member.user_id,
+                        user_id,
+                        changes,
+                        actor_authz_version=member.authz_version,
                     )
                 ).public()
             }

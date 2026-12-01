@@ -18,20 +18,23 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import replace
-from itertools import count
+from itertools import combinations, count
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from urllib.parse import parse_qs, unquote, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException
 
 from research_workbench import security as boundary_module
 from research_workbench.agent_notes import NotesError, NotesService, build_agent_notes_router
+from research_workbench.agent_notes.validation import validate_note_event
 from research_workbench.agent_storage import (
     ALL_RBAC_ROLES,
     EXPECTED_WEBSITE_V4_TABLES,
@@ -40,20 +43,22 @@ from research_workbench.agent_storage import (
     UserKBStore,
     migrate_control_plane_to_v4,
 )
+from research_workbench.agent_storage.cold_retention import apply_report_cold_archive
 from research_workbench.archive_contract import (
     ARCHIVE_SCHEMA_VERSION,
     EXPECTED_WEBSITE_TABLES,
+    WORKSPACE_TABLES,
     ArchiveMigrationRequired,
     require_archive_schema,
 )
 from research_workbench.auth import AuthConfig, AuthError, AuthService, AuthStore, CurrentMember
 from research_workbench.auth.local_admin import manage_local_admin
 from research_workbench.auth.models import GitHubIdentity
-from research_workbench.auth.security import csrf_token, fingerprint
+from research_workbench.auth.security import AuthSecurityMiddleware, csrf_token, fingerprint
 from research_workbench.auth.service import require_agent_member, require_member, require_role
 from research_workbench.config import WorkbenchConfig
 from research_workbench.research.schema import CATALOG_SCHEMA, DELIVERY_SCHEMA, SCHEMA
-from research_workbench.security import RequestBoundary
+from research_workbench.security import RequestBoundary, error_response
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -1103,7 +1108,11 @@ def test_missing_notes_origin_only_allows_bearer_without_any_cookie(api, credent
         # Even an unrelated Cookie removes the RequestBoundary origin exception.
         headers.update(Authorization="Bearer " + pat, Cookie="unrelated=present")
     response = api.client.put(item_path(), json=note_event(), headers=headers)
-    assert_error(response, 403, "origin_rejected")
+    assert_error(
+        response,
+        400 if credential == "bearer-and-cookie" else 403,
+        "invalid_request" if credential == "bearer-and-cookie" else "origin_rejected",
+    )
 
 
 @pytest.mark.parametrize("credential", ["session", "bearer"])
@@ -2151,6 +2160,7 @@ def test_rotated_receipt_replays_after_store_and_router_restart(api):
                 member_dependency=require_agent_member,
                 control_store=ControlPlaneStore(api.path, clock=api.clock),
                 kb_store=kb,
+                auth_config=api.config,
                 integration_secret_resolver=api.resolve_secret,
                 clock=api.clock,
             )
@@ -2192,7 +2202,7 @@ def test_every_notes_boundary_rejection_uses_contract_envelope(api, path, reject
     headers = []
     if rejection == "host":
         headers = [("Host", "foreign.example")]
-        status, code = 400, "invalid_request"
+        status, code = 400, "invalid_host"
     elif rejection == "origin":
         headers = [("Origin", "https://foreign.example")]
         status, code = 403, "origin_rejected"
@@ -2358,3 +2368,522 @@ def test_concurrent_admin_demotion_and_disable_leave_one_active_admin(api):
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.parametrize("version", [3, 4])
+def test_bootstrap_marker_survives_demote_and_90_day_audit_prune(database_factory, version):
+    path = database_factory(version)
+    store = AuthStore(path, clock=lambda: NOW)
+    config = AuthConfig(ORIGIN, "test", secrets.token_urlsafe(32), bootstrap_github_id=101)
+    store.bootstrap_admin(config)
+    local = manage_local_admin(path.parent, "keeper", password_out=path.parent / "password")
+    with store.connection() as db:
+        owner = db.execute("SELECT user_id FROM wb_auth_members WHERE github_id=101").fetchone()[0]
+    if version == 4:
+        store.update_member(local["userId"], owner, {"role": "researcher"})
+    else:
+        with store.transaction() as db:
+            db.execute("UPDATE wb_auth_members SET is_admin=0 WHERE user_id=?", (owner,))
+    before = store.require_active_member(owner)
+    with store.transaction() as db:
+        db.execute("DELETE FROM wb_auth_audit WHERE action='administrator.bootstrap'")
+    with pytest.raises(ValueError, match="conflicts"):
+        store.bootstrap_admin(config)
+    assert store.require_active_member(owner) == before
+    if version == 4:
+        with store.connection() as db:
+            assert db.execute(
+                "SELECT value FROM wb_runtime_meta WHERE key='bootstrap_github_id'"
+            ).fetchone() == ("101",)
+
+
+@pytest.mark.parametrize("legacy", ["admin", "demoted", "audit-only"])
+def test_bootstrap_permanent_marker_backfills_legacy_state(database_factory, legacy):
+    path = database_factory()
+    store = AuthStore(path)
+    config = AuthConfig(ORIGIN, "test", secrets.token_urlsafe(32), bootstrap_github_id=101)
+    store.bootstrap_admin(config)
+    with store.transaction() as db:
+        db.execute("DELETE FROM wb_runtime_meta WHERE key='bootstrap_github_id'")
+        if legacy == "demoted":
+            db.execute("UPDATE wb_auth_members SET is_admin=0,role='researcher',authz_version=2")
+            db.execute("DELETE FROM wb_auth_audit")
+        elif legacy == "audit-only":
+            db.execute("DELETE FROM wb_auth_members")
+    if legacy == "admin":
+        store.bootstrap_admin(config)
+    else:
+        with pytest.raises(ValueError):
+            store.bootstrap_admin(config)
+    with store.connection() as db:
+        assert db.execute(
+            "SELECT value FROM wb_runtime_meta WHERE key='bootstrap_github_id'"
+        ).fetchone() == ("101",)
+        assert db.execute("SELECT count(*) FROM wb_auth_members WHERE is_admin=1").fetchone()[
+            0
+        ] == int(legacy == "admin")
+
+
+def _workspace_tables(path, tables=WORKSPACE_TABLES, versions=(1,)):
+    with closing(sqlite3.connect(path)) as db:
+        for table in sorted(tables):
+            db.execute(
+                f"CREATE TABLE {table}(version INTEGER)"
+                if table == "wb_workspace_meta"
+                else f"CREATE TABLE {table}(id TEXT)"
+            )
+        if "wb_workspace_meta" in tables:
+            db.executemany("INSERT INTO wb_workspace_meta VALUES(?)", [(v,) for v in versions])
+        db.commit()
+
+
+@pytest.mark.parametrize("version", [1, 3, 4])
+@pytest.mark.parametrize("workspace", [False, True])
+def test_archive_gate_exact_legacy_and_workspace_sets(database_factory, version, workspace):
+    path = database_factory(version)
+    if workspace:
+        _workspace_tables(path)
+    with closing(sqlite3.connect(path)) as db:
+        expected = {1: 19, 3: 20, 4: 32}[version] + (4 if workspace else 0)
+        assert (
+            db.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+            == expected
+        )
+    before = path.read_bytes()
+    assert require_archive_schema(path, website=True) == 3
+    assert path.read_bytes() == before
+    if workspace:
+        receipt = manage_local_admin(
+            path.parent, "workspace-admin", password_out=path.parent / "password"
+        )
+        assert receipt["isAdmin"]
+
+
+@pytest.mark.parametrize("version", [3, 4])
+@pytest.mark.parametrize(
+    "subset", [part for size in (1, 2, 3) for part in combinations(sorted(WORKSPACE_TABLES), size)]
+)
+def test_archive_and_local_admin_reject_every_partial_workspace(database_factory, version, subset):
+    path = database_factory(version)
+    _workspace_tables(path, subset)
+    before = path.read_bytes()
+    with pytest.raises(ArchiveMigrationRequired):
+        require_archive_schema(path, website=True)
+    with pytest.raises(ValueError):
+        manage_local_admin(path.parent, "rejected", password_out=path.parent / "password")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("version", [3, 4])
+@pytest.mark.parametrize("versions", [(), (0,), (2,), (1, 1), (1, 2)])
+def test_archive_and_local_admin_reject_invalid_workspace_version(
+    database_factory, version, versions
+):
+    path = database_factory(version)
+    _workspace_tables(path, versions=versions)
+    with pytest.raises(ArchiveMigrationRequired):
+        require_archive_schema(path, website=True)
+    with pytest.raises(ValueError):
+        manage_local_admin(path.parent, "rejected", password_out=path.parent / "password")
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "CREATE TABLE wb_unknown(id TEXT)",
+        "DROP INDEX wb_agent_usage_day",
+        "ALTER TABLE wb_agent_meta DROP COLUMN updated_at",
+        "UPDATE wb_auth_schema SET version=2",
+        "PRAGMA ignore_check_constraints=ON; UPDATE wb_auth_members SET authz_version=0",
+        "UPDATE wb_auth_members SET role='viewer' WHERE is_admin=1",
+        "INSERT INTO wb_auth_sessions(token_hash,user_id,created_at,last_seen_at,expires_at,authz_version) VALUES('hash','missing',1,1,2,1)",
+    ],
+)
+def test_workspace_v4_runs_full_structure_and_data_verification(database_factory, tamper):
+    path = database_factory()
+    _seed_members(path, 4)
+    _workspace_tables(path)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(tamper)
+        db.commit()
+    with pytest.raises(ArchiveMigrationRequired):
+        require_archive_schema(path, website=True)
+
+
+@pytest.mark.parametrize("action", ["undo", "delete"])
+@pytest.mark.parametrize("hops", [1, 2])
+def test_memory_erases_full_derived_provenance_and_fts_bytes(api, action, hops):
+    session = api.kb.create_session(OWNER)
+    residue = "derivederaseresidue"
+    memory = api.kb.propose_memory(OWNER, session, residue)
+    assert api.request("POST", f"{MEMORIES_PATH}/{memory}/confirm").status_code == 200
+    source = "memory:" + memory
+    derived = []
+    for hop in range(hops):
+        key = f"derived-key-{hop}"
+        identity = f"derived-identity-{hop}"
+        api.kb.upsert_kb_source(
+            OWNER, identity, source_key=key, source_type="derived", source_refs=[source]
+        )
+        api.kb.upsert_kb_node(
+            OWNER, f"derived-node-{hop}", source_key=key, source_version=1, body=residue
+        )
+        derived.append((key, identity))
+        source = key
+    api.kb.upsert_kb_source(OWNER, "unrelated", source_type="derived")
+    api.kb.upsert_kb_node(
+        OWNER,
+        "direct-reference",
+        source_key="unrelated",
+        source_version=1,
+        source_refs=[source],
+        body=residue,
+    )
+    child = api.kb.propose_memory(OWNER, session, residue, source_ids=[source])
+    assert api.request("POST", f"{MEMORIES_PATH}/{child}/confirm").status_code == 200
+    with api.kb.connection(OWNER) as db:
+        assert any(
+            residue.encode() in bytes(row[0])
+            for row in db.execute("SELECT block FROM kb_nodes_fts_data")
+        )
+    response = api.request(
+        "POST" if action == "undo" else "DELETE",
+        f"{MEMORIES_PATH}/{memory}" + ("/undo" if action == "undo" else ""),
+    )
+    assert response.status_code == 200
+    _assert_memory_erased(api, memory, residue.encode())
+    assert api.kb.verify_fts_integrity(OWNER)
+    with api.kb.connection(OWNER) as db:
+        assert not any(residue in row[0] for row in db.execute("SELECT body FROM kb_nodes"))
+        assert db.execute(
+            "SELECT body,state FROM agent_memories WHERE memory_id=?", (child,)
+        ).fetchone()[:] == ("", "retracted")
+        for key, identity in derived:
+            assert (
+                db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone() is None
+            )
+            assert (
+                db.execute(
+                    "SELECT 1 FROM agent_source_refs WHERE source_id=? OR target_id=?", (key, key)
+                ).fetchone()
+                is None
+            )
+            assert (
+                db.execute(
+                    "SELECT permanently_blocked FROM kb_tombstones WHERE source_type='derived' AND source_id=?",
+                    (identity,),
+                ).fetchone()[0]
+                == 1
+            )
+    for key, identity in derived:
+        for retry_key in (key, "recreated-" + key):
+            with pytest.raises(SourceDeletedError):
+                api.kb.upsert_kb_source(
+                    OWNER, identity, source_key=retry_key, source_type="derived", source_version=99
+                )
+    assert_error(api.request("POST", f"{MEMORIES_PATH}/{memory}/confirm"), 409, "state_conflict")
+
+
+def test_admin_epoch_changed_after_authentication_before_write_is_rejected(api, monkeypatch):
+    headers = api.headers(ADMIN)
+    arrived, resume = Event(), Event()
+    original = api.store.update_member
+
+    def paused(*args, **kwargs):
+        arrived.set()
+        assert resume.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(api.store, "update_member", paused)
+    before = api.store.require_active_member(OWNER)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(
+            api.client.patch,
+            f"/api/admin/members/{OWNER}",
+            json={"role": "viewer"},
+            headers=headers,
+        )
+        try:
+            assert arrived.wait(10)
+            api.control.bump_authz_version(ADMIN)
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+    assert_error(response, 401, "authz_stale", notes=False)
+    assert api.store.require_active_member(OWNER) == before
+
+
+@pytest.mark.parametrize("operation", ["invitation", "admit", "update_member"])
+def test_all_admin_writes_recheck_actor_epoch_inside_transaction(api, operation):
+    token = api.store.invitation(ADMIN, GitHubIdentity(9001, "candidate"), 300)
+    api.control.bump_authz_version(ADMIN)
+    with api.store.connection() as db:
+        before = list(db.iterdump())
+    args = {
+        "invitation": (ADMIN, GitHubIdentity(9002, "another"), 300),
+        "admit": (ADMIN, token, api.config),
+        "update_member": (ADMIN, OWNER, {"role": "viewer"}),
+    }[operation]
+    with pytest.raises(AuthError) as error:
+        getattr(api.store, operation)(*args, actor_authz_version=1)
+    assert error.value.status_code == 401 and error.value.detail["code"] == "authz_stale"
+    with api.store.connection() as db:
+        assert list(db.iterdump()) == before
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_receipt_mac_is_private_and_persistent_across_rotation_restart(api, configured):
+    config = api.config if configured else None
+
+    def application(kb):
+        app = FastAPI()
+        app.include_router(
+            build_agent_notes_router(
+                member_dependency=require_agent_member,
+                control_store=api.control,
+                kb_store=kb,
+                auth_config=config,
+                integration_secret_resolver=api.resolve_secret,
+                clock=api.clock,
+            )
+        )
+        return app
+
+    raw = json_bytes(batch_payload())
+    idem = "mac-restart"
+    with TestClient(application(api.kb), base_url=ORIGIN) as client:
+        first = client.post(BATCH_PATH, content=raw, headers=api.signed_headers(raw, key=idem))
+        assert first.status_code == 200
+        with api.control.connection() as db:
+            stored = db.execute("SELECT body_digest FROM wb_integration_receipts").fetchone()[0]
+        assert (
+            stored
+            != hashlib.sha256(
+                json_bytes(["POST", BATCH_PATH, INTEGRATION]) + b"\n" + raw
+            ).hexdigest()
+        )
+        del api.keys["v1"]
+        rotated = client.post(
+            BATCH_PATH, content=raw, headers=api.signed_headers(raw, key=idem, key_id="v2")
+        )
+        assert rotated.status_code == 200 and rotated.content == first.content
+    key_file = api.kb.data_dir / ".notes-receipt-mac.key"
+    if not configured:
+        assert key_file.stat().st_mode & 0o777 == 0o600
+        assert key_file.stat().st_size == 32
+    kb = UserKBStore(api.path.parent, clock=api.clock)
+    try:
+        with TestClient(application(kb), base_url=ORIGIN) as client:
+            replay = client.post(
+                BATCH_PATH, content=raw, headers=api.signed_headers(raw, key=idem, key_id="v2")
+            )
+            assert replay.status_code == 200 and replay.content == first.content
+            changed = raw + b" "
+            assert_error(
+                client.post(
+                    BATCH_PATH,
+                    content=changed,
+                    headers=api.signed_headers(changed, key=idem, key_id="v2"),
+                ),
+                409,
+                "idempotency_conflict",
+            )
+    finally:
+        kb.pool.close_all()
+
+
+def test_percent_note_identity_round_trips_all_item_methods(api):
+    assert api.batch([note_event("percent%note")]).status_code == 200
+    pat = api.issue_pat()["token"]
+    path = item_path("percent%25note")
+    assert api.request("GET", path, pat=pat).status_code == 200
+    assert (
+        api.request(
+            "PUT",
+            path,
+            pat=pat,
+            json=note_event("percent%note", 2),
+            headers={"Idempotency-Key": "percent-update"},
+        ).status_code
+        == 200
+    )
+    assert (
+        api.request(
+            "DELETE",
+            path,
+            pat=pat,
+            headers={"Idempotency-Key": "percent-delete", "X-Note-Version": "3"},
+        ).status_code
+        == 200
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ITEMS_PATH + "/bad%2fsegment",
+        ITEMS_PATH + "/bad%5csegment",
+        ITEMS_PATH + "/bad%00segment",
+        ITEMS_PATH + "/..",
+        ITEMS_PATH + "/.",
+        ITEMS_PATH + "/%2e%2e",
+        ITEMS_PATH + "/bad%xy",
+        ITEMS_PATH + "/bad%",
+        ITEMS_PATH + "/bad%0a",
+        "/api/probe/%25",
+        "/assets/%25",
+        "/api/notes/v1/%25",
+    ],
+)
+def test_percent_exception_keeps_other_boundary_rejections(api, path):
+    response = api.raw("GET", path)
+    assert_error(response, 404, "not_found", notes=path.startswith("/api/notes/"))
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/notes//v1/items", "/api/notes/v1/../items", "/api/integrations/notes//v1/events:batch"],
+)
+def test_noncanonical_notes_envelope_with_both_production_middlewares(api, path):
+    app = _production_notes_app(api)
+    response = asyncio.run(asgi_request(app, "GET", path))
+    assert_error(response, 404, "not_found")
+
+
+def _production_notes_app(api):
+    app = FastAPI()
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request, error):
+        return error_response(
+            error.status_code,
+            "not_found" if error.status_code == 404 else "request_rejected",
+            "Request rejected",
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, error):
+        return error_response(422, "invalid_input", "Invalid input")
+
+    app.include_router(
+        build_agent_notes_router(
+            member_dependency=require_agent_member,
+            control_store=api.control,
+            kb_store=api.kb,
+            auth_config=api.config,
+            integration_secret_resolver=api.resolve_secret,
+            clock=api.clock,
+        )
+    )
+    app.add_middleware(AuthSecurityMiddleware, config=api.config)
+    app.add_middleware(
+        RequestBoundary, config=WorkbenchConfig(ORIGIN, api.path.parent, minimum_free_bytes=0)
+    )
+    return app
+
+
+def test_uppercase_notes_host_rejected_before_auth_middleware(api):
+    with TestClient(_production_notes_app(api), base_url=ORIGIN) as client:
+        assert_error(
+            client.get(ITEMS_PATH, headers={"Host": urlsplit(ORIGIN).netloc.upper()}),
+            400,
+            "invalid_host",
+        )
+
+
+@pytest.mark.parametrize("boundary", [False, True])
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE"])
+def test_any_cookie_header_rejects_pat_even_with_unrelated_cookie(api, boundary, method):
+    pat = api.issue_pat()["token"]
+    headers = {
+        "Authorization": "Bearer " + pat,
+        "Cookie": "unrelated=present",
+        "Origin": ORIGIN,
+        "Idempotency-Key": "mixed-credentials",
+        "X-Note-Version": "2",
+    }
+    if boundary:
+        app = api.app
+    else:
+        app = FastAPI()
+        app.include_router(
+            build_agent_notes_router(
+                member_dependency=require_agent_member,
+                control_store=api.control,
+                kb_store=api.kb,
+                auth_config=api.config,
+            )
+        )
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert_error(
+            client.request(
+                method,
+                item_path(),
+                headers=headers,
+                **({"json": note_event()} if method == "PUT" else {}),
+            ),
+            400,
+            "invalid_request",
+        )
+
+
+@pytest.mark.parametrize("markdown", ["My retained annotation", "", "   "])
+@pytest.mark.parametrize("sweep", [False, True])
+def test_cold_archive_advances_export_cursor_once_with_valid_events(api, markdown, sweep):
+    cutoff = NOW + 30 * 86400
+    target = api.report(cutoff=cutoff)
+    assert api.batch([note_event(target=target, noteMarkdown=markdown)]).status_code == 200
+    clock = [cutoff - 1]
+    service = NotesService(
+        member_dependency=require_agent_member,
+        control_store=api.control,
+        kb_store=api.kb,
+        auth_config=api.config,
+        clock=lambda: clock[0],
+    )
+    member = api.control.get_member_authz(OWNER)
+
+    def export(cursor=None):
+        result = service.list_items(
+            member, source=SOURCE_APP, tombstones=True, cursor=cursor, integration=INTEGRATION
+        )
+        for event in result["events"]:
+            assert validate_note_event(event) == event
+        return result
+
+    first = export()
+    assert len(first["events"]) == 1
+    clock[0] = cutoff
+    if sweep:
+        assert apply_report_cold_archive(api.kb, OWNER, REPORT, now=cutoff)
+    incremental = export(first["nextCursor"])
+    assert incremental["nextCursor"] != first["nextCursor"]
+    assert len(incremental["events"]) == 1
+    event = incremental["events"][0]
+    assert event["version"] == 2
+    if markdown.strip():
+        assert (
+            event["operation"] == "upsert"
+            and event["highlightText"] == ""
+            and event["noteMarkdown"] == markdown
+        )
+        assert service.get_item(member, SOURCE_APP, "note-one")["version"] == 2
+    else:
+        assert event["operation"] == "delete"
+        with pytest.raises(NotesError) as error:
+            service.get_item(member, SOURCE_APP, "note-one")
+        assert error.value.status_code == 404
+        with api.kb.connection(OWNER) as db:
+            assert (
+                db.execute(
+                    "SELECT permanently_blocked FROM kb_tombstones WHERE source_type='note'"
+                ).fetchone()[0]
+                == 1
+            )
+    assert export()["events"] == incremental["events"]
+    with api.kb.connection(OWNER) as db:
+        before = db.execute("SELECT change_seq FROM agent_kb_meta").fetchone()[0]
+    assert export(incremental["nextCursor"])["events"] == []
+    assert export()["events"] == incremental["events"]
+    with api.kb.connection(OWNER) as db:
+        assert db.execute("SELECT change_seq FROM agent_kb_meta").fetchone()[0] == before

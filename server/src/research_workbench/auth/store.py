@@ -266,54 +266,71 @@ class AuthStore:
         """Explicit stable ID only, once; never re-enable or repeat a prior bootstrap."""
         if not config.configured:
             raise AuthError(503, "auth_unavailable", "登录服务尚未配置完成，请联系管理员。")
+        conflict = None
         with self.transaction() as connection:
             admins = connection.execute(
                 "SELECT github_id FROM wb_auth_members WHERE is_admin=1 AND github_id IS NOT NULL"
             ).fetchall()
-            if admins:
-                if (config.bootstrap_github_id,) not in admins:
+            member = connection.execute(
+                "SELECT user_id FROM wb_auth_members WHERE github_id=?",
+                (config.bootstrap_github_id,),
+            ).fetchone()
+            if admins and (config.bootstrap_github_id,) not in admins and member is None:
+                raise ValueError("bootstrap GitHub ID does not match the initialized administrator")
+            v4 = _has_member_authz(connection)
+            marker = legacy = None
+            # Auth-only v3 initialization has a strict table/row preservation
+            # contract and already refuses to promote any existing member.
+            # Backfill its permanent identity when v4 is first bootstrapped.
+            if v4:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT)"
+                )
+                marker = connection.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='bootstrap_github_id'"
+                ).fetchone()
+                legacy = connection.execute(
+                    "SELECT 1 FROM wb_auth_audit WHERE action='administrator.bootstrap' LIMIT 1"
+                ).fetchone()
+                if marker and marker[0] != str(config.bootstrap_github_id):
                     raise ValueError(
                         "bootstrap GitHub ID does not match the initialized administrator"
                     )
+                if member or legacy:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO wb_runtime_meta VALUES('bootstrap_github_id',?)",
+                        (str(config.bootstrap_github_id),),
+                    )
+            if (config.bootstrap_github_id,) in admins:
                 return
-            v4 = _has_member_authz(connection)
-            member = connection.execute(
-                "SELECT user_id,status FROM wb_auth_members WHERE github_id=?",
-                (config.bootstrap_github_id,),
-            ).fetchone()
-            if member:
-                if (
-                    not v4
-                    or member[1] != "active"
-                    or connection.execute(
-                        "SELECT 1 FROM wb_auth_audit WHERE action='administrator.bootstrap' AND target_user_id=?",
-                        (member[0],),
-                    ).fetchone()
-                ):
-                    raise ValueError("bootstrap administrator conflicts with an existing member")
+            if member or legacy or marker:
+                conflict = "bootstrap administrator conflicts with an existing member"
+            else:
+                user_id = str(uuid4())
                 connection.execute(
-                    "UPDATE wb_auth_members SET role='admin',is_admin=1,authz_version=authz_version+1 WHERE user_id=?",
-                    (member[0],),
+                    "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at"
+                    + (",role,authz_version" if v4 else "")
+                    + ") VALUES (?,?,?,1,'active',?,?,?,NULL"
+                    + (",'admin',1" if v4 else "")
+                    + ")",
+                    (
+                        user_id,
+                        config.bootstrap_github_id,
+                        "",
+                        config.default_daily_generation_limit,
+                        config.default_active_job_limit,
+                        self.clock(),
+                    ),
                 )
-                self._audit(connection, None, "administrator.bootstrap", member[0])
-                return
-            user_id = str(uuid4())
-            connection.execute(
-                "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at"
-                + (",role,authz_version" if v4 else "")
-                + ") VALUES (?,?,?,1,'active',?,?,?,NULL"
-                + (",'admin',1" if v4 else "")
-                + ")",
-                (
-                    user_id,
-                    config.bootstrap_github_id,
-                    "",
-                    config.default_daily_generation_limit,
-                    config.default_active_job_limit,
-                    self.clock(),
-                ),
-            )
-            self._audit(connection, None, "administrator.bootstrap", user_id)
+                self._audit(connection, None, "administrator.bootstrap", user_id)
+                if v4:
+                    connection.execute(
+                        "INSERT INTO wb_runtime_meta VALUES('bootstrap_github_id',?)",
+                        (str(config.bootstrap_github_id),),
+                    )
+        if conflict:
+            # Refuse promotion after committing the permanent legacy marker.
+            raise ValueError(conflict)
 
     def require_active_member(self, user_id, *, connection=None):
         """Use the caller's write transaction for qualification AND current quota."""
@@ -330,9 +347,15 @@ class AuthStore:
             raise AuthError(403, "member_disabled", "账号已停用，请联系管理员。")
         return member
 
-    def _admin(self, connection, user_id):
+    def _admin(self, connection, user_id, actor_authz_version=None):
+        if actor_authz_version is not None and _has_member_authz(connection):
+            row = connection.execute(
+                "SELECT authz_version FROM wb_auth_members WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if row and row[0] != actor_authz_version:
+                raise AuthError(401, "authz_stale", "账号权限状态已变更，请重新登录。")
         member = self.require_active_member(user_id, connection=connection)
-        if not member.is_admin:
+        if not member.is_admin or member.role != "admin":
             raise AuthError(403, "admin_required", "此操作需要管理员权限。")
         return member
 
@@ -666,10 +689,10 @@ class AuthStore:
                 )
             self._audit(connection, row[0], "logout_all" if all_sessions else "logout", row[0])
 
-    def invitation(self, actor, identity, seconds):
+    def invitation(self, actor, identity, seconds, *, actor_authz_version=None):
         token = secrets.token_urlsafe(32)
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             connection.execute(
                 "DELETE FROM wb_auth_invitations WHERE expires_at<=?", (self.clock(),)
             )
@@ -685,9 +708,9 @@ class AuthStore:
             )
         return token
 
-    def admit(self, actor, token, config):
+    def admit(self, actor, token, config, *, actor_authz_version=None):
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             invitation = connection.execute(
                 "SELECT github_id,github_login FROM wb_auth_invitations WHERE token_hash=? AND actor_user_id=? AND expires_at>?",
                 (fingerprint(token), actor, self.clock()),
@@ -741,9 +764,9 @@ class AuthStore:
                 "next_offset": offset + limit if len(rows) > limit else None,
             }
 
-    def update_member(self, actor, user_id, changes):
+    def update_member(self, actor, user_id, changes, *, actor_authz_version=None):
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             row = connection.execute(
                 f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?",
                 (user_id,),

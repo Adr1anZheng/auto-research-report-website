@@ -5,6 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 from enum import Enum
+from urllib.parse import unquote
 from uuid import uuid4
 
 from starlette.responses import JSONResponse
@@ -47,13 +48,27 @@ class StaticCacheMarker:
 def canonicalize_request_path(scope):
     # ASGI path is already URL-decoded. Never unquote it again, or normalize '..' away.
     raw_path = scope.get("raw_path")
-    if isinstance(raw_path, bytes) and re.search(rb"%2f|%5c|%00", raw_path, re.I):
+    if isinstance(raw_path, bytes) and (
+        re.search(rb"%2f|%5c|%00", raw_path, re.I)
+        or re.search(rb"%(?![0-9a-f]{2})", raw_path, re.I)
+    ):
         return None
     path = scope.get("path", "")
+    # A percent sign is a valid Notes identity character only when its single
+    # wire segment is correctly encoded. Never decode the ASGI path twice.
+    literal_percent = (
+        isinstance(path, str)
+        and re.fullmatch(r"/api/notes/v1/items/[^/]+", path) is not None
+        and isinstance(raw_path, bytes)
+        and re.fullmatch(rb"/api/notes/v1/items/[^/]+", raw_path) is not None
+        and unquote(raw_path.decode("ascii", errors="replace")) == path
+        and b"%25" in raw_path.lower()
+    )
     if (
         not isinstance(path, str)
         or not path.startswith("/")
-        or any(ord(c) < 32 or ord(c) == 127 or c in "\\%" for c in path)
+        or any(ord(c) < 32 or ord(c) == 127 or c == "\\" for c in path)
+        or ("%" in path and not literal_percent)
         or any(part in {".", ".."} for part in path.split("/"))
     ):
         return None
@@ -119,7 +134,7 @@ class RequestBoundary:
         notes_path = re.sub(r"/+", "/", canonical_path or scope.get("path", ""))
         notes = any(
             notes_path == prefix or notes_path.startswith(prefix + "/")
-            for prefix in ("/api/integrations/notes/v1", "/api/notes/v1")
+            for prefix in ("/api/integrations/notes", "/api/notes")
         )
         agent_turn = scope["method"] == "POST" and bool(
             re.fullmatch(r"/api/agent/sessions/[^/]+/turns", canonical_path or "")
@@ -202,7 +217,6 @@ class RequestBoundary:
         async def reject(status, code, message):
             if notes:
                 code = {
-                    "invalid_host": "invalid_request",
                     "invalid_length": "invalid_request",
                     "request_timeout": "invalid_request",
                     "request_too_large": "payload_too_large",
@@ -217,11 +231,15 @@ class RequestBoundary:
             await response(scope, receive, safe_send)
 
         headers = scope.get("headers", [])
-        hosts = [v.decode("latin-1").lower() for k, v in headers if k == b"host"]
+        hosts = [
+            v.decode("latin-1") if notes else v.decode("latin-1").lower()
+            for k, v in headers
+            if k == b"host"
+        ]
         if hosts != [self.config.host]:
             await reject(400, "invalid_host", "请求入口无效。")
             return
-        if canonical_path is None:
+        if canonical_path is None or (notes and scope.get("path") != canonical_path):
             await reject(404, "not_found", "Content not found.")
             return
         origins = [v.decode("latin-1") for k, v in headers if k == b"origin"]
@@ -238,7 +256,10 @@ class RequestBoundary:
             return
         unsafe = scope["method"] not in {"GET", "HEAD", "OPTIONS"}
         authorizations = [v for k, v in headers if k == b"authorization"]
-        cookie_present = any(k == b"cookie" for k, _ in headers)
+        cookie_present = any(k == b"cookie" and v for k, v in headers)
+        if notes and authorizations and cookie_present:
+            await reject(400, "invalid_request", "Cookie and Authorization cannot be combined.")
+            return
         pat_without_cookie = (
             notes_items
             and len(authorizations) == 1
