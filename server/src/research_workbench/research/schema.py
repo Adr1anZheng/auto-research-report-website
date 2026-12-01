@@ -156,3 +156,29 @@ JOB_SELECT = (
  (SELECT group_concat(format) FROM wb_research_artifacts a WHERE a.report_id=r.report_id AND a.state='ready') AS report_formats
  FROM wb_research_jobs j LEFT JOIN wb_research_reports r ON r.report_id=j.report_id """
 )
+
+
+# Additive workspace schema; archive identity/policy remain v3.
+WORKSPACE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS wb_workspace_meta (version INTEGER NOT NULL);
+INSERT INTO wb_workspace_meta SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM wb_workspace_meta);
+CREATE TABLE IF NOT EXISTS wb_research_independent_roots (
+ owner_user_id TEXT PRIMARY KEY, study_id TEXT NOT NULL UNIQUE
+ REFERENCES wb_research_studies(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS wb_research_conversations (
+ id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL,
+ storage_study_id TEXT NOT NULL REFERENCES wb_research_studies(id) ON DELETE CASCADE,
+ project_id TEXT REFERENCES wb_research_studies(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+ UNIQUE(id,owner_user_id),
+ CHECK(project_id IS NULL OR project_id=storage_study_id)
+);
+CREATE INDEX IF NOT EXISTS wb_conversations_owner ON wb_research_conversations(owner_user_id,updated_at DESC,id DESC);
+-- Links survive natural job-history cleanup so archived reports keep their origin.
+CREATE TABLE IF NOT EXISTS wb_research_conversation_jobs (
+ job_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL
+ REFERENCES wb_research_conversations(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS wb_conversation_jobs ON wb_research_conversation_jobs(conversation_id,job_id);
+"""

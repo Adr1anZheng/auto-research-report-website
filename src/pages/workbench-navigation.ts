@@ -1,14 +1,17 @@
-import { privateLocation, validId } from "./workbench-api";
+import { validId } from "./workbench-api";
 export const adminLocation = "/research/admin";
 export const archivesLocation = "/research/archives";
 export const loginLocation = "/login";
 export const registerLocation = "/register";
 export type ResearchContext = { path: string; scrollY: number };
 export function researchPath(search = "") {
-  const params = new URLSearchParams(search);
-  const studies = params.getAll("study"), jobs = params.getAll("job");
-  if (studies.length > 1 || jobs.length > 1 || studies.some((v) => !validId(v)) || jobs.some((v) => !validId(v)) || (jobs.length && !studies.length)) return "/research";
-  return privateLocation(studies[0], jobs[0]);
+  const params = new URLSearchParams(search), studies = params.getAll("study"), conversations = params.getAll("conversation"), jobs = params.getAll("job");
+  const overview = params.getAll("view").length === 1 && params.get("view") === "reports";
+  if (studies.length > 1 || conversations.length > 1 || jobs.length > 1 || (studies.length > 0 && conversations.length > 0) ||
+    [...studies, ...conversations, ...jobs].some(id => !validId(id)) || (jobs.length && !studies.length && !conversations.length && !overview)) return "/research";
+  const next = new URLSearchParams();
+  if (studies[0]) next.set("study", studies[0]); if (conversations[0]) next.set("conversation", conversations[0]); if (jobs[0]) next.set("job", jobs[0]); if (overview) next.set("view", "reports");
+  return "/research" + (next.size ? "?" + next : "");
 }
 export function safeResearchContext(value: unknown): ResearchContext | undefined {
   if (!value || typeof value !== "object") return;

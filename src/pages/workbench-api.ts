@@ -11,6 +11,8 @@ export type Study = {
   id: string; name: string; description: string; createdAt: string; updatedAt: string;
   expiresAt?: string; reportCount: number; activeJobCount: number;
 };
+export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
+export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
 export type Job = ResearchJob & {
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
@@ -349,7 +351,7 @@ export class WorkbenchApi {
         // The website readiness middleware rejects this exact generation error
         // before acceptance. Other 5xx / missing receipts remain uncertain.
         const rejectedBeforeAcceptance = response.status === 503 && detail.code === "not_ready" && method === "POST"
-          && path.startsWith("/api/research/studies/") && (path.endsWith("/jobs") || path.endsWith("/retry"));
+          && (path.startsWith("/api/research/studies/") || path.startsWith("/api/research/conversations/")) && (path.endsWith("/jobs") || path.endsWith("/retry"));
         const error = new WorkbenchError(str(detail.message).slice(0, 500) || unavailable, str(detail.code) || "request_failed", response.status,
           write && response.status >= 500 && !rejectedBeforeAcceptance, str(detail.github_login) || undefined);
         if (path !== "/api/session" && (response.status === 401 || (response.status === 403 && (path.startsWith("/api/admin/") || /disabled|inactive|not_approved|not_admitted|not_allowed|membership/.test(error.code))))) {
@@ -447,6 +449,43 @@ export class WorkbenchApi {
     return { authenticated: true, member, csrf_token: data.csrf_token, expires_at: data.expires_at };
   }
   logout(all = false) { return this.request(`/api/session/${all ? "logout-all" : "logout"}`, "POST", {}); }
+  async conversations(offset = 0, search = "", signal?: AbortSignal) {
+    return parsePage(await this.request("/api/research/conversations?" + new URLSearchParams({ offset: String(offset), limit: "20", search }), "GET", undefined, undefined, signal), "conversations", parseConversation);
+  }
+  async conversation(id: string, signal?: AbortSignal) {
+    const result = parseConversation(await this.request("/api/research/conversations/" + identifier(id), "GET", undefined, undefined, signal));
+    if (result.id !== id) throw new WorkbenchError(unavailable, "invalid_response"); return result;
+  }
+  async createConversation(name: string, projectId: string | null, key: string) {
+    const raw = await this.request("/api/research/conversations", "POST", { name, projectId }, key);
+    try { const result = parseConversation(raw); if (result.projectId !== projectId) throw new WorkbenchError(unavailable, "invalid_response"); return result; } catch (failure) { throw submissionParseError(failure, true); }
+  }
+  async renameConversation(id: string, name: string) { return parseConversation(await this.request("/api/research/conversations/" + identifier(id), "PATCH", { name })); }
+  deleteConversation(id: string) { return this.request("/api/research/conversations/" + identifier(id), "DELETE"); }
+  async conversationJobs(id: string, offset = 0, signal?: AbortSignal) {
+    return parsePage(await this.request("/api/research/conversations/" + identifier(id) + "/jobs?" + new URLSearchParams({ offset: String(offset), limit: "20" }), "GET", undefined, undefined, signal), "jobs", parseConversationJob);
+  }
+  async conversationJob(id: string, job: string, signal?: AbortSignal) {
+    const result = parseConversationJob(await this.request("/api/research/conversations/" + identifier(id) + "/jobs/" + identifier(job), "GET", undefined, undefined, signal));
+    if (result.id !== job) throw new WorkbenchError(unavailable, "invalid_response"); return result;
+  }
+  async generateInConversation(id: string, query: string, days: number, key: string) {
+    const raw = await this.request("/api/research/conversations/" + identifier(id) + "/jobs", "POST", { query, days }, key);
+    try { return parseConversationJob(raw); } catch (failure) { throw submissionParseError(failure); }
+  }
+  async retryInConversation(id: string, job: string, key: string) {
+    const raw = await this.request("/api/research/conversations/" + identifier(id) + "/jobs/" + identifier(job) + "/retry", "POST", {}, key);
+    try { return parseConversationJob(raw); } catch (failure) { throw submissionParseError(failure); }
+  }
+  deleteConversationJob(id: string, job: string) { return this.request("/api/research/conversations/" + identifier(id) + "/jobs/" + identifier(job), "DELETE"); }
+  async ownerReports(cursor?: string, signal?: AbortSignal) {
+    const query = new URLSearchParams({ limit: "20" }); if (cursor) query.set("cursor", cursorValue(cursor)!);
+    return parseCursorPage(await this.request("/api/research/reports?" + query, "GET", undefined, undefined, signal), "reports", parseOwnerReport);
+  }
+  async ownerReport(id: string, signal?: AbortSignal) {
+    const result = parseOwnerReport(await this.request("/api/research/reports/" + identifier(id), "GET", undefined, undefined, signal));
+    if (result.id !== id) throw new WorkbenchError(unavailable, "invalid_response"); return result;
+  }
   async studies(offset = 0, search = "", signal?: AbortSignal) {
     return parsePage(await this.request(`/api/research/studies?${new URLSearchParams({ offset: String(offset), limit: "20", search })}`, "GET", undefined, undefined, signal), "studies", parseStudy);
   }
@@ -577,4 +616,36 @@ export function privateLocation(studyId?: string, jobId?: string) {
   if (studyId) params.set("study", identifier(studyId));
   if (jobId && studyId) params.set("job", identifier(jobId));
   return `/research${params.size ? `?${params}` : ""}`;
+}
+
+function parseConversationJob(value: unknown): Job {
+  const data = obj(value); return parseJob(data, identifier(data.studyId));
+}
+export function parseConversation(value: unknown): Conversation {
+  const data = obj(value), study = parseStudy(data);
+  if (data.projectId !== null && !validId(data.projectId)) throw new WorkbenchError(unavailable, "invalid_response");
+  if (!Number.isSafeInteger(data.requestCount) || data.requestCount < 0 || typeof data.legacy !== "boolean") throw new WorkbenchError(unavailable, "invalid_response");
+  const storageStudyId = identifier(data.storageStudyId), latestJob = data.latestJob == null ? undefined : parseConversationJob(data.latestJob);
+  if (latestJob && latestJob.studyId !== storageStudyId) throw new WorkbenchError(unavailable, "invalid_response");
+  return { ...study, projectId: data.projectId, storageStudyId, requestCount: data.requestCount, legacy: data.legacy, latestJob };
+}
+
+/** Existing report/retention UI, with its study-shaped calls scoped to one conversation. */
+export class ConversationWorkbenchApi extends WorkbenchApi {
+  constructor(private readonly source: WorkbenchApi) { super(); }
+  override study(id: string, signal?: AbortSignal) { return this.source.conversation(id, signal); }
+  override jobs(id: string, offset = 0, signal?: AbortSignal) { return this.source.conversationJobs(id, offset, signal); }
+  override job(id: string, job: string, signal?: AbortSignal) { return this.source.conversationJob(id, job, signal); }
+  override generate(id: string, query: string, days: number, key: string) { return this.source.generateInConversation(id, query, days, key); }
+  override retry(id: string, job: string, key: string) { return this.source.retryInConversation(id, job, key); }
+  override renameStudy(id: string, name: string) { return this.source.renameConversation(id, name); }
+  override deleteStudy(id: string) { return this.source.deleteConversation(id); }
+  override deleteJob(id: string, job: string) { return this.source.deleteConversationJob(id, job); }
+  override usage(signal?: AbortSignal) { return this.source.usage(signal); }
+  override report(study: string, job: string, format: "html" | "pdf" | "json", signal?: AbortSignal) { return this.source.report(study, job, format, signal); }
+  override deleteArchive(id: string) { return this.source.deleteArchive(id); }
+}
+
+function parseOwnerReport(value: unknown): OwnerReport {
+  const data = obj(value), createdAt = optionalDate(data.createdAt); return { ...parseConversationJob({ ...data, createdAt: createdAt ?? data.finishedAt }), createdAt: createdAt ?? "", projectId: optionalId(data.projectId), projectName: str(data.projectName) || undefined, conversationId: optionalId(data.conversationId), conversationName: str(data.conversationName) || undefined };
 }

@@ -40,7 +40,7 @@ def validate_fact(fact):
             "confirmations",
             "accounting",
         }
-        or fact["kind"] not in {"study", "job", "report"}
+        or fact["kind"] not in {"study", "job", "report", "conversation"}
         or fact["reason"] not in {"deleted", "expired"}
         or any(
             not isinstance(fact[k], str) or not 1 <= len(fact[k]) <= 200
