@@ -122,7 +122,7 @@ export const specDecProblems: SpecDecProblem[] = [
   {
     id:"sampling-correctness", title:"推测采样的输出正确性与生成约束",
     background:"标准推测解码允许草稿与目标模型的分布不同，但候选只有在符合验证规则时才能成为输出。贪心解码要求保持目标模型的确定性选择；随机解码则要求最终输出遵循目标模型的参考采样分布，而不是要求不同随机运行逐字相同。若基于已采样 token 重新筛选候选、修改词表支持或跨位置应用 grammar/禁用词约束，验证器必须使用实际提议与目标分布，不能把候选行视为相互独立的普通请求。否则，即使接受率较高、吞吐改善，也可能改变输出分布或违反生成约束。",
-    limitations:"标准线性推测采样的分布正确性已有明确算法与证明。Leviathan et al. 的 Algorithm 1 使用实际条件提议分布进行接受与残差纠正；Block Verification 在给定提议及固定长度条件下改变验证规则，仍保持目标分布并改善期望输出。两者为正确性分析提供成熟参照。\n\n扩展机制的关键是保持这些证明的前提。DSpark 的 Appendix A 说明事后候选筛选可能改变有效 proposal law；ForeSpark 在草稿生成之前控制预算，改变了决策时机，但其 greedy 性能结果不是随机正确性的直接证明。工程方面，vLLM #70590 针对跨位置生成约束修复候选行处理，作者用带禁用词的负对照检验约束违规；这类测试验证具体功能，不能代替分布证明。树拓扑、祖先 mask 和状态提交则在候选树及状态恢复问题中另行讨论。",
+    limitations:"标准线性推测采样的分布正确性已有明确算法与证明。Leviathan et al. 的 Algorithm 1 使用实际条件提议分布进行接受与残差纠正；Block Verification 在给定提议及固定长度条件下改变验证规则，仍保持目标分布并改善期望输出。两者为正确性分析提供成熟参照。\n\n扩展机制的关键是保持这些证明的前提。DSpark 的 Appendix A 说明事后候选筛选可能改变有效 proposal law；ForeSpark 在草稿生成之前控制预算，改变了决策时机，但其 greedy 性能结果不是随机正确性的直接证明。工程方面，vLLM #70590 补充 MRV2 状态化 logits processor 的文档、示例和 GPU 测试，说明候选行的条件上下文以及禁用词约束如何在投机模式中保持有效；该 PR 并非通用运行时修复，其测试也不能代替分布证明。树拓扑、祖先 mask 和状态提交则在候选树及状态恢复问题中另行讨论。",
     opportunity:"标准线性精确推测采样已有成熟解决方法，无需将其本身作为新的研究缺口。对于自适应筛选、块式或树式提议、约束生成等扩展，先确认实际条件 proposal law、目标采样规则及约束状态的对应关系，再采用小词表概率枚举、固定候选负对照、随机分布检验和多轮状态 oracle 分别验证。若现有规则已覆盖目标场景，应优先复用；只有明确证明或实验暴露缺口时才提出新验证算法。",
     evidence:[
       evidence("paper:Leviathan et al."),
@@ -317,7 +317,7 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "paper:Block Verification": "合法替代验证规则及其分布保证。",
     "paper:DSpark": "Appendix A 给出事后候选选择的采样偏差边界。",
     "paper:ForeSpark": "草稿前控制与草稿后筛选的决策时机区别。",
-    "vllm#70590": "跨位置约束生成的具体功能验证与负对照。"
+    "vllm#70590": "状态化 logits processor 的候选行语义、示例与 GPU 功能测试。"
   },
   "tree-verification": {
     "paper:ECHO": "统一批树中节点深度与宽度的组织。",
@@ -327,7 +327,7 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "paper:Block Verification": "固定候选条件下比较验证规则，而非混同拓扑收益。",
     "paper:JetSpec": "训练端生成分支条件候选以改善树覆盖。",
     "vllm-ascend#23808": "祖先闭合的动态节点预算及 eager fallback。",
-    "vllm#70590": "候选验证行还可能携带跨位置的采样约束。"
+    "vllm#70590": "候选验证行还可能携带跨位置的采样约束；该文档及测试说明其具体语义。"
   },
   "draft-alignment": {
     "paper:DSpark": "Markov 条件化改善块内后续候选。",
