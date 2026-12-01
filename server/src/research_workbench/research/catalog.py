@@ -134,7 +134,8 @@ class CatalogStoreMixin:
             return
         identity = fact["objectId"]
         row = conn.execute(
-            "SELECT owner_user_id,study_id FROM wb_research_reports WHERE report_id=?", (identity,)
+            "SELECT owner_user_id,study_id,report_version FROM wb_research_reports WHERE report_id=?",
+            (identity,),
         ).fetchone()
         if row and (
             row["owner_user_id"] != fact["ownerUserId"] or row["study_id"] != fact["studyId"]
@@ -156,7 +157,17 @@ class CatalogStoreMixin:
             (identity,),
         )
 
-        if fact.get("reason") != "expired":
+        if fact.get("reason") == "expired":
+            _enqueue_catalog_outbox(
+                conn,
+                fact["ownerUserId"],
+                identity,
+                row["report_version"] if row else 1,
+                self.clock(),
+                kind="source_expired",
+                event_key=f"source_expired:report:{identity}",
+            )
+        else:
             _enqueue_source_deleted_outbox(conn, fact["ownerUserId"], identity, self.clock())
 
     def _revoked(self, conn, report_id, study_id):

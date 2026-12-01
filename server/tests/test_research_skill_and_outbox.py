@@ -12,6 +12,7 @@ import sqlite3
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from dataclasses import replace
 from threading import Barrier, Event
 from types import SimpleNamespace
 from uuid import uuid4
@@ -20,6 +21,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from test_auth_v3_dual_migration import production_database
+from test_local_auth_and_migration import QuietDispatcher
 
 from research_workbench import agent_skills
 from research_workbench.agent_skills import (
@@ -39,9 +41,12 @@ from research_workbench.agent_storage import (
     migrate_control_plane_to_v4,
 )
 from research_workbench.agent_storage.control_schema import SAFE_ERROR_CODES
+from research_workbench.app import create_app
+from research_workbench.archive_backup import RECOVERY_GENERATION_BLOCK
 from research_workbench.archive_contract import ONLINE_REPORT_SECONDS
 from research_workbench.auth import AuthConfig, AuthStore
 from research_workbench.auth.security import cookie, csrf_token, fingerprint
+from research_workbench.config import WorkbenchConfig
 from research_workbench.engine_protocol import request_digest
 from research_workbench.research import ResearchConfig, ResearchStore, publication
 from research_workbench.research.errors import ResearchError
@@ -152,6 +157,7 @@ class World:
             self.bridge = ResearchSkillBridge(self.control, self.kb, self.research, clock=self.now)
             self.auth_config = AuthConfig(ORIGIN)
             self.app = FastAPI()
+            self.app.state.research_worker = QuietDispatcher()
 
             def member(request: Request):
                 secret = cookie(request, self.auth_config.cookie_prefix + "session")
@@ -215,15 +221,21 @@ class World:
         )
 
     @contextmanager
-    def client(self, owner=OWNER, *, token=None):
+    def client(self, owner=OWNER, *, token=None, lifespan=True):
         token = token or self.control.create_v4_session(owner, absolute_seconds=365 * 86400)
-        with TestClient(
-            self.app,
-            base_url=ORIGIN,
-            cookies={self.auth_config.cookie_prefix + "session": token},
-            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token(token)},
+        with closing(
+            TestClient(
+                self.app,
+                base_url=ORIGIN,
+                cookies={self.auth_config.cookie_prefix + "session": token},
+                headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_token(token)},
+            )
         ) as client:
-            yield client
+            if lifespan:
+                with client:
+                    yield client
+            else:
+                yield client
 
     def worker(self, **kwargs):
         return AgentOutboxWorker(self.control, self.kb, self.research, clock=self.now, **kwargs)
@@ -759,18 +771,19 @@ def test_standalone_draft_adds_no_turn_events_and_does_not_block_180day_archive(
     assert draft["createdAt"] == NOW
     assert env.private_rows(
         "SELECT last_active_at FROM agent_sessions WHERE session_id=?", (session,)
-    ) == [{"last_active_at": inactive_at}]
+    ) == [{"last_active_at": NOW}]
     assert env.private_rows(
         "SELECT state FROM agent_turns WHERE turn_id=?", (draft["turnId"],)
     ) == [{"state": "completed"}]
     assert env.private_rows("SELECT * FROM agent_turn_events") == []
-    env.clock[0] = NOW
-    assert archive_inactive_sessions(env.kb, OWNER, now=env.now()) == 1
+    assert archive_inactive_sessions(env.kb, OWNER, now=NOW) == 0
+    env.clock[0] = NOW + 180 * 86400
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.now()) == 2
     assert (
         env.private_rows("SELECT archived_at FROM agent_sessions WHERE session_id=?", (session,))[
             0
         ]["archived_at"]
-        == NOW
+        == env.now()
     )
     assert env.private_rows("SELECT * FROM agent_turn_events") == []
     assert_no_submission(env)
@@ -2278,7 +2291,6 @@ def test_expired_catalog_purge_preserves_user_content_and_explicit_delete_streng
         env.research._journal_fact(db, "report", identity, OWNER, env.study["id"], "expired")
     assert env.research.process_artifact_operations()["completed"] == 1
     assert env.rows("SELECT * FROM wb_research_reports") == []
-    env.event(identity, "source_expired")
     env.event(identity, "report_ready")
     assert worker.run_once()["acked"] == 2
     assert env.private_rows("SELECT state FROM kb_sources WHERE source_id=?", (identity,)) == [
@@ -2393,6 +2405,560 @@ def test_not_ready_resets_only_unaccepted_confirmation_and_keeps_key(env):
     )
     assert not accepted["reused"]
     assert env.research.usage(OWNER)["charged"] == 1
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ("logout", "unauthenticated"),
+        ("missing", "unauthenticated"),
+        ("owner", "unauthenticated"),
+        ("expired", "unauthenticated"),
+        ("zero_epoch", "authz_stale"),
+        ("different_epoch", "authz_stale"),
+    ],
+)
+def test_session_is_rechecked_in_quota_transaction_and_fresh_session_recovers(
+    env, monkeypatch, change, code
+):
+    token = env.control.create_v4_session(OWNER)
+    token_hash = fingerprint(token)
+    epoch = env.control.get_member_authz(OWNER)["authz_version"]
+    original = env.research._connection
+    changed = False
+
+    @contextmanager
+    def invalidate_before_quota_transaction(*, write=False):
+        nonlocal changed
+        if write and not changed:
+            changed = True
+            with env.control.transaction() as db:
+                if change == "missing":
+                    db.execute("DELETE FROM wb_auth_sessions WHERE token_hash=?", (token_hash,))
+                else:
+                    column, value = {
+                        "logout": ("revoked_at", env.now()),
+                        "owner": ("user_id", OTHER),
+                        "expired": ("expires_at", env.now()),
+                        "zero_epoch": ("authz_version", 0),
+                        "different_epoch": ("authz_version", epoch + 1),
+                    }[change]
+                    db.execute(
+                        f"UPDATE wb_auth_sessions SET {column}=? WHERE token_hash=?",
+                        (value, token_hash),
+                    )
+        with original(write=write) as db:
+            yield db
+
+    with env.client(token=token) as http:
+        draft = create_http_draft(env, http)
+        with monkeypatch.context() as patch:
+            patch.setattr(env.research, "_connection", invalidate_before_quota_transaction)
+            assert_error(confirm_http(http, draft), 401, code)
+    assert changed and env.control.get_member_authz(OWNER)["authz_version"] == epoch
+    assert_no_submission(env)
+    if change == "logout":
+        assert env.rows(
+            "SELECT revoked_at,authz_version FROM wb_auth_sessions WHERE token_hash=?",
+            (token_hash,),
+        ) == [{"revoked_at": NOW, "authz_version": epoch}]
+    with env.client() as fresh:
+        recovered = fresh.get(call_url(draft)).json()
+        assert recovered["status"] == "pending_confirmation"
+        assert recovered["researchIdempotencyKey"] == draft["researchIdempotencyKey"]
+        assert recovered["lastErrorCode"] == code
+        response = confirm_http(fresh, recovered)
+        assert response.status_code == 200 and not response.json()["reused"]
+    assert env.research.usage(OWNER)["charged"] == 1
+
+
+def test_logout_after_acceptance_does_not_cancel_track1_job(env):
+    token = env.control.create_v4_session(OWNER)
+    with env.client(token=token) as http:
+        draft = create_http_draft(env, http)
+        accepted = confirm_http(http, draft).json()
+        with env.control.transaction() as db:
+            db.execute(
+                "UPDATE wb_auth_sessions SET revoked_at=? WHERE token_hash=?",
+                (env.now(), fingerprint(token)),
+            )
+        assert_error(confirm_http(http, draft), 401, "unauthenticated")
+    published = env.publish(accepted["job"])
+    assert published.job["id"] == accepted["jobId"]
+    with env.client() as fresh:
+        recovered = confirm_http(fresh, draft)
+        assert recovered.status_code == 200
+        assert recovered.json()["jobId"] == accepted["jobId"]
+        assert recovered.json()["reused"] and recovered.json()["reportReady"]
+    assert env.research.usage(OWNER)["charged"] == 1
+
+
+@pytest.mark.parametrize("turn_state", ["prepared", "running", "completed"])
+def test_runtime_delegation_uses_explicit_call_and_turn_without_events(env, turn_state):
+    turn = env.kb.create_turn(OWNER, env.session, state=turn_state)
+    draft = env.draft(turn_id=turn, call_id="runtime-call:research_1", query="  中文   research  ")
+    assert draft["callId"] == "runtime-call:research_1" and draft["turnId"] == turn
+    assert draft["toolName"] == "research_query"
+    assert draft["query"] == "中文 research"
+    assert draft["researchIdempotencyKey"] == "agent-research:runtime-call:research_1:v1"
+    assert len(draft["argumentsDigest"]) == len(draft["confirmationHash"]) == 64
+    assert draft["confirmationExpiresAt"] == NOW + 900
+    with env.client() as http:
+        assert http.get(call_url(draft)).json() == draft
+        response = confirm_http(http, draft)
+        assert response.status_code == 200
+        accepted = response.json()
+        assert accepted["progressPhase"] == "queued"
+        env.publish(accepted["job"])
+        assert env.worker().run_once()["acked"] == 1
+        card = http.get(cards_url(env)).json()["cards"][0]
+        assert card["callId"] == draft["callId"] and card["jobId"] == accepted["jobId"]
+        assert card["progressPhase"] == "ready" and card["reportReady"] and card["kbIndexed"]
+        rejected = create_http_draft(env, http, turnId=turn, callId="runtime-reject:2")
+        assert http.post(call_url(rejected, "reject")).json()["status"] == "rejected"
+    assert env.private_rows("SELECT turn_id,state FROM agent_turns") == [
+        {"turn_id": turn, "state": turn_state}
+    ]
+    assert env.private_rows("SELECT * FROM agent_turn_events") == []
+    assert env.research.usage(OWNER)["charged"] == 1
+
+
+@pytest.mark.parametrize(
+    "call_id",
+    [
+        "",
+        " ",
+        "has space",
+        "bad\tcall",
+        "bad\ncall",
+        "bad\x00",
+        "bad\x7f",
+        "研究",
+        "x" * 101,
+        42,
+        True,
+    ],
+)
+def test_explicit_call_id_rejects_invalid_identifiers_without_writes(env, call_id):
+    with pytest.raises(ResearchSkillError) as error:
+        env.draft(call_id=call_id)
+    assert (error.value.code, error.value.status) == ("invalid_input", 422)
+    assert env.private_rows("SELECT * FROM agent_tool_calls") == []
+    assert env.private_rows("SELECT * FROM agent_turns") == []
+    assert_no_submission(env)
+
+
+def test_explicit_call_id_duplicate_is_conflict_and_max_length_can_confirm(env):
+    draft = env.draft(call_id="x" * 100)
+    before = env.private_rows("SELECT * FROM agent_tool_calls")
+    with pytest.raises(ResearchSkillError) as error:
+        env.draft(call_id=draft["callId"])
+    assert (error.value.code, error.value.status) == ("confirmation_mismatch", 409)
+    with env.client() as http:
+        assert_error(
+            http.post(
+                draft_url(env),
+                json={"projectId": env.study["id"], "query": QUERY, "callId": draft["callId"]},
+            ),
+            409,
+            "confirmation_mismatch",
+        )
+        assert env.private_rows("SELECT * FROM agent_tool_calls") == before
+        assert len(env.private_rows("SELECT * FROM agent_turns")) == 1
+        assert confirm_http(http, draft).status_code == 200
+    assert env.private_rows("SELECT * FROM agent_turn_events") == []
+
+
+@pytest.mark.parametrize("turn_id", ["", "bad\nturn", "x" * 201, 42, "missing"])
+def test_runtime_delegation_rejects_invalid_or_missing_turn(env, turn_id):
+    with pytest.raises(ResearchSkillError) as error:
+        env.draft(turn_id=turn_id, call_id="runtime-call")
+    assert (error.value.code, error.value.status) == (
+        ("not_found", 404) if turn_id == "missing" else ("invalid_input", 422)
+    )
+    assert env.private_rows("SELECT * FROM agent_tool_calls") == []
+
+
+def test_runtime_turn_must_belong_to_requested_session(env):
+    turn = env.kb.create_turn(OWNER, env.new_session())
+    with pytest.raises(ResearchSkillError, match="not_found"):
+        env.draft(turn_id=turn, call_id="runtime-call")
+    assert env.private_rows("SELECT * FROM agent_tool_calls") == []
+    assert env.private_rows("SELECT * FROM agent_turn_events") == []
+
+
+def test_auth_config_requires_real_cookie_even_with_custom_member_dependency(env):
+    draft = env.draft()
+    app = FastAPI()
+    app.include_router(
+        build_agent_skills_router(
+            member_dependency=lambda: OWNER,
+            control_store=env.control,
+            kb_store=env.kb,
+            research_store=env.research,
+            auth_config=env.auth_config,
+            clock=env.now,
+            readiness_check=lambda: True,
+        )
+    )
+    with TestClient(
+        app, base_url=ORIGIN, headers={"Origin": ORIGIN, "X-CSRF-Token": "a" * 64}
+    ) as http:
+        for url, payload in (
+            (draft_url(env), {"projectId": env.study["id"], "query": QUERY}),
+            (call_url(draft, "confirm"), {"confirmationHash": draft["confirmationHash"]}),
+            (call_url(draft, "reject"), {}),
+        ):
+            assert_error(http.post(url, json=payload), 401, "unauthenticated")
+        assert_no_submission(env)
+        assert len(env.private_rows("SELECT * FROM agent_tool_calls")) == 1
+        token = env.control.create_v4_session(OWNER)
+        http.cookies.set(env.auth_config.cookie_prefix + "session", token)
+        assert_error(confirm_http(http, draft), 403, "csrf_failed")
+        http.headers["X-CSRF-Token"] = csrf_token(token)
+        assert confirm_http(http, draft).status_code == 200
+        with env.control.transaction() as db:
+            db.execute(
+                "UPDATE wb_auth_sessions SET revoked_at=? WHERE token_hash=?",
+                (env.now(), fingerprint(token)),
+            )
+        assert_error(http.get(call_url(draft)), 401, "unauthenticated")
+        assert_error(http.get(cards_url(env)), 401, "unauthenticated")
+        http.cookies.set(env.auth_config.cookie_prefix + "session", "malformed")
+        assert_error(http.get(call_url(draft)), 401, "unauthenticated")
+
+
+def test_fresh_draft_activity_resets_180day_session_archive_deadline(env):
+    inactive = 180 * 86400
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET last_active_at=? WHERE session_id=?",
+            (NOW - inactive + 1, env.session),
+        )
+    draft = env.draft()
+    assert env.private_rows("SELECT last_active_at FROM agent_sessions") == [
+        {"last_active_at": NOW}
+    ]
+    assert env.private_rows("SELECT state,completed_at FROM agent_turns") == [
+        {"state": "completed", "completed_at": NOW}
+    ]
+    env.clock[0] += 1
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.now()) == 0
+    assert env.bridge.get_tool_call(OWNER, draft["callId"])["status"] == "pending_confirmation"
+    updated = env.bridge.update_draft(OWNER, draft["callId"], query="Fresh updated research")
+    assert env.private_rows("SELECT last_active_at FROM agent_sessions") == [
+        {"last_active_at": env.now()}
+    ]
+    confirmed = env.bridge.confirm_tool_call(
+        OWNER, updated["callId"], confirmation_hash=updated["confirmationHash"]
+    )
+    assert confirmed["status"] == "confirmed"
+    env.clock[0] += inactive - 1
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.now()) == 0
+    env.clock[0] += 1
+    assert archive_inactive_sessions(env.kb, OWNER, now=env.now()) == 1
+    with pytest.raises(ResearchSkillError, match="not_found"):
+        env.bridge.get_tool_call(OWNER, draft["callId"])
+    assert env.private_rows("SELECT * FROM agent_turn_events") == []
+
+
+@pytest.mark.parametrize("action", ["update", "unchanged_update", "reject", "confirm", "not_ready"])
+def test_draft_mutations_refresh_activity_without_moving_it_backwards(env, action):
+    draft = env.draft()
+    env.clock[0] += 10
+
+    def mutate():
+        if action == "update":
+            return env.bridge.update_draft(OWNER, draft["callId"], query="New research query")
+        if action == "unchanged_update":
+            return env.bridge.update_draft(OWNER, draft["callId"])
+        if action == "reject":
+            return env.bridge.reject_tool_call(OWNER, draft["callId"])
+        if action == "not_ready":
+            with pytest.raises(ResearchError, match="not_ready"):
+                env.bridge.confirm_tool_call(
+                    OWNER, draft["callId"], confirmation_hash=draft["confirmationHash"], ready=False
+                )
+            return env.bridge.get_tool_call(OWNER, draft["callId"])
+        return env.bridge.confirm_tool_call(
+            OWNER, draft["callId"], confirmation_hash=draft["confirmationHash"]
+        )
+
+    draft = mutate()
+    assert env.private_rows("SELECT last_active_at FROM agent_sessions") == [
+        {"last_active_at": NOW + 10}
+    ]
+    env.clock[0] -= 5
+    mutate()
+    assert env.private_rows("SELECT last_active_at FROM agent_sessions") == [
+        {"last_active_at": NOW + 10}
+    ]
+
+
+def test_missing_worker_blocks_new_submission_but_recovers_accepted_job(env):
+    del env.app.state.research_worker
+    with env.client() as http:
+        draft = create_http_draft(env, http)
+        assert_error(confirm_http(http, draft), 503, "not_ready")
+        assert_no_submission(env)
+        accepted = env.bridge.confirm_tool_call(
+            OWNER, draft["callId"], confirmation_hash=draft["confirmationHash"]
+        )
+        recovered = confirm_http(http, draft)
+        assert recovered.status_code == 200
+        assert recovered.json()["reused"] and recovered.json()["jobId"] == accepted["jobId"]
+    assert env.research.usage(OWNER)["charged"] == 1
+
+
+@pytest.mark.parametrize("real_host", [False, True], ids=["app_state", "create_app"])
+@pytest.mark.parametrize(
+    "gate",
+    [
+        "maintenance",
+        "recovery",
+        "maintenance_failed",
+        "data_disk",
+        "artifact_disk",
+        "disk_error",
+        "worker_unready",
+        "worker_missing",
+        "worker_invalid",
+        "ready",
+    ],
+)
+def test_host_readiness_controls_new_jobs_and_preserves_accepted_recovery(
+    env, monkeypatch, real_host, gate
+):
+    config = WorkbenchConfig(
+        ORIGIN, env.root, artifact_root=env.research.config.artifact_root, minimum_free_bytes=1
+    )
+    config.artifact_root.mkdir(mode=0o700, exist_ok=True)
+    if real_host:
+        env.app = create_app(
+            config=config,
+            auth_config=AuthConfig(
+                ORIGIN, "controlled-client", "controlled-secret", bootstrap_github_id=101
+            ),
+            dispatcher_factory=QuietDispatcher,
+            clock=env.now,
+        )
+        # This baseline host's startup schema gate predates v4. Exercise its
+        # actual HTTP middleware with the v4 services supplied by composition.
+        env.app.state.workbench_auth = SimpleNamespace(config=env.auth_config)
+        env.app.state.research_worker = QuietDispatcher()
+        env.app.state.research_store = env.research
+        env.app.include_router(
+            build_agent_skills_router(
+                member_dependency=lambda: OWNER,
+                control_store=env.control,
+                kb_store=env.kb,
+                research_store=env.research,
+                clock=env.now,
+                model_identity={"generationConfig": CONFIG},
+            )
+        )
+    else:
+        env.app.state.workbench_config = config
+    with env.client(lifespan=not real_host) as http:
+        if gate == "maintenance":
+            env.app.state.workbench_config = replace(config, maintenance=True)
+        elif gate == "recovery":
+            (config.data_dir / RECOVERY_GENERATION_BLOCK).touch()
+        elif gate == "maintenance_failed":
+            env.app.state.maintenance_failed = True
+        elif gate in {"data_disk", "artifact_disk", "disk_error"}:
+
+            def disk_usage(path):
+                if gate == "disk_error":
+                    raise OSError("controlled storage failure")
+                blocked = config.data_dir if gate == "data_disk" else config.artifact_root
+                return SimpleNamespace(free=0 if path == blocked else 1)
+
+            monkeypatch.setattr(skills_api.shutil, "disk_usage", disk_usage)
+        elif gate == "worker_unready":
+            env.app.state.research_worker = SimpleNamespace(ready=lambda: False)
+        elif gate == "worker_missing":
+            env.app.state.research_worker = None
+        elif gate == "worker_invalid":
+            env.app.state.research_worker = SimpleNamespace(ready=True)
+        draft = create_http_draft(env, http)
+        if gate == "ready":
+            assert confirm_http(http, draft).status_code == 200
+            assert env.research.usage(OWNER)["charged"] == 1
+            return
+        assert_error(confirm_http(http, draft), 503, "not_ready")
+        assert_no_submission(env)
+        pending = http.get(call_url(draft)).json()
+        assert pending["status"] == "pending_confirmation"
+        assert pending["lastErrorCode"] == "not_ready"
+        assert pending["researchIdempotencyKey"] == draft["researchIdempotencyKey"]
+        original = env.research.enqueue
+        accepted = []
+
+        def crash_after_accept(*args, **kwargs):
+            job, reused = original(*args, **kwargs)
+            assert not reused
+            accepted.append(job["id"])
+            raise RuntimeError("controlled loss after Track 1 acceptance")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env.research, "enqueue", crash_after_accept)
+            with pytest.raises(RuntimeError):
+                env.bridge.confirm_tool_call(
+                    OWNER, draft["callId"], confirmation_hash=draft["confirmationHash"], ready=True
+                )
+        assert http.get(call_url(draft)).json()["status"] == "confirming"
+        for _ in range(2):
+            recovered = confirm_http(http, draft)
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json()["jobId"] == accepted[0] and recovered.json()["reused"]
+        assert env.research.usage(OWNER)["charged"] == 1
+        assert len(env.rows("SELECT * FROM wb_research_jobs WHERE owner_user_id=?", (OWNER,))) == 1
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_explicit_readiness_callback_controls_new_confirmations(env, ready):
+    env.app = FastAPI()
+    checks = []
+
+    def readiness():
+        checks.append(True)
+        return ready
+
+    env.app.include_router(
+        build_agent_skills_router(
+            member_dependency=lambda: OWNER,
+            control_store=env.control,
+            kb_store=env.kb,
+            research_store=env.research,
+            auth_config=env.auth_config,
+            clock=env.now,
+            readiness_check=readiness,
+        )
+    )
+    with env.client() as http:
+        draft = create_http_draft(env, http)
+        response = confirm_http(http, draft)
+        if ready:
+            assert response.status_code == 200
+            assert env.research.usage(OWNER)["charged"] == 1
+        else:
+            assert_error(response, 503, "not_ready")
+            assert_no_submission(env)
+    assert checks == [True]
+
+
+@pytest.mark.parametrize("backfill", [False, True], ids=["journal_event", "tombstone_backfill"])
+def test_expired_journal_replay_and_catalog_purge_cold_archive_without_injected_events(
+    env, backfill
+):
+    identity = env.publish(report=report_data(version="7")).job["id"]
+    worker = env.worker()
+    assert worker.run_once()["acked"] == 1
+    note = env.note(identity)
+    assert worker.internalize_notes(OWNER) > 0
+    summary = (SUMMARY + " 字" * MAX_RETAINED_SUMMARY_CHARS)[:MAX_RETAINED_SUMMARY_CHARS]
+    env.kb.upsert_kb_node(
+        OWNER,
+        "kept-summary",
+        identity,
+        retention_class="user_summary",
+        body=summary,
+        source_version=7,
+    )
+    for term in (EXCERPT, HIGHLIGHT):
+        assert fts_count(env, term) and shadow_contains(env, term)
+    env.clock[0] += ONLINE_REPORT_SECONDS + 1
+    # Simulate a crash after the write-ahead journal fsync but before SQLite
+    # commits, then use the real replay path to produce the expiry event.
+    with pytest.raises(RuntimeError), env.research._connection(write=True) as db:
+        env.research._journal_fact(db, "report", identity, OWNER, env.study["id"], "expired")
+        raise RuntimeError("controlled crash before catalog commit")
+    assert env.rows("SELECT * FROM wb_research_tombstones") == []
+    assert env.rows("SELECT * FROM wb_agent_outbox WHERE kind='source_expired'") == []
+    env.research.replay_deletions()
+    event_key = f"source_expired:report:{identity}"
+    assert env.rows(
+        "SELECT event_key,source_version,state FROM wb_agent_outbox WHERE kind='source_expired'"
+    ) == [{"event_key": event_key, "source_version": 7, "state": "pending"}]
+    assert env.research.process_artifact_operations()["completed"] == 1
+    assert env.rows("SELECT * FROM wb_research_reports") == []
+    assert env.private_rows("SELECT state FROM kb_sources WHERE source_id=?", (identity,)) == [
+        {"state": "ready"}
+    ]
+    if backfill:
+        with env.control.transaction() as db:
+            db.execute("DELETE FROM wb_agent_outbox WHERE event_key=?", (event_key,))
+        assert worker.enqueue_expired_reports(limit=1) == 1
+        assert worker.enqueue_expired_reports(limit=1) == 0
+        assert env.rows(
+            "SELECT source_version FROM wb_agent_outbox WHERE event_key=?", (event_key,)
+        ) == [{"source_version": 1}]
+    result = worker.run_once()
+    assert (result["claimed"], result["acked"], result["failed"]) == (1, 1, 0), result
+    assert result["results"][0]["kind"] == "source_expired"
+    assert env.private_rows("SELECT state FROM kb_sources WHERE source_id=?", (identity,)) == [
+        {"state": "summary_only"}
+    ]
+    assert env.private_rows("SELECT * FROM kb_nodes WHERE retention_class='source_excerpt'") == []
+    with env.kb.connection(OWNER) as db:
+        blocks = [bytes(row[0]) for row in db.execute("SELECT block FROM kb_nodes_fts_data")]
+    for term in (EXCERPT, HIGHLIGHT):
+        assert fts_count(env, term) == 0
+        assert sum(block.count(term.encode()) for block in blocks) == 0
+    assert env.private_rows("SELECT body FROM kb_nodes WHERE node_id='kept-summary'") == [
+        {"body": summary}
+    ]
+    assert env.kb.search_kb_nodes(OWNER, SUMMARY) and env.kb.search_kb_nodes(OWNER, NOTE)
+    assert env.private_rows(
+        "SELECT highlight_text,note_markdown,source_archived FROM highlight_notes WHERE note_id=?",
+        (note["note_id"],),
+    ) == [{"highlight_text": "", "note_markdown": NOTE, "source_archived": 1}]
+    assert env.private_rows("SELECT * FROM kb_nodes WHERE retention_class='metadata'")
+    assert env.rows("SELECT * FROM wb_agent_outbox WHERE kind='source_deleted'") == []
+    assert env.private_rows("SELECT * FROM kb_tombstones WHERE permanently_blocked=1") == []
+    assert env.kb.verify_fts_integrity(OWNER)
+    assert_content_free(env, EXCERPT, HIGHLIGHT, NOTE, SUMMARY)
+    assert worker.enqueue_expired_reports() == 0
+    assert worker.run_once()["claimed"] == 0
+
+
+@pytest.mark.parametrize("stronger_kind", ["study", "job", "report"])
+def test_expiry_backfill_respects_limit_and_stronger_deletions(env, stronger_kind):
+    reports = [env.publish(env.enqueue(query=f"research question {i}")).job["id"] for i in range(3)]
+    env.clock[0] += ONLINE_REPORT_SECONDS
+    with env.research._connection(write=True) as db:
+        for identity in reports[:2]:
+            env.research._journal_fact(db, "report", identity, OWNER, env.study["id"], "expired")
+    assert env.research.process_artifact_operations()["completed"] == 2
+    with env.control.transaction() as db:
+        db.execute("DELETE FROM wb_agent_outbox WHERE kind='source_expired'")
+    worker = env.worker()
+    # The live catalog consumes the first slot; purged tombstones share the cap.
+    assert worker.enqueue_expired_reports(limit=1) == 1
+    assert env.rows("SELECT source_id FROM wb_agent_outbox WHERE kind='source_expired'") == [
+        {"source_id": reports[2]}
+    ]
+    assert worker.enqueue_expired_reports(limit=1) == 1
+    assert worker.enqueue_expired_reports(limit=1) == 1
+    assert worker.enqueue_expired_reports(limit=1) == 0
+    with env.control.transaction() as db:
+        db.execute("DELETE FROM wb_agent_outbox WHERE kind='source_expired'")
+        for identity in reports:
+            db.execute(
+                "INSERT INTO wb_research_tombstones(kind,object_id,owner_user_id,study_id,deleted_at,reason) VALUES(?,?,?,?,?,'deleted') ON CONFLICT(kind,object_id) DO UPDATE SET reason='deleted'",
+                (
+                    stronger_kind,
+                    env.study["id"] if stronger_kind == "study" else identity,
+                    OWNER,
+                    env.study["id"],
+                    env.now(),
+                ),
+            )
+    # Ignore the live row here: only expired tombstones are under test.
+    with env.research._connection(write=True) as db:
+        db.execute("UPDATE wb_research_reports SET delete_requested_at=?", (env.now(),))
+    assert worker.enqueue_expired_reports() == 0
 
 
 def test_private_journal_replay_prevents_restored_kb_resurrection(env):

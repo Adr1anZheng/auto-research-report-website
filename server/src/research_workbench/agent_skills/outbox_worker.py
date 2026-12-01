@@ -853,6 +853,36 @@ class AgentOutboxWorker:
                     event_key=f"source_expired:report:{row['report_id']}",
                 )
                 count += int(db.total_changes > before)
+            # Older expiry purges may have removed the catalog before v4 could
+            # emit an event. The durable tombstone still identifies the source.
+            tombstones = db.execute(
+                """SELECT t.owner_user_id,t.object_id FROM wb_research_tombstones t
+                WHERE t.kind='report' AND t.reason='expired'
+                AND NOT EXISTS (
+                    SELECT 1 FROM wb_research_tombstones d
+                    WHERE d.owner_user_id=t.owner_user_id AND d.reason!='expired'
+                    AND ((d.kind='study' AND d.object_id=t.study_id)
+                         OR (d.kind IN ('job','report') AND d.object_id=t.object_id))
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM wb_agent_outbox o
+                    WHERE o.event_key='source_expired:report:'||t.object_id
+                )
+                ORDER BY t.deleted_at,t.object_id LIMIT ?""",
+                (limit - count,),
+            ).fetchall()
+            for tombstone in tombstones:
+                before = db.total_changes
+                _enqueue_catalog_outbox(
+                    db,
+                    tombstone["owner_user_id"],
+                    tombstone["object_id"],
+                    1,
+                    now,
+                    kind="source_expired",
+                    event_key=f"source_expired:report:{tombstone['object_id']}",
+                )
+                count += int(db.total_changes > before)
         return count
 
     async def run_loop(self, *, interval_seconds=5.0, limit=20):

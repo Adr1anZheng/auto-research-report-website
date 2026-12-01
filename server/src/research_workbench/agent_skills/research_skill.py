@@ -225,7 +225,19 @@ class ResearchSkillBridge:
             "UPDATE agent_tool_calls SET output_json=? WHERE call_id=?",
             (canonical_json(state), call_id),
         )
+        session_id = db.execute(
+            "SELECT t.session_id FROM agent_tool_calls c JOIN agent_turns t USING(turn_id) WHERE c.call_id=?",
+            (call_id,),
+        ).fetchone()[0]
+        self._touch_session(db, session_id, self.clock())
         self.kb_store._bump(db)
+
+    @staticmethod
+    def _touch_session(db, session_id, now):
+        db.execute(
+            "UPDATE agent_sessions SET last_active_at=MAX(last_active_at, ?) WHERE session_id=?",
+            (now, session_id),
+        )
 
     def _quota(self, user):
         usage = self.research_store.usage(user)
@@ -246,17 +258,29 @@ class ResearchSkillBridge:
             "timezone": "Asia/Shanghai",
         }
 
-    def create_draft(self, user, session_id, project_id, query, days=30, *, turn_id=None):
+    def create_draft(
+        self, user, session_id, project_id, query, days=30, *, turn_id=None, call_id=None
+    ):
         owner, _ = self._authz(user)
         with self.kb_store.connection(owner) as db:
             self._session(db, session_id)
         _, authz = self._authz(user, require_write=True)
         args = self._arguments(user, project_id, query, days)
-        now, call_id = self.clock(), str(uuid4())
+        if call_id is None:
+            call_id = str(uuid4())
+        elif (
+            not isinstance(call_id, str)
+            or not 1 <= len(call_id) <= 100
+            or any(not 33 <= ord(char) <= 126 for char in call_id)
+        ):
+            raise ResearchSkillError("invalid_input", status=422)
+        now = self.clock()
         row = {"call_id": call_id, "session_id": session_id, "created_at": now}
         state = self._pending(owner, row, args, authz["authz_version"], 1)
         with self.kb_store.transaction(owner) as db:
             self._session(db, session_id)
+            if db.execute("SELECT 1 FROM agent_tool_calls WHERE call_id=?", (call_id,)).fetchone():
+                raise ResearchSkillError("confirmation_mismatch", status=409)
             if turn_id is None:
                 turn_id = str(uuid4())
                 db.execute(
@@ -275,6 +299,7 @@ class ResearchSkillBridge:
                 "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,input_json,output_json,source_refs_json,created_at) VALUES(?,?,'research_query',?,?,'[]',?)",
                 (call_id, turn_id, canonical_json(args), canonical_json(state), now),
             )
+            self._touch_session(db, session_id, now)
             self.kb_store._bump(db)
         return self._card(user, owner, row, args, state)
 
@@ -308,6 +333,9 @@ class ResearchSkillBridge:
                     (canonical_json(args), call_id),
                 )
                 self._save(db, call_id, state)
+            else:
+                self._touch_session(db, row["session_id"], self.clock())
+                self.kb_store._bump(db)
         return self._card(user, owner, row, args, state)
 
     def get_tool_call(self, user, call_id):
@@ -329,6 +357,7 @@ class ResearchSkillBridge:
         model=None,
         ready=True,
         notify_worker=None,
+        session_token_hash=None,
     ):
         owner, _ = self._authz(user)
         with self.kb_store.connection(owner) as db:
@@ -347,6 +376,7 @@ class ResearchSkillBridge:
                 model=model,
                 ready=ready,
                 notify_worker=notify_worker,
+                session_token_hash=session_token_hash,
             )
 
     @contextmanager
@@ -369,7 +399,7 @@ class ResearchSkillBridge:
                 is not None
             )
 
-    def _enqueue(self, user, args, state, *, model, ready):
+    def _enqueue(self, user, args, state, *, model, ready, session_token_hash=None):
         # A request-local view preserves Track 1's submission contract while
         # checking the draft epoch under the very writer that reserves quota.
         # Never replace a resolver/connection on the shared research store.
@@ -379,9 +409,27 @@ class ResearchSkillBridge:
         def connection(*, write=False):
             with self.research_store._connection(write=write) as db:
                 if write:
-                    _, current = self._authz(user, require_write=True, connection=db)
+                    owner, current = self._authz(user, require_write=True, connection=db)
                     if current["authz_version"] != state["authzVersion"]:
                         raise ResearchSkillError("authz_stale", status=401)
+                    if session_token_hash is not None:
+                        session = db.execute(
+                            "SELECT user_id, revoked_at, expires_at, authz_version FROM wb_auth_sessions WHERE token_hash=?",
+                            (session_token_hash,),
+                        ).fetchone()
+                        if (
+                            session is None
+                            or session["user_id"] != owner
+                            or session["revoked_at"] is not None
+                            or not session["expires_at"] > self.clock()
+                        ):
+                            raise ResearchSkillError("unauthenticated", status=401)
+                        if (
+                            type(session["authz_version"]) is not int
+                            or session["authz_version"] < 1
+                            or session["authz_version"] != current["authz_version"]
+                        ):
+                            raise ResearchSkillError("authz_stale", status=401)
                 yield db
 
         submission._connection = connection
@@ -408,6 +456,7 @@ class ResearchSkillBridge:
         model,
         ready,
         notify_worker,
+        session_token_hash,
     ):
         owner, authz = self._authz(user, require_write=True)
         expired = False
@@ -469,6 +518,7 @@ class ResearchSkillBridge:
                 state,
                 model=model,
                 ready=ready,
+                session_token_hash=session_token_hash,
             )
         except (ResearchError, ResearchSkillError) as exc:
             accepted = self._accepted(owner, key)

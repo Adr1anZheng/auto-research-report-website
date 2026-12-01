@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import shutil
 import sqlite3
 from time import time
 
@@ -12,7 +13,8 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ..agent_storage.control_schema import ControlStoreError
-from ..auth.security import check_csrf, cookie
+from ..archive_backup import RECOVERY_GENERATION_BLOCK
+from ..auth.security import check_csrf, cookie, fingerprint
 from ..research.common import _field
 from ..research.errors import ResearchError
 from .outbox_worker import AgentOutboxWorker
@@ -130,6 +132,7 @@ def build_agent_skills_router(
     research_worker=None,
     model_identity=None,
     confirmation_ttl_seconds=900,
+    readiness_check=None,
 ):
     bridge = ResearchSkillBridge(
         control_store,
@@ -141,6 +144,7 @@ def build_agent_skills_router(
     router = APIRouter(route_class=PrivateRoute)
 
     def member(request: Request, user=Depends(member_dependency)):
+        request.state.research_skill_session_token_hash = None
         config = (
             auth_config
             if auth_config is not None
@@ -155,7 +159,7 @@ def build_agent_skills_router(
                 for header in request.headers.getlist("cookie")
                 for part in header.split(";")
             )
-            if supplied_cookie and secret is None:
+            if (request.method == "POST" or supplied_cookie) and secret is None:
                 raise ResearchSkillError("unauthenticated", status=401)
             if request.method == "POST":
                 fetch_site = request.headers.getlist("sec-fetch-site")
@@ -166,20 +170,20 @@ def build_agent_skills_router(
                 tokens = request.headers.getlist("x-csrf-token")
                 if len(tokens) != 1 or re.fullmatch(r"[0-9A-Fa-f]{64}", tokens[0]) is None:
                     raise ResearchSkillError("csrf_failed", status=403)
-                if secret is not None:
-                    check_csrf(request, config, secret)
-            if secret is not None:
+                check_csrf(request, config, secret)
+            if request.method == "POST" or supplied_cookie:
                 current = control_store.verify_session_authz(secret)
                 owner = user if isinstance(user, str) else _field(user, "user_id")
                 if current["user_id"] != owner:
                     raise ResearchSkillError("forbidden", status=403)
+                request.state.research_skill_session_token_hash = fingerprint(secret)
         bridge._authz(user)
         return user
 
     @router.post("/api/agent/sessions/{session_id}/research-drafts", status_code=201)
     async def create_draft(session_id: str, request: Request, user=Depends(member)):
         payload = await _body(
-            request, {"projectId", "query", "days", "turnId"}, {"projectId", "query"}
+            request, {"projectId", "query", "days", "turnId", "callId"}, {"projectId", "query"}
         )
         return await asyncio.to_thread(
             bridge.create_draft,
@@ -189,6 +193,7 @@ def build_agent_skills_router(
             payload["query"],
             payload.get("days", 30),
             turn_id=payload.get("turnId"),
+            call_id=payload.get("callId"),
         )
 
     @router.get("/api/agent/tool-calls/{call_id}")
@@ -209,6 +214,26 @@ def build_agent_skills_router(
             if research_worker is not None
             else getattr(request.app.state, "research_worker", None)
         )
+        if readiness_check is not None:
+            ready = bool(readiness_check())
+        else:
+            ready = bool(
+                worker is not None and callable(getattr(worker, "ready", None)) and worker.ready()
+            )
+            host_config = getattr(request.app.state, "workbench_config", None)
+            if host_config is not None:
+                try:
+                    ready = ready and (
+                        not getattr(host_config, "maintenance", False)
+                        and not (host_config.data_dir / RECOVERY_GENERATION_BLOCK).exists()
+                        and not getattr(request.app.state, "maintenance_failed", False)
+                        and all(
+                            shutil.disk_usage(path).free >= host_config.minimum_free_bytes
+                            for path in (host_config.data_dir, host_config.artifact_root)
+                        )
+                    )
+                except OSError:
+                    ready = False
         model = model_identity
         if model is None:
             config = getattr(request.app.state, "workbench_config", None)
@@ -227,10 +252,9 @@ def build_agent_skills_router(
             query=payload.get("query"),
             days=payload.get("days"),
             model=model,
-            ready=worker.ready()
-            if worker is not None and callable(getattr(worker, "ready", None))
-            else True,
+            ready=ready,
             notify_worker=getattr(worker, "notify", None),
+            session_token_hash=request.state.research_skill_session_token_hash,
         )
 
     @router.post("/api/agent/tool-calls/{call_id}/reject")
