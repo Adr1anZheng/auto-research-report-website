@@ -1441,9 +1441,36 @@ export const specDecEvidence = {
     "method": "保留草稿 KV groups 与 kernel-block layout，但不创建其 builder；所有 runner 消费者跳过无 builder group，D 节点不变。",
     "outcome": "GB300 1P1D NIXL、Qwen3-8B DFlash K16、max batched tokens32768，FA target 释放4GiB workspace、KV blocks+1.9%；FlashInfer target 2GiB、+1.0%。保留交接布局；并发长提示一轮出现单条输出差异，重复未复现。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 67291
+    "number": 67291,
+    "fullTitle": "[Spec Decode][MRV2] Build no draft attention metadata on a context-K/V-only prefill",
+    "mergedAt": "2026-11-14T06:16:51Z",
+    "sourceRevision": "f7cfe4da98b071b2df7965fad5f8b02b504e85e1",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
+        "excerpt": "Follow-up to #65217. With `prefill_context_kv_only`, the DFlash-family drafter on a P/D prefill instance only writes its context K/V and never runs draft attention, yet the target model runner and the drafter both create…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
+        "excerpt": "- `Qwen/Qwen3-8B` + `z-lab/Qwen3-8B-DFlash-b16` (k=16), draft on FlashInfer, `--max-num-batched-tokens 32768`: each draft workspace is 32,768 tokens × 32 query heads × 128 × 16 B = 2 GiB.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/67291",
+        "excerpt": "On `main`, on a prefill instance with `prefill_context_kv_only` and a FlashInfer draft:",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 CUDA、GB300；不构成 Ascend 支持证明。"
+    }
   },
   "vllm-ascend#22485": {
     "kind": "pr",
@@ -1455,9 +1482,30 @@ export const specDecEvidence = {
     "method": "仅在 V4.1 HC 分配条件排除 DSpark，保留 MTP/EAGLE/DFlash 行为，并让已有无 buffer 路径处理 gather。",
     "outcome": "作者 PD 测试 P HC/rank320MiB→0、自动 KV budget17.06→17.37GiB，D TPOT12.354→12.291ms，P 基本不变。合成请求高接受率，P文本189/192匹配，严格 logprob 等价尚未确认。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 22485
+    "number": 22485,
+    "fullTitle": "[BugFix][Model] Skip unused DeepSeek V4.1 HC buffer for DSpark",
+    "mergedAt": "2026-11-20T08:27:44Z",
+    "sourceRevision": "e16e0b57bbb5a8a065338dc509411658104ccd4b",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485",
+        "excerpt": "DeepSeek V4.1 currently uses `use_eagle()` to decide whether to allocate the full HC hidden-state buffer. That predicate includes DSpark, even though DSpark consumes the selected auxiliary hidden states through its own s…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/22485",
+        "excerpt": "Two A3 nodes, 16 logical NPUs/node, DeepSeek V4.1 Flash W4A8, BF16 hidden states, DSpark K5, V2 runner. P: DP4/PCP4/TP1, eager, batch-token limit 8192. D: DP16/TP1, FULL_DECODE_ONLY, batch-token limit 168. SP disabled, a…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "sglang#50966": {
     "kind": "pr",
@@ -1469,9 +1517,35 @@ export const specDecEvidence = {
     "method": "对满足条件的 EAGLE-family 单 token verify 原地更新 temporal，跳过 ring fold，保留 track snapshot 与 conv rollback。",
     "outcome": "B300 GLM-5.3-Flash NVFP4 TP4，batch448 普通 AR22.49ms，steps0 25.99→22.67ms；batch128 12.23→11.64ms（AR11.39）。仅覆盖特定 ReplaySSM 路径，草稿权重/KV 驻留未解决。数字来自v0.5.23 backport组合，尚未完成main端到端测量。",
     "locator": "PR description · Motivation / Modifications / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "sgl-project/sglang",
-    "number": 50966
+    "number": 50966,
+    "fullTitle": "[Perf] kda-replayssm: Commit a one-token verify in place",
+    "sourceRevision": "af802023ef4bda29c034fc7269a42c9dec506816",
+    "evidenceRefs": [
+      {
+        "section": "Motivation",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
+        "excerpt": "On GLM-5.3-Flash NVFP4 (TP4, B300), this made a `steps=0` step 7–16% slower than a decode step without speculative decoding at the same batch size. It removed most of the reason to fall back to `steps=0` at high load.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Accuracy Tests",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
+        "excerpt": "New GPU test `test_one_token_inplace_verify_matches_ring_fold` in `test_kda_replayssm_ring_fused.py`. It runs two layers of a one-token verify both ways (ring + fold vs. in place) and checks that outputs and `temporal` m…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Speed Tests and Profiling",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/50966",
+        "excerpt": "| 128 | 11.39 ms | 12.23 ms | 11.64 ms |",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 B300、H200；不构成 Ascend 支持证明。"
+    }
   },
   "paper:Leviathan et al.": {
     "kind": "paper",
@@ -1748,23 +1822,82 @@ export const specDecEvidence = {
     "method": "DFlash2 codebook 打分、best-first 固定节点预算、祖先 mask、tree-aware Triton 递推与 KV compact；草稿和目标分别捕获 ACLGraph。",
     "outcome": "A3 Qwen3.8-27B+DFlash2 BS1 FULL_DECODE_ONLY，GSM8K 线性K15 148.37→树预算32 189.77 tok/s；MRCR 50.07→51.15，接近线性K7 51.16。当前greedy、PP/CP=1，非随机树验证证明。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 23324
+    "number": 23324,
+    "fullTitle": "[Feature][Spec Decode] Add Tree Speculative Decoding on Ascend",
+    "sourceRevision": "8ac2b98b8ef34f56f2cacb89284777ed8210dc53",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+        "excerpt": "- **Reduce decode preparation overhead.** Fuse target input preparation into one Triton launch for decode-only tree batches and use FA3 device-side attention tiling for eligible DFlash2 drafts.",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+        "excerpt": "Default configuration: Qwen3.8-27B+DFlash2 on A3, BS=1, 100 samples per dataset, FULL_DECODE_ONLY mode, max_model_len=2048",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "1. Multi-Dataset Performance",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+        "excerpt": "|Linear|15|/|7.89(↑29.98%)|6.04(↓20.21%)|50.56|148.37|97|",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "3. Concurrency Performance",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23324",
+        "excerpt": "**gsm8k** , num speculative tokens=15, tree node budget=32, TP=4",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "vllm-ascend#23193": {
     "kind": "pr",
     "title": "vLLM-Ascend #23193 · DFlash2 anchor-first query width",
     "href": "https://github.com/vllm-project/vllm-ascend/pull/23193",
-    "status": "开放",
+    "status": "已合并",
     "summary": "修复 packed batch 中 grouped conv 跨请求读取。",
     "problem": "anchor-first 实际K行，原实现按fill-in K+1分组，导致请求间 hidden states 混合。",
     "method": "从配置解析实际 query width 并校验冲突，保留fill-in K+1，增加跨请求隔离回归。",
     "outcome": "双基线 CPU UT 各12通过；前一等价修订 A3/CANN9.2.1 Qwen3-4B K7 TP1 c4两波8/8与单请求输出一致。Qwen3.8-27B 被非投机 GDN baseline 错误阻塞；非性能优化。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm-ascend",
-    "number": 23193
+    "number": 23193,
+    "fullTitle": "[BugFix] Fix DFlash2 grouped conv block_size for anchor-first query layout",
+    "mergedAt": "2026-12-01T02:49:35Z",
+    "sourceRevision": "fa568d50a2c5731ce3d5264f4b6728002c08f15f",
+    "evidenceRefs": [
+      {
+        "section": "What this PR does / why we need it?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
+        "excerpt": "Previously, `DFlash2Qwen3DecoderLayer.__init__` hardcoded `block_size = 1 + num_speculative_tokens` for `DFlashGroupedConv`. When the active speculator uses an anchor-first query layout that packs `K` draft query tokens …",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "How was this patch tested?",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
+        "excerpt": "- End-to-end (`Qwen3-4B` + DFlash, `TP=1`, `K=7`, graph mode): `8/8` requests across 4-concurrency x 2 waves completed with `0` `U+FFFD`, byte-identical single-request vs 4-concurrency outputs, mean acceptance length `1.…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Testing",
+        "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23193",
+        "excerpt": "Co-authored-by: zhenwenqi2024 <zhenwenqi_2022@qq.com>",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 仓库改动",
+      "basis": "原始 PR 位于 vLLM-Ascend；合入不等同于所有硬件或方法均可用。"
+    }
   },
   "vllm#70590": {
     "kind": "pr",
@@ -1776,9 +1909,35 @@ export const specDecEvidence = {
     "method": "明确MRV2各行条件前缀、已提交游标和分片调用；候选行实时检查约束，持久状态仅随 committed tokens 更新。",
     "outcome": "GB10/CUDA13，OPT-125m ngram K3无禁用词违规，删除草稿行检查的负对照出现2次违规；另有Qwen3.6 MTP2 greedy/T0.8示例。非通用随机分布证明。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "vllm-project/vllm",
-    "number": 70590
+    "number": 70590,
+    "fullTitle": "[Doc][Spec Decode] Document stateful custom logits processors under speculative decoding",
+    "sourceRevision": "ceacf9ffab0ec19df5f97445c937329fcd7e6ca8",
+    "evidenceRefs": [
+      {
+        "section": "Overview",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
+        "excerpt": "Documents how a stateful Model Runner V2 custom logits processor stays correct under speculative decoding, aligns the `LogitsProcessor` / `LogitsContext` docstrings with that behaviour, and adds an example and a GPU unit…",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Validation",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
+        "excerpt": "`examples/` and `tests/` of this branch (0b8423a) mounted into the `vllm/vllm-openai` nightly image built from 70b67cf (identical to main dbec96b on the touched runtime paths), one NVIDIA GB10 (sm_121), CUDA 13.0:",
+        "kind": "原文摘录"
+      },
+      {
+        "section": "Details",
+        "sourceUrl": "https://github.com/vllm-project/vllm/pull/70590",
+        "excerpt": "- Behaviour traced through `Sampler.apply_sampling_params`, `RejectionSampler._verify` / `_verify_in_chunks`, `gather_draft_sampled`, `ThinkingBudgetState` (same committed/draft split), `RequestState`, `post_update` and …",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "GPU/CUDA 证据 · Ascend 待核验",
+      "basis": "原始 PR 正文提及 CUDA；不构成 Ascend 支持证明。"
+    }
   },
   "sglang#34043": {
     "kind": "pr",
@@ -1790,9 +1949,24 @@ export const specDecEvidence = {
     "method": "解除 speculative tracking guard，处理 capture warmup 与静态 buffer padding。",
     "outcome": "相同10.5K prompt、缓存8960，修复前fresh/resume logits差0.5–3.0且top1翻转，修复后逐步差0。选定70题SWE-bench子集不代表总体正确率。",
     "locator": "PR description · Motivation / Changes / Validation",
-    "checkedAt": "2026-11-30",
+    "checkedAt": "2026-12-01",
     "repository": "sgl-project/sglang",
-    "number": 34043
+    "number": 34043,
+    "fullTitle": "[srt] Fix sconv state memory corruption on specdec",
+    "mergedAt": "2026-08-09T13:42:54Z",
+    "sourceRevision": "e06543e0887fdd4c56580ac16df2cdbaec8dd021",
+    "evidenceRefs": [
+      {
+        "section": "Motivation",
+        "sourceUrl": "https://github.com/sgl-project/sglang/pull/34043",
+        "excerpt": "It would especially affect long-context. We were able to find a 70-problem subset of (SWEBench Verified, SWEBench Pro, and SWEBench Multilingual) where DFlash reduces the pass rate from 55% to 35% due to long-context Ink…",
+        "kind": "原文摘录"
+      }
+    ],
+    "platform": {
+      "label": "Ascend 待核验",
+      "basis": "原始 PR 属于 sgl-project/sglang；尚无独立确认的 Ascend 支持证据。"
+    }
   },
   "vllm#68677": {
     "kind": "pr",
