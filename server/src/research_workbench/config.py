@@ -45,6 +45,7 @@ class WorkbenchConfig:
     audit_days: int = 90
     engine: EngineConfig | None = None
     artifact_root: Path | None = None
+    reports_dir: Path | None = None
 
     def __post_init__(self):
         parsed = urlsplit(self.origin)
@@ -94,6 +95,14 @@ class WorkbenchConfig:
             if artifacts.is_relative_to(website) or website.is_relative_to(artifacts):
                 raise ValueError("private report artifacts must be outside the static website")
             object.__setattr__(self, "web_dir", website)
+        if self.reports_dir is not None:
+            reports = absolute_path(self.reports_dir, "WORKBENCH_REPORTS_DIR")
+            for other in (self.data_dir, self.revocation_dir, self.artifact_root, self.web_dir):
+                if other is not None and (
+                    reports.is_relative_to(other) or other.is_relative_to(reports)
+                ):
+                    raise ValueError("live reports require a separate directory")
+            object.__setattr__(self, "reports_dir", reports)
         for name, lo, hi in (
             ("report_days", 1, 3650),
             ("study_days", 1, 3650),
@@ -127,6 +136,7 @@ class WorkbenchConfig:
             engine=EngineConfig.from_env(env),
             data_dir=env.get("WORKBENCH_DATA_DIR", ""),
             web_dir=env.get("WORKBENCH_WEB_DIR") or None,
+            reports_dir=env.get("WORKBENCH_REPORTS_DIR") or None,
             revocation_dir=env.get("WORKBENCH_REVOCATION_DIR") or None,
             artifact_root=env.get("WORKBENCH_ARTIFACT_ROOT") or None,
             allow_loopback_http=flags["WORKBENCH_ALLOW_LOOPBACK_HTTP"],
