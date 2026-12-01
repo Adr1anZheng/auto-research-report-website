@@ -495,6 +495,16 @@ class AgentLedgerManager:
                 ).fetchone()
             if totals[2]:
                 return turn | {"settlement_state": "pending"}
+            if turn["state"] == "reserved" and not turn["started"] and error_code == "cancelled":
+                # release_unstarted_turn rechecks state and paid intents under its
+                # own SQLite writer lock, so an execution claim cannot race a refund.
+                self.control_call(self.control_store.release_unstarted_turn, turn_id)
+                with self.control_store.transaction() as db:
+                    db.execute(
+                        "UPDATE wb_agent_usage_ledger SET error_code=? WHERE turn_id=? AND state='released'",
+                        (error_code, turn_id),
+                    )
+                return self.turn(turn_id) | {"settlement_state": "settled"}
             if turn["state"] == "settled":
                 if (turn["actual_tokens"], turn["actual_cost_nusd"], turn["error_code"]) != (
                     *totals[:2],

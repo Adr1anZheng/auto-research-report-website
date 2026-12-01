@@ -19,6 +19,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
+from starlette.responses import Response
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -92,6 +93,9 @@ MAX_PAYLOAD_BYTES = 60_000
 MAX_FRAME_BYTES = 65_536
 REPLAY_SECONDS = 600.0
 REPLAY_EVENTS = 1000
+DEFAULT_SETTINGS = dict(
+    use_reports=True, use_notes=True, use_global_memory=False, use_public_daily=True
+)
 
 
 class AgentRuntimeError(HTTPException):
@@ -174,7 +178,9 @@ def encode_sse_frame(turn_id, seq, event_type, payload, *, at):
     return result
 
 
-def split_message_delta_chunks(text, *, turn_id, message_id, start_seq=1, at=0.0):
+def split_message_delta_chunks(
+    text, *, turn_id, message_id, start_seq=1, at=0.0, payload_extra=None
+):
     """Yield payloads, preserving codepoints, including JSON escape overhead."""
     if not isinstance(text, str):
         raise fail("invalid_request")
@@ -183,7 +189,9 @@ def split_message_delta_chunks(text, *, turn_id, message_id, start_seq=1, at=0.0
         low, high, accepted = 0, min(len(text) - offset, MAX_PAYLOAD_BYTES), 0
         while low <= high:
             mid = (low + high) // 2
-            payload = dict(messageId=message_id, text=text[offset : offset + mid])
+            payload = dict(
+                messageId=message_id, text=text[offset : offset + mid], **(payload_extra or {})
+            )
             try:
                 encode_sse_frame(turn_id, seq, "message.delta", payload, at=at)
             except AgentRuntimeError:
@@ -192,7 +200,9 @@ def split_message_delta_chunks(text, *, turn_id, message_id, start_seq=1, at=0.0
                 accepted, low = mid, mid + 1
         if not accepted and text:
             raise fail("invalid_request")
-        yield dict(messageId=message_id, text=text[offset : offset + accepted])
+        yield dict(
+            messageId=message_id, text=text[offset : offset + accepted], **(payload_extra or {})
+        )
         if not text:
             break
         offset, seq = offset + accepted, seq + 1
@@ -222,56 +232,212 @@ class EventJournal:
             )
             return meta
 
-    def verify_sources(self, owner, source_ids, *, excerpt=True, db=None):
+    def source_closure(self, db, source_ids):
+        """Include identity-only provenance even before it has a kb_sources row."""
+        pending, found = list(source_ids), set()
+        while pending:
+            key = pending.pop()
+            if not isinstance(key, str) or not key:
+                raise fail("stream_resume_unavailable")
+            if key in found:
+                continue
+            found.add(key)
+            source = db.execute(
+                "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (key,)
+            ).fetchone()
+            if source is not None and source[0] in {"memory", "note"}:
+                pending.append(f"{source[0]}:{source[1]}")
+            pending.extend(
+                r[0]
+                for r in db.execute(
+                    "SELECT source_id FROM agent_source_refs WHERE target_type='source' AND target_id=?",
+                    (key,),
+                )
+            )
+            kind, _, identity = key.partition(":")
+            if kind == "memory":
+                row = db.execute(
+                    "SELECT * FROM agent_memories WHERE memory_id=?", (identity,)
+                ).fetchone()
+                if row is None or row["state"] != "committed" or row["deleted_at"] is not None:
+                    raise fail("stream_resume_unavailable")
+                refs = json.loads(row["source_refs_json"])
+                if type(refs) is not list:
+                    raise fail("stream_resume_unavailable")
+                pending.extend(refs)
+            elif kind == "note":
+                row = db.execute(
+                    "SELECT * FROM highlight_notes WHERE note_id=?", (identity,)
+                ).fetchone()
+                if row is None or row["deleted_at"] is not None:
+                    raise fail("stream_resume_unavailable")
+                pending.append(row["source_id"])
+                if row["report_id"]:
+                    parent = db.execute(
+                        "SELECT source_key FROM kb_sources WHERE source_type='report' AND source_id=?",
+                        (row["report_id"],),
+                    ).fetchone()
+                    if parent is None:
+                        raise fail("stream_resume_unavailable")
+                    pending.append(parent[0])
+            if kind in {"memory", "note"}:
+                pending.extend(
+                    r[0]
+                    for r in db.execute(
+                        "SELECT source_id FROM agent_source_refs WHERE target_type=? AND target_id=?",
+                        (kind, identity),
+                    )
+                )
+        return found
+
+    def verify_sources(
+        self, owner, source_ids, *, excerpt=True, retained_source_ids=(), session_id=None, db=None
+    ):
         source_ids = tuple(source_ids)
         if db is None:
             with self.kb_store.connection(owner) as connection:
-                return self.verify_sources(owner, source_ids, excerpt=excerpt, db=connection)
+                return self.verify_sources(
+                    owner,
+                    source_ids,
+                    excerpt=excerpt,
+                    retained_source_ids=retained_source_ids,
+                    session_id=session_id,
+                    db=connection,
+                )
         try:
-            for source_id in source_ids:
-                if not isinstance(source_id, str):
-                    raise ValueError("invalid reference")
-                self.kb_store._source(db, source_id, self.clock(), excerpt=excerpt)
-                if self.control_store is not None:
-                    reports = db.execute(
-                        "WITH RECURSIVE refs(id) AS (SELECT ? UNION SELECT r.source_id FROM agent_source_refs r JOIN refs ON r.target_id=refs.id WHERE r.target_type='source') SELECT s.source_id,s.study_id FROM kb_sources s JOIN refs ON refs.id=s.source_key WHERE s.source_type='report'",
-                        (source_id,),
-                    ).fetchall()
+            refs = self.source_closure(db, source_ids)
+            excerpts = (
+                self.source_closure(db, set(source_ids) - set(retained_source_ids))
+                if excerpt
+                else set()
+            )
+            session = None
+            settings = DEFAULT_SETTINGS.copy()
+            if session_id is not None:
+                session = self.kb_store._session(db, session_id, writable=False)
+                if self.control_store is not None and session["study_id"]:
+                    saved = self.control_store.get_project_settings(owner, session["study_id"])
+                    if saved:
+                        settings.update({k: bool(saved[k]) for k in settings})
+            archived_any = False
+            for key in refs:
+                source = self.kb_store._live_source(db, key)
+                kind, _, identity = key.partition(":")
+                if kind not in {"memory", "note"}:
+                    if source is None:
+                        raise ValueError("missing source")
+                    kind, identity = source["source_type"], source["source_id"]
+                if db.execute(
+                    "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type=? AND source_id=?))",
+                    (key, kind, identity),
+                ).fetchone():
+                    raise ValueError("revoked identity")
+                if kind in {"memory", "note"}:
+                    # A noncanonical source key still has to prove the live identity.
+                    self.source_closure(db, (f"{kind}:{identity}",))
+                if session is not None:
+                    switch = {
+                        "report": "use_reports",
+                        "note": "use_notes",
+                        "notes": "use_notes",
+                        "public_daily": "use_public_daily",
+                    }.get(kind)
+                    if switch and not settings[switch]:
+                        raise ValueError("disabled source")
+                    if kind == "memory" and not settings["use_global_memory"]:
+                        memory = db.execute(
+                            "SELECT session_id FROM agent_memories WHERE memory_id=?", (identity,)
+                        ).fetchone()
+                        if memory is None or memory[0] != session_id:
+                            raise ValueError("nonlocal memory")
+                    if (
+                        source is not None
+                        and kind != "memory"
+                        and source["study_id"] not in {None, session["study_id"]}
+                    ):
+                        raise ValueError("foreign study")
+                archived = False
+                if source is not None:
+                    cutoff = source["readable_until"]
+                    archived = source["state"] == "summary_only" or (
+                        (kind == "report" or cutoff is not None)
+                        and (
+                            type(cutoff) not in (int, float)
+                            or not math.isfinite(cutoff)
+                            or cutoff <= max(0, self.clock())
+                        )
+                    )
+                if kind == "report" and self.control_store is not None:
                     with self.control_store.connection() as control:
-                        for identity, study in reports:
-                            if control.execute(
-                                "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
-                                (identity, study),
-                            ).fetchone():
-                                raise ValueError("revoked report")
-                            report = control.execute(
-                                "SELECT owner_user_id,delete_requested_at,user_readable_until,content_state,archive_state FROM wb_research_reports WHERE report_id=?",
-                                (identity,),
-                            ).fetchone()
-                            if report is None:
-                                continue
-                            cutoff = report["user_readable_until"]
+                        if control.execute(
+                            "SELECT 1 FROM wb_research_tombstones WHERE (object_id=? AND kind IN ('report','job')) OR (object_id=? AND kind='study')",
+                            (identity, source["study_id"]),
+                        ).fetchone():
+                            raise ValueError("revoked report")
+                        report = control.execute(
+                            "SELECT * FROM wb_research_reports WHERE report_id=?", (identity,)
+                        ).fetchone()
+                        if report is not None:
                             if (
                                 report["owner_user_id"] != owner
                                 or report["delete_requested_at"] is not None
                                 or report["content_state"] != "ready"
-                                or excerpt
-                                and (
-                                    report["archive_state"] != "online"
-                                    or type(cutoff) not in (int, float)
-                                    or not math.isfinite(cutoff)
-                                    or cutoff <= max(0, self.clock())
-                                )
                             ):
-                                raise ValueError("unreadable report")
-        except (ValueError, TypeError):
+                                raise ValueError("deleted report")
+                            cutoff = report["user_readable_until"]
+                            archived |= (
+                                report["archive_state"] != "online"
+                                or type(cutoff) not in (int, float)
+                                or not math.isfinite(cutoff)
+                                or cutoff <= max(0, self.clock())
+                            )
+                if archived and key in excerpts:
+                    raise ValueError("expired excerpt")
+                archived_any |= archived
+            return refs, archived_any
+        except (ValueError, TypeError, KeyError):
             raise fail("stream_resume_unavailable") from None
 
-    @staticmethod
-    def excerpt_event(event_type, payload):
-        return not (event_type == "tool.result" and payload.get("sourceArchived") is True)
+    def persist_refs(
+        self, owner, db, source_ids, target_type, target_id, *, session_id, retained_source_ids=()
+    ):
+        refs, archived = self.verify_sources(
+            owner, source_ids, db=db, session_id=session_id, retained_source_ids=retained_source_ids
+        )
+        real = {
+            key
+            for key in refs
+            if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+        }
+        # Only real keys enter the FK table. Identity refs remain in source_refs_json.
+        # _refs(excerpt=False) still checks active deletion for retained summaries.
+        self.kb_store._refs(db, real, target_type, target_id, self.clock(), excerpt=False)
+        self.kb_store._refs(db, real, "session", session_id, self.clock(), excerpt=False)
+        return refs, archived
 
-    def append(self, owner, turn_id, event_type, payload, *, source_ids=()):
+    def event_provenance(self, db, turn_id, event):
+        refs = set(json.loads(event["source_refs_json"]))
+        refs.update(
+            r[0]
+            for r in db.execute(
+                "SELECT source_id FROM agent_source_refs WHERE target_type='event' AND target_id=?",
+                (f"{turn_id}:{event['seq']}",),
+            )
+        )
+        meta = self.metadata(db, turn_id)
+        retained = meta.get("retainedEvents", {}).get(str(event["seq"]), [])
+        session_id = db.execute(
+            "SELECT session_id FROM agent_turns WHERE turn_id=?", (turn_id,)
+        ).fetchone()[0]
+        return self.verify_sources(
+            owner=db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0],
+            source_ids=refs,
+            retained_source_ids=retained,
+            session_id=session_id,
+            db=db,
+        )
+
+    def append(self, owner, turn_id, event_type, payload, *, source_ids=(), retained_source_ids=()):
         validate_event(event_type, payload)
         with self.kb_store.transaction(owner) as db:
             row = db.execute(
@@ -299,11 +465,16 @@ class EventJournal:
                 raise fail("stream_resume_unavailable")
             now, seq = self.clock(), high + 1
             encode_sse_frame(turn_id, seq, event_type, payload, at=now)
-            excerpt = self.excerpt_event(event_type, payload)
-            self.verify_sources(owner, source_ids, db=db, excerpt=excerpt)
             self.kb_store._session(db, row["session_id"])
-            self.kb_store._refs(db, source_ids, "event", f"{turn_id}:{seq}", now, excerpt=excerpt)
-            self.kb_store._refs(db, source_ids, "session", row["session_id"], now)
+            source_ids, _ = self.persist_refs(
+                owner,
+                db,
+                source_ids,
+                "event",
+                f"{turn_id}:{seq}",
+                session_id=row["session_id"],
+                retained_source_ids=retained_source_ids,
+            )
             db.execute(
                 "INSERT INTO agent_turn_events VALUES(?,?,?,?,?,?)",
                 (
@@ -336,6 +507,18 @@ class EventJournal:
                 turn_id,
                 lastSeq=actual,
                 firstSeq=floor,
+                retainedEvents={
+                    k: v
+                    for k, v in (
+                        meta.get("retainedEvents", {})
+                        | (
+                            {str(seq): sorted(set(retained_source_ids))}
+                            if retained_source_ids
+                            else {}
+                        )
+                    ).items()
+                    if int(k) >= floor
+                },
                 **({"completionPending": False} if event_type == "turn.completed" else {}),
             )
             db.execute(
@@ -355,77 +538,61 @@ class EventJournal:
             ]
 
     def validate_replay(self, owner, turn_id, last_event_id=None, *, verify_window=True):
+        cutoff = self.clock() - REPLAY_SECONDS
         with self.kb_store.connection(owner) as db:
-            bounds = db.execute(
-                "SELECT MIN(seq),MAX(seq),COUNT(*) FROM agent_turn_events WHERE turn_id=?",
-                (turn_id,),
-            ).fetchone()
-            minimum, maximum, count = bounds
-            maximum = maximum or 0
+            maximum = db.execute(
+                "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=?", (turn_id,)
+            ).fetchone()[0]
             meta = self.metadata(db, turn_id)
-            if maximum != meta.get("lastSeq", maximum) or (
-                count and minimum != meta.get("firstSeq", minimum)
-            ):
+            if maximum != meta.get("lastSeq", maximum):
                 raise fail("stream_resume_unavailable")
-            after = 0
             if last_event_id is not None:
                 if not isinstance(last_event_id, str) or not re.fullmatch(
                     re.escape(turn_id) + r":[1-9][0-9]{0,18}", last_event_id
                 ):
                     raise fail("stream_resume_unavailable")
                 after = int(last_event_id.rsplit(":", 1)[1])
-                # Reject ahead cursors before binding them as SQLite integers.
                 if after > maximum or maximum - after > REPLAY_EVENTS:
                     raise fail("stream_resume_unavailable")
                 cursor = db.execute(
-                    "SELECT created_at FROM agent_turn_events WHERE turn_id=? AND seq=?",
-                    (turn_id, after),
+                    "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?", (turn_id, after)
                 ).fetchone()
-                if (
-                    after > maximum
-                    or maximum - after > REPLAY_EVENTS
-                    or cursor is None
-                    or cursor[0] < self.clock() - REPLAY_SECONDS
-                ):
+                if cursor is None or cursor["created_at"] < cutoff:
                     raise fail("stream_resume_unavailable")
-            elif minimum is not None and minimum != 1:
-                raise fail("stream_resume_unavailable")
-            if count and count != maximum - minimum + 1:
-                raise fail("stream_resume_unavailable")
-        if not verify_window:
-            return after
-        # Validate the entire retained window, even references before the cursor.
-        scanned = (minimum or 1) - 1
-        while scanned < maximum:
-            page = self.page(owner, turn_id, scanned)
-            if not page:
-                raise fail("stream_resume_unavailable")
-            for event in page:
-                if (
-                    event["seq"] != scanned + 1
-                    or event["created_at"] < self.clock() - REPLAY_SECONDS
-                ):
+                if verify_window:
+                    self.frame(owner, turn_id, dict(cursor))
+            else:
+                first = db.execute(
+                    "SELECT MIN(seq) FROM agent_turn_events WHERE turn_id=? AND seq>=? AND created_at>=?",
+                    (turn_id, max(1, maximum - REPLAY_EVENTS + 1), cutoff),
+                ).fetchone()[0]
+                expired = db.execute(
+                    "SELECT COALESCE(MAX(seq),0) FROM agent_turn_events WHERE turn_id=? AND created_at<?",
+                    (turn_id, cutoff),
+                ).fetchone()[0]
+                expected = max(meta.get("firstSeq", 1), maximum - REPLAY_EVENTS + 1, expired + 1)
+                if maximum and (first is None or first != expected):
                     raise fail("stream_resume_unavailable")
-                try:
-                    payload = json.loads(event["payload_json"])
-                    encode_sse_frame(
-                        turn_id,
-                        event["seq"],
-                        event["event_type"],
-                        payload,
-                        at=event["created_at"],
-                    )
-                    refs = json.loads(event["source_refs_json"])
-                    if not payload or type(refs) is not list:
-                        raise fail("invalid_request")
-                except (AgentRuntimeError, ValueError, TypeError, KeyError, OverflowError):
-                    raise fail("stream_resume_unavailable") from None
-                self.verify_sources(
-                    owner,
-                    refs,
-                    excerpt=self.excerpt_event(event["event_type"], payload),
-                )
-                scanned = event["seq"]
+                after = (first or 1) - 1
+            count, earliest = db.execute(
+                "SELECT COUNT(*),MIN(created_at) FROM agent_turn_events WHERE turn_id=? AND seq>?",
+                (turn_id, after),
+            ).fetchone()
+            if count != maximum - after or (count and earliest < cutoff):
+                raise fail("stream_resume_unavailable")
+        if verify_window:
+            scanned = after
+            while scanned < maximum:
+                page = self.page(owner, turn_id, scanned)
+                if not page:
+                    raise fail("stream_resume_unavailable")
+                for event in page:
+                    if event["seq"] > maximum:
+                        break
+                    if event["seq"] != scanned + 1:
+                        raise fail("stream_resume_unavailable")
+                    self.frame(owner, turn_id, event)
+                    scanned = event["seq"]
         return after
 
     def frame(self, owner, turn_id, event):
@@ -440,14 +607,22 @@ class EventJournal:
                 or current["created_at"] < self.clock() - REPLAY_SECONDS
             ):
                 raise fail("stream_resume_unavailable")
-            self.verify_sources(
-                owner,
-                json.loads(current["source_refs_json"]),
-                db=db,
-                excerpt=self.excerpt_event(
-                    event["event_type"], json.loads(current["payload_json"])
-                ),
-            )
+            try:
+                if (
+                    not json.loads(current["payload_json"])
+                    or type(json.loads(current["source_refs_json"])) is not list
+                ):
+                    raise ValueError("scrubbed event")
+                self.event_provenance(db, turn_id, current)
+                encode_sse_frame(
+                    turn_id,
+                    event["seq"],
+                    event["event_type"],
+                    json.loads(event["payload_json"]),
+                    at=event["created_at"],
+                )
+            except (AgentRuntimeError, ValueError, TypeError, KeyError, OverflowError):
+                raise fail("stream_resume_unavailable") from None
             return encode_sse_frame(
                 turn_id,
                 event["seq"],
@@ -484,6 +659,8 @@ class TurnRuntimeState:
     call_index: int = 0
     inflight_calls: set[str] = field(default_factory=set)
     source_ids: set[str] = field(default_factory=set)
+    excerpt_source_ids: set[str] = field(default_factory=set)
+    retained_source_ids: set[str] = field(default_factory=set)
 
 
 class StreamHandle(NamedTuple):
@@ -492,6 +669,8 @@ class StreamHandle(NamedTuple):
     iterator: object
     connection_id: str
     fence: int
+    auth_session_hash: str
+    superseded: asyncio.Event
 
     def __aiter__(self):
         return self.iterator
@@ -501,6 +680,130 @@ class StreamHandle(NamedTuple):
 
     async def aclose(self):
         await self.iterator.aclose()
+
+
+class CancellableSSEResponse(Response):
+    """Cancel the actual ASGI send under backpressure, not just its producer."""
+
+    def __init__(self, coordinator, state, handle):
+        super().__init__(content=b"", status_code=200, headers=SSE_HEADERS)
+        del self.headers["content-length"]
+        self.coordinator, self.state, self.handle = coordinator, state, handle
+
+    async def __call__(self, scope, receive, send):
+        coordinator, state, handle = self.coordinator, self.state, self.handle
+        service = coordinator.service
+        abort, disconnected = asyncio.Event(), asyncio.Event()
+        pending_frame = None
+
+        def authorized():
+            service.authorize_state(state, auth_session_hash=handle.auth_session_hash, write=True)
+            if (
+                state.revoked_event.is_set()
+                or handle.superseded.is_set()
+                or not coordinator._lease_current(
+                    state, handle.connection_id, handle.fence, renew=True
+                )
+            ):
+                return False
+            if pending_frame and pending_frame.startswith(b"id: "):
+                seq = int(pending_frame.split(b"\n", 1)[0].rsplit(b":", 1)[1])
+                with service.kb_store.connection(state.owner_user_id) as db:
+                    row = db.execute(
+                        "SELECT * FROM agent_turn_events WHERE turn_id=? AND seq=?",
+                        (state.turn_id, seq),
+                    ).fetchone()
+                if (
+                    row is None
+                    or service.journal.frame(state.owner_user_id, state.turn_id, dict(row))
+                    != pending_frame
+                ):
+                    return False
+            return True
+
+        async def watch_authority():
+            while not abort.is_set():
+                try:
+                    if not authorized():
+                        abort.set()
+                        return
+                except AgentRuntimeError as exc:
+                    abort.set()
+                    if exc.code in {"unauthenticated", "authz_stale", "forbidden"}:
+                        state.revoked_event.set()
+                        await service.cancel_turn(state.turn_id)
+                    return
+                await asyncio.sleep(coordinator.tick)
+
+        async def watch_disconnect():
+            while True:
+                if (await receive())["type"] == "http.disconnect":
+                    disconnected.set()
+                    abort.set()
+                    return
+
+        async def guarded_send(message):
+            send_task = asyncio.create_task(send(message))
+            aborted = asyncio.create_task(abort.wait())
+            try:
+                await asyncio.wait((send_task, aborted), return_when=asyncio.FIRST_COMPLETED)
+                if abort.is_set():
+                    return False
+                await send_task
+                return True
+            finally:
+                for task in (send_task, aborted):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(send_task, aborted, return_exceptions=True)
+
+        watchers = [asyncio.create_task(watch_authority()), asyncio.create_task(watch_disconnect())]
+        producer = None
+        aborted = asyncio.create_task(abort.wait())
+        try:
+            # Start contains no private data. Also race it so the entire lifecycle is cancellable.
+            if not await guarded_send(
+                {"type": "http.response.start", "status": 200, "headers": self.raw_headers}
+            ):
+                return
+            while not abort.is_set():
+                producer = asyncio.create_task(anext(handle.iterator))
+                await asyncio.wait((producer, aborted), return_when=asyncio.FIRST_COMPLETED)
+                if abort.is_set():
+                    break
+                try:
+                    pending_frame = producer.result()
+                except StopAsyncIteration:
+                    break
+                if not authorized():
+                    abort.set()
+                    break
+                if not await guarded_send(
+                    {"type": "http.response.body", "body": pending_frame, "more_body": True}
+                ):
+                    break
+                pending_frame = None
+        except AgentRuntimeError:
+            abort.set()
+        finally:
+            for task in [*watchers, aborted, producer]:
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in [*watchers, aborted, producer] if task is not None),
+                return_exceptions=True,
+            )
+            await handle.aclose()
+            await coordinator.disconnect(state, handle.connection_id, handle.fence)
+            if not disconnected.is_set():
+                # Empty termination is safe even after revocation; it must never stall cleanup.
+                try:
+                    await asyncio.wait_for(
+                        send({"type": "http.response.body", "body": b"", "more_body": False}),
+                        timeout=coordinator.tick,
+                    )
+                except (TimeoutError, OSError):
+                    pass
 
 
 class StreamCoordinator:
@@ -516,6 +819,25 @@ class StreamCoordinator:
         self.tick = min(0.05, heartbeat_seconds)
         self.lease_seconds = max(2, math.ceil(heartbeat_seconds * 3))
 
+    def refresh_execution_connection(self, state):
+        with self.service.control_store.connection() as db:
+            lease = db.execute(
+                "SELECT * FROM wb_agent_stream_leases WHERE turn_id=?", (state.turn_id,)
+            ).fetchone()
+        if lease is not None and lease["lease_until"] > self.service.clock():
+            if lease["fence"] > state.fence:
+                state.superseded_event.set()
+            if not state.terminal and not state.cancelled:
+                state.allow_new_side_effects = True
+                state.connected.set()
+            return lease
+        if lease is not None and state.fence:
+            # The current client may belong to another worker. Its disconnection
+            # pauses this executor too, while the durable grace deadline runs.
+            state.allow_new_side_effects = False
+            state.connected.clear()
+        return None
+
     async def reconcile_disconnect_deadline(self, turn_id):
         state = self.service.states[turn_id]
         async with state.lock:
@@ -525,7 +847,10 @@ class StreamCoordinator:
     async def _reconcile_locked(self, state):
         with self.service.kb_store.connection(state.owner_user_id) as db:
             meta = self.service.journal.metadata(db, state.turn_id)
+        lease = self.refresh_execution_connection(state)
         deadline = meta.get("disconnectDeadline")
+        if lease is not None and lease["fence"] > meta.get("disconnectFence", state.fence):
+            deadline = None
         if deadline != state.disconnect_deadline or deadline is None:
             state.disconnect_monotonic_deadline = None
         state.disconnect_deadline = deadline
@@ -581,7 +906,11 @@ class StreamCoordinator:
             if not state.terminal:
                 service.start_turn(state)
             return StreamHandle(
-                self.stream(state, connection_id, fence, superseded, after), connection_id, fence
+                self.stream(state, connection_id, fence, superseded, after),
+                connection_id,
+                fence,
+                auth_session_hash,
+                superseded,
             )
 
     def _lease_current(self, state, connection_id, fence, *, renew=False):
@@ -632,12 +961,6 @@ class StreamCoordinator:
                     return
                 # The full window was authorized before headers. Recheck bounds
                 # and gaps here; frame() reauthorizes the actual content at yield.
-                service.journal.validate_replay(
-                    state.owner_user_id,
-                    state.turn_id,
-                    f"{state.turn_id}:{after}" if after else None,
-                    verify_window=False,
-                )
                 page = service.journal.page(state.owner_user_id, state.turn_id, after)
                 for event in page:
                     if superseded.is_set() or state.revoked_event.is_set():
@@ -645,12 +968,6 @@ class StreamCoordinator:
                     service.authorize_state(state, write=True)
                     if not self._lease_current(state, connection_id, fence):
                         return
-                    service.journal.validate_replay(
-                        state.owner_user_id,
-                        state.turn_id,
-                        f"{state.turn_id}:{after}" if after else None,
-                        verify_window=False,
-                    )
                     if event["seq"] != after + 1:
                         return
                     frame = service.journal.frame(state.owner_user_id, state.turn_id, event)
@@ -668,6 +985,12 @@ class StreamCoordinator:
                 if monotonic() - last_ping >= self.heartbeat_seconds:
                     last_ping = monotonic()
                     yield b": ping\n\n"
+                with service.kb_store.connection(state.owner_user_id) as db:
+                    private = db.execute(
+                        "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+                    ).fetchone()
+                if private and private[0] in TERMINAL_STATES:
+                    state.terminal = True
                 if state.terminal and not page:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
@@ -709,20 +1032,28 @@ class StreamCoordinator:
             if state.connection_id != connection_id or state.fence != fence:
                 return
             state.connection_id = None
+            if not removed:
+                # Stream ownership moved. Execution continues under the live lease.
+                self.refresh_execution_connection(state)
+                state.superseded_event.set()
+                return
+            with service.kb_store.connection(state.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (state.turn_id,)
+                ).fetchone()
+            state.terminal |= private is None or private[0] in TERMINAL_STATES
             state.allow_new_side_effects = False
             state.connected.clear()
             if state.terminal:
                 service.prune_states()
-            if not removed:
-                # A competing process owns this turn. Never cancel its execution
-                # or overwrite its durable disconnect metadata.
-                state.superseded_event.set()
-                return
             if not state.terminal and removed:
                 state.disconnect_deadline = service.clock() + self.disconnect_grace_seconds
                 state.disconnect_monotonic_deadline = monotonic() + self.disconnect_grace_seconds
                 service.journal.update_metadata(
-                    state.owner_user_id, state.turn_id, disconnectDeadline=state.disconnect_deadline
+                    state.owner_user_id,
+                    state.turn_id,
+                    disconnectDeadline=state.disconnect_deadline,
+                    disconnectFence=fence,
                 )
                 if state.watcher is None or state.watcher.done():
                     state.watcher = asyncio.create_task(self._watch(state))

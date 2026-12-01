@@ -7,6 +7,7 @@ response and cannot model two browsers disconnecting an unfinished response.
 """
 
 import asyncio
+import hashlib
 import json
 import socket
 import sqlite3
@@ -678,14 +679,19 @@ def test_replay_pages_trimming_expiration_and_gap(env, monkeypatch):
         db.set_trace_callback(queries.append)
     assert journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:3") == 3
     assert max(pages) <= 17 and len(pages) >= 59
-    assert all("LIMIT 17" in q for q in queries if q.startswith("SELECT * FROM agent_turn_events"))
-    for cursor in (None, f"{row['turn_id']}:1"):
-        with pytest.raises(AgentRuntimeError):
-            journal.validate_replay(OWNER, row["turn_id"], cursor)
+    assert all(
+        "LIMIT 17" in q
+        for q in queries
+        if q.startswith("SELECT * FROM agent_turn_events") and "ORDER BY" in q
+    )
+    assert journal.validate_replay(OWNER, row["turn_id"]) == 2
+    with pytest.raises(AgentRuntimeError):
+        journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:1")
     with env.kb.transaction(OWNER) as db:
         db.execute("DELETE FROM agent_turn_events WHERE turn_id=? AND seq=500", (row["turn_id"],))
+    assert journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:600") == 600
     with pytest.raises(AgentRuntimeError):
-        journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:600")
+        journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:400")
     with env.kb.connection(OWNER) as db:
         db.set_trace_callback(None)
     other = reserve(env)
@@ -1341,7 +1347,10 @@ def test_report_and_note_30day_retention_and_deletion(env):
             db.execute("UPDATE wb_auth_sessions SET expires_at=?", (env.clock() + 86400,))
         archived = await runtime.skills.report_section_reader(context, REPORT)
         assert archived.source_archived
-        assert [row["text"] for row in archived.data["sections"]] == ["bounded summary"]
+        assert [row["text"] for row in archived.data["sections"]] == [
+            "bounded summary",
+            "my own note",
+        ]
         notes = await runtime.skills.note_lookup(context)
         assert notes.data["notes"][0]["note_markdown"] == "my own note"
         assert notes.data["notes"][0]["highlight_text"] == ""
@@ -1371,15 +1380,18 @@ def test_research_draft_requires_confirmation_and_never_enqueues(env, caplog):
             "research_query_draft",
             dict(studyId=env.studies[OWNER], query=PRIVATE, days=30),
         )
-        assert output.data["confirmationToken"]
+        assert output.data["confirmationHash"]
         with env.kb.connection(OWNER) as db:
             tool = db.execute(
-                "SELECT * FROM agent_tool_calls WHERE tool_name='research_query_draft'"
+                "SELECT * FROM agent_tool_calls WHERE tool_name='research_query'"
             ).fetchone()
             draft = json.loads(tool["output_json"])
-            assert draft["draft"]["query"] == PRIVATE
-            assert draft["confirmationHash"] != output.data["confirmationToken"]
-            assert draft["confirmationExpiresAt"] > env.clock() and not draft["confirmationUsed"]
+            assert json.loads(tool["input_json"])["query"] == PRIVATE
+            assert draft["confirmationHash"] == output.data["confirmationHash"]
+            assert (
+                draft["confirmationExpiresAt"] > env.clock()
+                and draft["status"] == "pending_confirmation"
+            )
             events = db.execute(
                 "SELECT * FROM agent_turn_events WHERE turn_id=? ORDER BY seq", (row["turn_id"],)
             ).fetchall()
@@ -1607,8 +1619,9 @@ def test_leading_purged_event_and_completed_row_purge_cannot_reset_sequence(env)
     journal = terminal(env, row)
     with env.kb.transaction(OWNER) as db:
         db.execute("DELETE FROM agent_turn_events WHERE turn_id=? AND seq=1", (row["turn_id"],))
+    assert journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:2") == 2
     with pytest.raises(AgentRuntimeError):
-        journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:2")
+        journal.validate_replay(OWNER, row["turn_id"])
     with env.kb.transaction(OWNER) as db:
         db.execute("DELETE FROM agent_turn_events WHERE turn_id=?", (row["turn_id"],))
     with pytest.raises(AgentRuntimeError):
@@ -1797,7 +1810,7 @@ def test_at_research_query_handoff_is_only_a_private_draft(env):
             runtime.state(OWNER, row["turn_id"]), auth_session_hash=fingerprint(env.tokens[OWNER])
         )
         content = await consume(iterator)
-        assert b'"tool":"research_query_draft"' in content
+        assert b'"tool":"research_query"' in content
         assert b'"status":"pending_confirmation"' in content
         with env.control.connection() as db:
             assert PRIVATE not in "\n".join(db.iterdump())
@@ -1851,7 +1864,7 @@ def test_chunked_cancel_body_without_json_content_type_is_rejected(env):
     asyncio.run(scenario())
 
 
-def test_notes_setting_is_independent_of_reports_setting(env):
+def test_report_linked_notes_honor_both_source_switches(env):
     async def scenario():
         add_report(env)
         env.kb.upsert_highlight_note(
@@ -1868,9 +1881,9 @@ def test_notes_setting_is_independent_of_reports_setting(env):
         )
         runtime = service(env)
         context, _ = context_for(env, runtime)
-        assert (await runtime.skills.note_lookup(context)).data["notes"]
+        assert not (await runtime.skills.note_lookup(context)).data["notes"]
         result = await runtime.skills.kb_decision_search(context, "independentnote")
-        assert result.data["hits"]
+        assert not result.data["hits"]
         assert all(PRIVATE not in row["text"] for row in result.data["hits"])
         await runtime.aclose()
 
@@ -2520,7 +2533,7 @@ def test_cross_service_fences_and_old_disconnect_do_not_cancel_new_lease(env):
     asyncio.run(scenario())
 
 
-def test_superseded_worker_cannot_begin_another_side_effect(env):
+def test_superseded_stream_preserves_execution_side_effects(env):
     async def scenario():
         runtime, row, state, handle, _, entered, _ = await live(env)
         await asyncio.wait_for(entered.wait(), 2)
@@ -2531,12 +2544,10 @@ def test_superseded_worker_cannot_begin_another_side_effect(env):
             connection_id=str(uuid4()),
             authz_version=1,
         )
-        with pytest.raises(AgentRuntimeError, match="stream_conflict"):
-            runtime.check_side_effects(state)
-        await asyncio.wait_for(state.monitor, 2)
-        assert state.cancel_event.is_set()
+        runtime.check_side_effects(state)
+        assert state.superseded_event.is_set() and not state.cancel_event.is_set()
         await handle.aclose()
-        await runtime.aclose()
+        assert state.allow_new_side_effects and state.disconnect_deadline is None
         with env.control.connection() as db:
             current = db.execute("SELECT * FROM wb_agent_stream_leases").fetchone()
         assert (
@@ -2544,6 +2555,7 @@ def test_superseded_worker_cannot_begin_another_side_effect(env):
             and current["lease_until"] > env.clock()
         )
         assert env.ledger.turn(row["turn_id"])["state"] == "running"
+        await runtime.aclose()
 
     asyncio.run(scenario())
 
@@ -3086,6 +3098,855 @@ def test_terminal_state_cache_is_bounded_and_recoverable(env):
         )
         assert frames(await consume(handle))[-1]["payload"]["status"] == "completed"
         assert len(runtime.states) == 3
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("expired", ["cutoff", "summary_only"])
+@pytest.mark.parametrize("tool", ["report_section_reader", "kb_decision_search"])
+def test_node_refs_expiration_and_transitive_closure(env, expired, tool):
+    async def scenario():
+        source = add_report(env)
+        ancestor = add_report(env, str(uuid4()))
+        env.kb.upsert_kb_source(
+            OWNER, "derived-report", source_type="session", source_refs=(ancestor,)
+        )
+        env.kb.upsert_kb_node(
+            OWNER,
+            "linked-section",
+            source,
+            source_version=1,
+            source_refs=("derived-report",),
+            body="linkedprivateunique",
+        )
+        runtime = service(env)
+        context, _ = context_for(env, runtime)
+        with env.kb.transaction(OWNER) as db:
+            if expired == "cutoff":
+                db.execute(
+                    "UPDATE kb_sources SET readable_until=? WHERE source_key=?",
+                    (env.clock(), ancestor),
+                )
+            else:
+                db.execute(
+                    "UPDATE kb_sources SET state='summary_only' WHERE source_key=?", (ancestor,)
+                )
+        output = await runtime.skills.call(
+            context.state,
+            tool,
+            {"resourceId": source}
+            if tool == "report_section_reader"
+            else {"query": "linkedprivateunique"},
+        )
+        assert "linkedprivateunique" not in json.dumps(output.data)
+        with pytest.raises(AgentRuntimeError):
+            runtime.validate_citation(context.state, {"resourceId": "linked-section"})
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "tool", ["report_section_reader", "kb_decision_search", "note_lookup", "public_daily_search"]
+)
+def test_node_refs_switches_apply_to_all_readers_and_citations(env, tool):
+    async def scenario():
+        source = add_report(env)
+        env.kb.upsert_kb_source(OWNER, "disabled-daily", source_type="public_daily")
+        env.kb.upsert_kb_source(
+            OWNER, "middle", source_type="session", source_refs=("disabled-daily",)
+        )
+        if tool == "public_daily_search":
+            env.kb.upsert_kb_source(
+                OWNER, "daily-allowed", source_type="public_daily", title="https://example.com"
+            )
+            source = "daily-allowed"
+            # Disable a report ancestor while allowing the reader itself.
+            with env.kb.transaction(OWNER) as db:
+                db.execute(
+                    "DELETE FROM agent_source_refs WHERE target_type='source' AND target_id='middle'"
+                )
+                db.execute("INSERT INTO agent_source_refs VALUES(?,'source','middle')", (REPORT,))
+            env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_reports=False)
+        else:
+            env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_public_daily=False)
+        if tool == "note_lookup":
+            note = env.kb.upsert_highlight_note(
+                OWNER,
+                source_app="reader",
+                external_note_id="switch",
+                source_id=source,
+                version=1,
+                note_markdown="disablednodeprivate",
+            )
+            node_id = f"note:{note['note_id']}:note"
+            with env.kb.transaction(OWNER) as db:
+                db.execute("INSERT INTO agent_source_refs VALUES('middle','node',?)", (node_id,))
+        else:
+            node_id = "disabled-node"
+            env.kb.upsert_kb_node(
+                OWNER,
+                node_id,
+                source,
+                source_version=1,
+                source_refs=("middle",),
+                body="disablednodeprivate",
+            )
+        runtime = service(env)
+        context, _ = context_for(env, runtime)
+        output = await runtime.skills.call(
+            context.state,
+            tool,
+            {"resourceId": source}
+            if tool == "report_section_reader"
+            else {"query": "disablednodeprivate"},
+        )
+        assert "disablednodeprivate" not in json.dumps(output.data)
+        with pytest.raises(AgentRuntimeError):
+            runtime.validate_citation(context.state, {"resourceId": node_id})
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool", ["report_section_reader", "kb_decision_search"])
+@pytest.mark.parametrize("same_session", [False, True])
+def test_report_linked_memory_identity_privacy_and_mid_generation_undo(env, tool, same_session):
+    async def scenario():
+        source = add_report(env)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        memory_session = session if same_session else env.kb.create_session(OWNER)
+        memory = env.kb.propose_memory(
+            OWNER, memory_session, "revokedmemoryunique", source_ids=(source,)
+        )
+        env.kb.confirm_memory(OWNER, memory)
+        key = "memory:" + memory
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+        seen = []
+
+        async def answer(context, evidence, **_):
+            seen.append(evidence)
+            assert key in evidence.source_refs
+            env.kb.undo_memory(OWNER, memory)
+            return "revokedmemoryunique"
+
+        runtime = service(env, answer_generator=answer)
+        context, _ = context_for(env, runtime, session=session)
+        arguments = (
+            {"resourceId": source}
+            if tool == "report_section_reader"
+            else {"query": "revokedmemoryunique"}
+        )
+        output = await runtime.skills.call(context.state, tool, arguments)
+        assert ("revokedmemoryunique" in json.dumps(output.data)) == same_session
+        if same_session:
+            assert key in output.source_refs
+        env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_global_memory=True)
+        row = env.ledger.reserve_turn(
+            OWNER,
+            session,
+            {"message": "revokedmemoryunique", "tool": tool, "arguments": arguments},
+            idempotency_key=str(uuid4()),
+            authz_version=1,
+        )
+        state = runtime.state(OWNER, row["turn_id"])
+        handle = await runtime.streams.connect(
+            state, auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        wire = await consume(handle)
+        await state.task
+        assert len(seen) == 1
+        assert not any(f["payload"].get("text") == "revokedmemoryunique" for f in frames(wire))
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute(
+                "SELECT 1 FROM agent_messages WHERE turn_id=? AND role='assistant'",
+                (state.turn_id,),
+            ).fetchone()
+            event = db.execute(
+                "SELECT source_refs_json FROM agent_turn_events WHERE turn_id=? AND event_type='tool.result'",
+                (state.turn_id,),
+            ).fetchone()
+            assert key in json.loads(event[0])
+        with pytest.raises(AgentRuntimeError, match="stream_resume_unavailable"):
+            runtime.journal.validate_replay(OWNER, state.turn_id)
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("abort_kind", ["authz", "takeover", "disconnect", "source_deleted"])
+def test_asgi_pending_private_send_is_cancelled_before_backpressure_releases(env, abort_kind):
+    async def scenario():
+        add_report(env)
+        app, runtime = app_for(env, answer_generator=lambda **_: "backpressured-private-answer")
+        row = reserve(env)
+        blocked, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        requests = asyncio.Queue()
+        await requests.put({"type": "http.request", "body": b"", "more_body": False})
+        delivered = []
+
+        async def send(message):
+            if message["type"] == "http.response.body" and b"event: message.delta" in message.get(
+                "body", b""
+            ):
+                blocked.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    cancelled.set()
+                    raise
+            delivered.append(message)
+
+        scope = dict(
+            type="http",
+            asgi={"version": "3.0"},
+            http_version="1.1",
+            method="GET",
+            scheme="https",
+            path=f"/api/agent/turns/{row['turn_id']}/events",
+            raw_path=b"/",
+            query_string=b"",
+            root_path="",
+            server=("workbench.sage.org.ai", 443),
+            client=("127.0.0.1", 1),
+            headers=[(k.lower().encode(), v.encode()) for k, v in headers(env).items()],
+        )
+        task = asyncio.create_task(app(scope, requests.get, send))
+        await asyncio.wait_for(blocked.wait(), 3)
+        if abort_kind == "authz":
+            with env.control.transaction() as db:
+                db.execute(
+                    "UPDATE wb_auth_members SET authz_version=authz_version+1 WHERE user_id=?",
+                    (OWNER,),
+                )
+        elif abort_kind == "takeover":
+            env.control.acquire_stream_lease(
+                OWNER,
+                row["turn_id"],
+                auth_session_hash=fingerprint(env.tokens[OWNER]),
+                connection_id=str(uuid4()),
+                authz_version=1,
+            )
+        elif abort_kind == "source_deleted":
+            purge_deleted_report(env.kb, OWNER, REPORT, now=env.clock())
+        else:
+            await requests.put({"type": "http.disconnect"})
+        await asyncio.wait_for(cancelled.wait(), 2)
+        assert not release.is_set()
+        release.set()
+        await asyncio.wait_for(task, 3)
+        assert not any(b"backpressured-private-answer" in m.get("body", b"") for m in delivered)
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_two_instances_reconnect_at_14_seconds_tails_one_execution(env):
+    async def scenario():
+        release = asyncio.Event()
+        model_a, model_b = FakeSystemOne(gate=release), FakeSystemOne()
+
+        async def single_decision(context):
+            await context.runtime.metered_client(context).noul("evidence", {"q": "relevance"})
+            return SkillOutput({"hits": [{"text": "cross-worker-result"}]})
+
+        registry = SkillRegistry([SkillSpec("single_decision", single_decision)])
+        service_a = service(env, systemone_client=model_a, skill_registry=registry)
+        service_b = service(env, systemone_client=model_b, skill_registry=registry)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        row = env.ledger.reserve_turn(
+            OWNER,
+            session,
+            {"message": PRIVATE, "tool": "single_decision", "arguments": {}},
+            idempotency_key=str(uuid4()),
+            authz_version=1,
+        )
+        a = service_a.state(OWNER, row["turn_id"])
+        first = await service_a.streams.connect(a, auth_session_hash=fingerprint(env.tokens[OWNER]))
+        first_frame = frames(await anext(first))[0]
+        await asyncio.wait_for(model_a.entered.wait(), 2)
+        await first.aclose()
+        env.clock.now += 14
+        b = service_b.state(OWNER, row["turn_id"])
+        second = await service_b.streams.connect(
+            b,
+            auth_session_hash=fingerprint(env.tokens[OWNER]),
+            last_event_id=f"{row['turn_id']}:{first_frame['seq']}",
+        )
+        tail = asyncio.create_task(consume(second))
+        env.clock.now += 1.1
+        await service_a.reconcile_disconnect_deadline(a.turn_id)
+        assert not a.cancelled and not a.cancel_event.is_set() and b.task is None
+        release.set()
+        wire = await asyncio.wait_for(tail, 3)
+        await a.task
+        output = frames(wire)
+        assert [f["seq"] for f in output] == list(
+            range(first_frame["seq"] + 1, output[-1]["seq"] + 1)
+        )
+        assert output[-1]["payload"]["status"] == "completed"
+        assert b"cross-worker-result" in wire and model_a.calls + model_b.calls == 1
+        assert env.ledger.turn(a.turn_id)["state"] == "settled"
+        with env.control.connection() as db:
+            assert (
+                db.execute(
+                    "SELECT COUNT(*) FROM wb_agent_calls WHERE turn_id=?", (a.turn_id,)
+                ).fetchone()[0]
+                == 1
+            )
+        await service_a.aclose()
+        await service_b.aclose()
+        await model_a.aclose()
+        await model_b.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_tailer_disconnect_durably_cancels_remote_unknown_call(env):
+    async def scenario():
+        add_report(env)
+        model = FakeSystemOne(gate=asyncio.Event())
+        a, b = service(env, systemone_client=model), service(env)
+        row = reserve(env)
+        sa = a.state(OWNER, row["turn_id"])
+        first = await a.streams.connect(sa, auth_session_hash=fingerprint(env.tokens[OWNER]))
+        await anext(first)
+        await asyncio.wait_for(model.entered.wait(), 2)
+        sb = b.state(OWNER, row["turn_id"])
+        second = await b.streams.connect(sb, auth_session_hash=fingerprint(env.tokens[OWNER]))
+        await anext(second)
+        await first.aclose()
+        assert sa.allow_new_side_effects and not sa.cancel_event.is_set()
+        await second.aclose()
+        a.streams.refresh_execution_connection(sa)
+        assert not sa.allow_new_side_effects and not sa.cancel_event.is_set()
+        env.clock.now += 15.1
+        await b.reconcile_disconnect_deadline(sb.turn_id)
+        await asyncio.wait_for(sa.task, 3)
+        assert model.calls == 1 and model.aborted
+        assert env.ledger.turn(sa.turn_id)["state"] == "running"
+        assert (await a.turn_status(OWNER, sa.turn_id))["settlementState"] == "pending"
+        await a.aclose()
+        await b.aclose()
+        await model.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_http_cancel_unstarted_turn_releases_daily_turn_quota(env):
+    app, runtime = app_for(env)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        session = client.post("/api/agent/sessions", json={}).json()["sessionId"]
+        turn = client.post(
+            f"/api/agent/sessions/{session}/turns",
+            json={"message": PRIVATE},
+            headers={"Idempotency-Key": "unstarted-cancel"},
+        ).json()
+        response = client.post(f"/api/agent/turns/{turn['turnId']}/cancel", json={})
+        assert response.status_code == 202
+        assert (
+            response.json()["state"] == "cancelled"
+            and response.json()["settlementState"] == "settled"
+        )
+        ledger = env.ledger.turn(turn["turnId"])
+        assert (ledger["state"], ledger["started"], ledger["charged_turn"]) == ("released", 0, 0)
+        assert client.get("/api/agent/usage").json()["track2"]["used"]["turns"] == 0
+        wire = client.get(turn["eventsUrl"])
+        assert frames(wire.content)[-1]["payload"]["status"] == "cancelled"
+    asyncio.run(runtime.aclose())
+
+
+def test_recent_resume_ignores_old_physical_seen_frames(env):
+    row = reserve(env)
+    journal = EventJournal(env.kb, clock=env.clock)
+    t0 = env.clock()
+    journal.append(OWNER, row["turn_id"], "turn.started", {"sessionId": row["session_id"]})
+    env.clock.now = t0 + 500
+    journal.append(OWNER, row["turn_id"], "message.delta", {"text": "recent"})
+    env.clock.now = t0 + 550
+    journal.append(
+        OWNER,
+        row["turn_id"],
+        "turn.completed",
+        {"status": "completed", "settlementState": "settled"},
+    )
+    env.clock.now = t0 + 700
+    app, runtime = app_for(env)
+    with OfflineClient(app, base_url=ORIGIN, headers=headers(env)) as client:
+        url = f"/api/agent/turns/{row['turn_id']}/events"
+        recent = client.get(url, headers={"Last-Event-ID": f"{row['turn_id']}:2"})
+        assert recent.status_code == 200
+        assert [f["seq"] for f in frames(recent.content)] == [3]
+        old = client.get(url, headers={"Last-Event-ID": f"{row['turn_id']}:1"})
+        assert (
+            old.status_code == 409 and old.json()["detail"]["code"] == "stream_resume_unavailable"
+        )
+        fresh = client.get(url)
+        assert [f["seq"] for f in frames(fresh.content)] == [2, 3]
+    asyncio.run(runtime.aclose())
+
+
+@pytest.mark.parametrize("tool", ["report_section_reader", "kb_decision_search"])
+def test_retained_summary_completes_replays_then_active_deletion_scrubs(env, tool):
+    async def scenario():
+        source = add_report(env)
+        env.kb.upsert_kb_node(
+            OWNER,
+            "retained-summary",
+            source,
+            source_version=1,
+            retention_class="user_summary",
+            body="compliantretainedsummary",
+        )
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE kb_sources SET state='summary_only',readable_until=? WHERE source_key=?",
+                (env.clock(), source),
+            )
+        calls = []
+
+        async def answer(evidence, **_):
+            calls.append(1)
+            assert evidence.source_archived and source in evidence.retained_source_ids
+            assert PRIVATE not in json.dumps(evidence.data)
+            return {
+                "text": "compliantretainedsummary",
+                "citations": [{"resourceId": "retained-summary"}],
+            }
+
+        runtime = service(env, answer_generator=answer)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        row = env.ledger.reserve_turn(
+            OWNER,
+            session,
+            {
+                "message": "compliantretainedsummary",
+                "tool": tool,
+                "arguments": {"resourceId": source}
+                if tool == "report_section_reader"
+                else {"query": "compliantretainedsummary"},
+            },
+            idempotency_key=str(uuid4()),
+            authz_version=1,
+        )
+        state = runtime.state(OWNER, row["turn_id"])
+        handle = await runtime.streams.connect(
+            state, auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        wire = await asyncio.wait_for(consume(handle), 3)
+        await state.task
+        assert calls == [1] and frames(wire)[-1]["payload"]["status"] == "completed"
+        assert any(f["payload"].get("sourceArchived") for f in frames(wire))
+        replay = await runtime.streams.connect(
+            state, auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        assert b"compliantretainedsummary" in await consume(replay)
+        with env.kb.connection(OWNER) as db:
+            message = db.execute("SELECT * FROM agent_messages WHERE role='assistant'").fetchone()
+            assert message["body"] == "compliantretainedsummary" and source in json.loads(
+                message["source_refs_json"]
+            )
+            assert db.execute(
+                "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type='message'",
+                (source,),
+            ).fetchone()
+        assert (
+            runtime.session_detail(OWNER, session)["messages"][-1]["body"]
+            == "compliantretainedsummary"
+        )
+        purge_deleted_report(env.kb, OWNER, source, now=env.clock())
+        with pytest.raises(AgentRuntimeError, match="stream_resume_unavailable"):
+            runtime.journal.validate_replay(OWNER, state.turn_id)
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute(
+                "SELECT 1 FROM agent_messages WHERE role='assistant' AND body!=''"
+            ).fetchone()
+            assert not db.execute(
+                "SELECT 1 FROM agent_turn_events WHERE payload_json LIKE '%compliantretainedsummary%'"
+            ).fetchone()
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("character", ["a", "研", "\\", "\u2028"])
+def test_large_report_tool_paginates_encoded_bytes_with_full_lineage(env, character):
+    async def scenario():
+        source = add_report(env)
+        ancestor = add_report(env, str(uuid4()))
+        for i in range(50):
+            env.kb.upsert_kb_node(
+                OWNER,
+                f"large-{i}",
+                source,
+                source_version=1,
+                source_refs=(ancestor,),
+                body=character * 1500,
+            )
+        runtime = service(env)
+        context, row = context_for(env, runtime)
+        output = await runtime.skills.call(
+            context.state, "report_section_reader", {"resourceId": source}
+        )
+        assert output.data["truncated"] and output.data["nextOffset"] > 0
+        assert output.data["totalSections"] == 51
+        assert len(json.dumps(output.data, ensure_ascii=False).encode()) <= 32_000
+        assert {source, ancestor} <= set(output.source_refs)
+        next_page = await runtime.skills.report_section_reader(
+            context, source, offset=output.data["nextOffset"], limit=10
+        )
+        assert next_page.data["returnedSections"] > 0
+        for event in runtime.journal.page(OWNER, row["turn_id"], 0):
+            assert len(event["payload_json"].encode()) <= 60_000
+            assert len(runtime.journal.frame(OWNER, row["turn_id"], event)) <= 65_536
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("accept_call_id", [True, False])
+def test_injected_research_creator_owns_one_canonical_row_and_original_turn(env, accept_call_id):
+    async def scenario():
+        received = []
+
+        def create(user, session_id, project_id, query, days, *, turn_id, **kwargs):
+            received.append(
+                dict(
+                    user=user,
+                    session_id=session_id,
+                    project_id=project_id,
+                    query=query,
+                    days=days,
+                    turn_id=turn_id,
+                    **kwargs,
+                )
+            )
+            call_id = kwargs.get("call_id", str(uuid4()))
+            card = dict(
+                callId=call_id,
+                projectId=project_id,
+                query=query,
+                days=days,
+                argumentsDigest="digest",
+                confirmationHash="hash",
+                confirmationExpiresAt=env.clock() + 900,
+                researchIdempotencyKey=f"agent-research:{call_id}:v1",
+                status="pending_confirmation",
+            )
+            with env.kb.transaction(OWNER) as db:
+                db.execute(
+                    "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,input_json,output_json,created_at) VALUES(?,?,'research_query',?,?,?)",
+                    (
+                        call_id,
+                        turn_id,
+                        json.dumps({k: card[k] for k in ("projectId", "query", "days")}),
+                        json.dumps(card),
+                        env.clock(),
+                    ),
+                )
+            return card
+
+        def without_call_id(user, session_id, project_id, query, days, *, turn_id):
+            return create(user, session_id, project_id, query, days, turn_id=turn_id)
+
+        app, runtime = app_for(
+            env, research_draft_creator=create if accept_call_id else without_call_id
+        )
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        row = env.ledger.reserve_turn(
+            OWNER,
+            session,
+            {"message": "@研究查询 " + PRIVATE},
+            idempotency_key=str(uuid4()),
+            authz_version=1,
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, headers=headers(env)
+        ) as client:
+            response = await client.get(f"/api/agent/turns/{row['turn_id']}/events")
+        assert response.status_code == 200
+        assert len(received) == 1 and received[0]["turn_id"] == row["turn_id"]
+        assert received[0]["user"] == {"user_id": OWNER, "authz_version": 1}
+        with env.kb.connection(OWNER) as db:
+            assert db.execute("SELECT COUNT(*) FROM agent_turns").fetchone()[0] == 1
+            calls = db.execute(
+                "SELECT * FROM agent_tool_calls WHERE tool_name='research_query'"
+            ).fetchall()
+            assert len(calls) == 1
+            if accept_call_id:
+                assert calls[0]["call_id"] == received[0]["call_id"]
+        called = next(
+            f["payload"]
+            for f in frames(response.content)
+            if f["payload"].get("tool") == "research_query"
+        )
+        assert (
+            called["callId"] == calls[0]["call_id"] and called["status"] == "pending_confirmation"
+        )
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_fallback_research_draft_exact_track2_signature_and_no_control_leak(env):
+    async def scenario():
+        runtime = service(env)
+        context, row = context_for(env, runtime)
+        query = PRIVATE + "\u2028研究"
+        output = await runtime.skills.call(
+            context.state,
+            "research_query_draft",
+            {"projectId": env.studies[OWNER], "query": query, "days": 90},
+        )
+        with env.kb.connection(OWNER) as db:
+            call = db.execute(
+                "SELECT * FROM agent_tool_calls WHERE tool_name='research_query'"
+            ).fetchone()
+            args, saved = json.loads(call["input_json"]), json.loads(call["output_json"])
+
+        def canonical(value):
+            return json.dumps(
+                value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+
+        assert args == {"projectId": env.studies[OWNER], "query": query, "days": 90}
+        assert saved["argumentsDigest"] == hashlib.sha256(canonical(args).encode()).hexdigest()
+        assert saved["confirmationExpiresAt"] == env.clock() + 900
+        assert saved["researchIdempotencyKey"] == f"agent-research:{call['call_id']}:v1"
+        assert (
+            saved["status"] == "pending_confirmation"
+            and saved["draftVersion"] == saved["authzVersion"] == 1
+        )
+        signed = dict(
+            callId=call["call_id"],
+            ownerUserId=OWNER,
+            sessionId=row["session_id"],
+            **args,
+            **{
+                key: saved[key]
+                for key in (
+                    "argumentsDigest",
+                    "draftVersion",
+                    "authzVersion",
+                    "confirmationNonce",
+                    "confirmationExpiresAt",
+                )
+            },
+        )
+        assert saved["confirmationHash"] == hashlib.sha256(canonical(signed).encode()).hexdigest()
+        assert "confirmationNonce" not in output.data and "confirmationToken" not in output.data
+        with env.control.connection() as db:
+            assert PRIVATE not in "\n".join(db.iterdump())
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["disabled", "deleted"])
+def test_report_section_reader_honors_note_identity(env, change):
+    async def scenario():
+        add_report(env)
+        note = env.kb.upsert_highlight_note(
+            OWNER,
+            source_app="reader",
+            external_note_id="report-node",
+            source_id=REPORT,
+            version=1,
+            highlight_text="notesecret",
+            note_markdown="noteprivate",
+        )
+        runtime = service(env)
+        context, _ = context_for(env, runtime)
+        before = await runtime.skills.report_section_reader(context, REPORT)
+        assert f"note:{note['note_id']}" in before.source_refs
+        if change == "disabled":
+            env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_notes=False)
+        else:
+            # Keep stale nodes to prove authorization does not depend on purge success.
+            with env.kb.transaction(OWNER) as db:
+                db.execute(
+                    "UPDATE highlight_notes SET deleted_at=? WHERE note_id=?",
+                    (env.clock(), note["note_id"]),
+                )
+        after = await runtime.skills.report_section_reader(context, REPORT)
+        assert "notesecret" not in json.dumps(after.data) and "noteprivate" not in json.dumps(
+            after.data
+        )
+        with pytest.raises(AgentRuntimeError):
+            runtime.verify_sources(
+                context.state, before.source_refs, retained_source_ids=before.retained_source_ids
+            )
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_disabled_node_ancestor_after_retrieval_blocks_generation_and_replay(env):
+    async def scenario():
+        source = add_report(env)
+        env.kb.upsert_kb_source(OWNER, "switch-daily", source_type="public_daily")
+        env.kb.upsert_kb_node(
+            OWNER,
+            "switch-node",
+            source,
+            source_version=1,
+            source_refs=("switch-daily",),
+            body="switchrevokedprivate",
+        )
+
+        async def answer(evidence, **_):
+            assert "switch-daily" in evidence.source_refs
+            env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_public_daily=False)
+            return "switchrevokedprivate"
+
+        runtime = service(env, answer_generator=answer)
+        context, row = context_for(env, runtime)
+        runtime.journal.update_metadata(
+            OWNER,
+            row["turn_id"],
+            request={
+                "message": "switchrevokedprivate",
+                "tool": "report_section_reader",
+                "arguments": {"resourceId": source},
+            },
+        )
+        handle = await runtime.streams.connect(
+            context.state, auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        wire = await consume(handle)
+        await context.state.task
+        assert not any(f["payload"].get("text") == "switchrevokedprivate" for f in frames(wire))
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute("SELECT 1 FROM agent_messages WHERE role='assistant'").fetchone()
+        with pytest.raises(AgentRuntimeError):
+            runtime.journal.validate_replay(OWNER, row["turn_id"])
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_mixed_retained_and_excerpt_refs_do_not_launder_expiration(env):
+    async def scenario():
+        source = add_report(env)
+        archived = add_report(env, str(uuid4()))
+        env.kb.upsert_kb_node(
+            OWNER,
+            "retained-linked",
+            source,
+            source_version=1,
+            source_refs=(archived,),
+            retention_class="user_summary",
+            body="retainedsafe",
+        )
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), archived)
+            )
+        runtime = service(env)
+        context, row = context_for(env, runtime)
+        output = await runtime.skills.call(
+            context.state, "report_section_reader", {"resourceId": source}
+        )
+        assert output.source_archived and archived in output.retained_source_ids
+        assert source in output.excerpt_source_ids and source not in output.retained_source_ids
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source)
+            )
+        with pytest.raises(AgentRuntimeError):
+            await runtime.emit(
+                context.state,
+                "message.delta",
+                {"text": "must-not-stream"},
+                source_ids=output.source_refs,
+            )
+        with pytest.raises(AgentRuntimeError):
+            runtime.journal.validate_replay(OWNER, row["turn_id"])
+        with env.kb.connection(OWNER) as db:
+            assert not db.execute(
+                "SELECT 1 FROM agent_turn_events WHERE event_type='message.delta'"
+            ).fetchone()
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool", ["kb_decision_search", "note_lookup", "public_daily_search"])
+def test_other_tool_results_are_bounded_by_encoded_json_bytes(env, tool):
+    async def scenario():
+        source = add_report(env)
+        text = "largeuniqueterm " + "\u2028研\\" * 7000
+        if tool == "note_lookup":
+            for i in range(20):
+                env.kb.upsert_highlight_note(
+                    OWNER,
+                    source_app="reader",
+                    external_note_id=str(i),
+                    source_id=source,
+                    version=1,
+                    note_markdown="largeuniqueterm " + "研\\" * 700,
+                )
+        else:
+            if tool == "public_daily_search":
+                source = "large-daily"
+                env.kb.upsert_kb_source(
+                    OWNER, source, source_type="public_daily", title="https://example.com"
+                )
+            for i in range(4):
+                env.kb.upsert_kb_node(
+                    OWNER, f"other-large-{i}", source, source_version=1, body=text
+                )
+        runtime = service(env)
+        context, row = context_for(env, runtime)
+        output = await runtime.skills.call(context.state, tool, {"query": "largeuniqueterm"})
+        assert output.data["truncated"]
+        assert len(json.dumps(output.data, ensure_ascii=False).encode()) <= 32_000
+        for event in runtime.journal.page(OWNER, row["turn_id"], 0):
+            assert len(runtime.journal.frame(OWNER, row["turn_id"], event)) <= 65_536
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_replay_exact_count_boundary_requires_existing_cursor_and_contiguous_unseen(env):
+    row = reserve(env)
+    journal = EventJournal(env.kb, clock=env.clock)
+    with env.kb.transaction(OWNER) as db:
+        db.executemany(
+            "INSERT INTO agent_turn_events VALUES(?,?,'thinking.delta',?,'[]',?)",
+            (
+                (row["turn_id"], seq, '{"phase":"planning","status":"started"}', env.clock())
+                for seq in range(1, 1201)
+            ),
+        )
+        journal.update_metadata(OWNER, row["turn_id"], lastSeq=1200, firstSeq=201)
+    assert journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:200") == 200
+    with env.kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_turn_events WHERE seq=200")
+    with pytest.raises(AgentRuntimeError):
+        journal.validate_replay(OWNER, row["turn_id"], f"{row['turn_id']}:200")
+    assert journal.validate_replay(OWNER, row["turn_id"]) == 200
+    with env.kb.transaction(OWNER) as db:
+        db.execute("DELETE FROM agent_turn_events WHERE seq=1000")
+    with pytest.raises(AgentRuntimeError):
+        journal.validate_replay(OWNER, row["turn_id"])
+
+
+def test_large_answer_with_provenance_reserves_wire_metadata_overhead(env):
+    async def scenario():
+        add_report(env)
+        text = "研\u2028" * 18000
+        runtime = service(env, answer_generator=lambda **_: text)
+        row = reserve(env)
+        handle = await runtime.streams.connect(
+            runtime.state(OWNER, row["turn_id"]), auth_session_hash=fingerprint(env.tokens[OWNER])
+        )
+        wire = await consume(handle)
+        assert frames(wire)[-1]["payload"]["status"] == "completed"
+        assert "".join(f["payload"]["text"] for f in frames(wire) if "text" in f["payload"]) == text
+        assert all(len(part) + 2 <= 65_536 for part in wire.split(b"\n\n") if part)
         await runtime.aclose()
 
     asyncio.run(scenario())

@@ -11,7 +11,7 @@ from .engine import (
     SkillSpec,
 )
 from .ledger import AgentLedgerManager
-from .sse import AgentRuntimeError, StreamCoordinator, StreamHandle
+from .sse import AgentRuntimeError, CancellableSSEResponse, StreamCoordinator, StreamHandle
 
 AgentOrchestrator = AgentRuntimeService
 SSEStreamManager = StreamCoordinator
@@ -22,6 +22,7 @@ __all__ = [
     "AgentRuntimeError",
     "AgentRuntimeASGI",
     "AgentRuntimeService",
+    "CancellableSSEResponse",
     "SSEStreamManager",
     "SkillContext",
     "SkillNotAllowedError",

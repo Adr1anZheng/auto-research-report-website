@@ -15,14 +15,20 @@ from time import time
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from starlette.background import BackgroundTask
 
 from ..auth.security import check_csrf, cookie, fingerprint
 from .engine import DEFAULT_SETTINGS, AgentRuntimeService
 from .ledger import member_field, validate_idempotency_key
-from .sse import ERROR_STATUS, SSE_HEADERS, AgentRuntimeError, fail, json_line
+from .sse import (
+    ERROR_STATUS,
+    SSE_HEADERS,
+    AgentRuntimeError,
+    CancellableSSEResponse,
+    fail,
+    json_line,
+)
 
 _FORBIDDEN_QUERY = frozenset(
     {"token", "csrf", "csrf_token", "session", "access_token", "api_key", "authorization"}
@@ -170,6 +176,7 @@ def build_agent_runtime_router(
     clock=time,
     heartbeat_seconds=15.0,
     disconnect_grace_seconds=15.0,
+    research_draft_creator=None,
 ) -> APIRouter:
     service = AgentRuntimeService(
         control_store=control_store,
@@ -182,6 +189,7 @@ def build_agent_runtime_router(
         clock=clock,
         heartbeat_seconds=heartbeat_seconds,
         disconnect_grace_seconds=disconnect_grace_seconds,
+        research_draft_creator=research_draft_creator,
     )
     router = APIRouter(prefix="/api/agent", route_class=AgentRoute)
     router.service = service
@@ -354,14 +362,7 @@ def build_agent_runtime_router(
         handle = await service.streams.connect(
             state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None
         )
-        # Background cleanup also covers a response disconnected before first iteration.
-        return StreamingResponse(
-            handle.iterator,
-            headers=SSE_HEADERS,
-            background=BackgroundTask(
-                service.streams.disconnect, state, handle.connection_id, handle.fence
-            ),
-        )
+        return CancellableSSEResponse(service.streams, state, handle)
 
     @router.post("/turns/{turn_id}/cancel")
     async def cancel(turn_id: str, request: Request, member=Depends(member_dependency)):
