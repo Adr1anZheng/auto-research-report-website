@@ -13,6 +13,8 @@ import AclGraphTopic, { AclGraphTopicCard } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
 import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
+import RsiTopic, { RsiTopicCard } from "./RsiTopic";
+import { rsiStats } from "./rsi-analysis";
 
 export type Entry = {
   workId: string;
@@ -64,11 +66,15 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     );
   }
 
-  const totalTopicPRs = archiveTopics.reduce((sum, t) => sum + (t.id === "aclgraph" ? getAclGraphAnalysisStats().prs : (t.counts?.total ?? 0)), 0);
+  const totalTopicPRs = archiveTopics.reduce((sum, t) => {
+    if (t.id === "aclgraph") return sum + getAclGraphAnalysisStats().prs;
+    if (t.id === "rsi") return sum + rsiStats.prs;
+    return sum + (t.counts?.total ?? 0);
+  }, 0);
 
   return (
     <div className="topic-page">
-      {topic && <RelatedGroupMods topicId={topic.id} />}
+      {topic && <RelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi"} />}
       {topic ? (
         topic.id === "distributed-inference-control-plane" ? (
           <ControlPlaneTopic topic={topic} />
@@ -76,6 +82,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <AclGraphTopic />
         ) : topic.id === "speculative-decoding" ? (
           <SpecDecTopic topic={topic} />
+        ) : topic.id === "rsi" ? (
+          <RsiTopic topic={topic} />
         ) : topic.academicPaper && (view !== "report" || !topic.report) ? (
           <TopicAcademicPaper key={topic.academicPaper.version} topic={topic} paper={topic.academicPaper} reportAvailable={index?.schemaVersion === 2 && Boolean(topic.report)} />
         ) : index?.schemaVersion === 2 && topic.report ? (
@@ -113,6 +121,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <AclGraphTopicCard key={row.id} />
               ) : row.id === "speculative-decoding" ? (
                 <SpecDecTopicCard key={row.id} topic={row} />
+              ) : row.id === "rsi" ? (
+                <RsiTopicCard key={row.id} topic={row} />
               ) : row.academicPaper ? (
                 <AcademicPaperCard key={row.id} topic={row} paper={row.academicPaper} />
               ) : row.report && index?.schemaVersion === 2 ? (

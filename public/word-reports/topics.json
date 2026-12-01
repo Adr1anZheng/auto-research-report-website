@@ -6974,6 +6974,26 @@
         "days": 2,
         "prs": 3
       }
+    },
+    {
+      "id": "rsi",
+      "title": "推理引擎自进化（RSI）",
+      "description": "从 RSInfer 的在线热更新与 SEIS 的多轮演化出发，理解推理引擎如何定位瓶颈、验证改动并积累优化。",
+      "entries": [],
+      "labels": {},
+      "counts": {
+        "total": 4,
+        "byRepository": {
+          "open-agent-infra/RSInfer": 3,
+          "sgl-project/sglang": 1
+        }
+      },
+      "coverage": {
+        "firstDay": "2026-11-13",
+        "lastDay": "2026-11-30",
+        "days": 3,
+        "prs": 4
+      }
     }
   ]
 }

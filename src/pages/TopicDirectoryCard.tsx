@@ -10,14 +10,20 @@ type Props = {
   summary?: ReactNode;
   detail?: ReactNode;
   repositories?: Readonly<Record<string, number>>;
+  repositoryLabels?: Readonly<Record<string, string>>;
   sections?: readonly { label: string; search?: string }[];
 };
 
 export default function TopicDirectoryCard({
-  title, description, path, status = "技术专题", summary, detail, repositories, sections,
+  title, description, path, status = "技术专题", summary, detail, repositories,
+  repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
-  const vllmCount = repositories?.vllm ?? 0;
-  const ascendCount = repositories?.["vllm-ascend"] ?? 0;
+  const breakdown = repositories && Object.entries(repositoryLabels).map(([id, label], index) => ({
+    id,
+    label,
+    count: repositories[id] ?? 0,
+    color: index % 2 === 0 ? "topic-directory-vllm" : "topic-directory-ascend",
+  }));
   return (
     <li className="topic-directory-card">
       <div className="topic-directory-card-top">
@@ -31,15 +37,13 @@ export default function TopicDirectoryCard({
         <p className="topic-directory-description">{description}</p>
         {detail && <p className="topic-directory-detail">{detail}</p>}
       </div>
-      {repositories && (
+      {breakdown && (
         <div className="topic-directory-evidence">
           <div className="topic-directory-ratio" aria-hidden="true">
-            {vllmCount > 0 && <span className="topic-directory-vllm" style={{ flex: vllmCount }} />}
-            {ascendCount > 0 && <span className="topic-directory-ascend" style={{ flex: ascendCount }} />}
+            {breakdown.map(({ id, count, color }) => count > 0 && <span key={id} className={color} style={{ flex: count }} />)}
           </div>
           <div className="topic-directory-counts">
-            <span><i className="topic-directory-vllm" /> vLLM <strong>{vllmCount}</strong></span>
-            <span><i className="topic-directory-ascend" /> vLLM Ascend <strong>{ascendCount}</strong></span>
+            {breakdown.map(({ id, label, count, color }) => <span key={id}><i className={color} /> {label} <strong>{count}</strong></span>)}
           </div>
         </div>
       )}

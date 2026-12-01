@@ -16,6 +16,7 @@ import "./aclgraph-analysis.css";
 export type AclGraphModalNavScope = "problem" | "global";
 export type AclGraphCardModalProps = {
   entry: AclGraphModalEntry;
+  generalTopic?: boolean;
   problemCardTotal: number;
   globalCardTotal: number;
   navScope: AclGraphModalNavScope;
@@ -63,7 +64,7 @@ function FieldGrid({ fields }: { fields: readonly (readonly [string, string])[] 
 
 export default function AclGraphCardModal({
   entry, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
-  previous, next, onSelectEntry, onClose,
+  previous, next, onSelectEntry, onClose, generalTopic = false,
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -164,8 +165,8 @@ export default function AclGraphCardModal({
               <AclGraphBadge badge={READ_DEPTH_BADGES[card.readDepth]} />
               {arxivUrl && <a className="acl-badge acl-tone-blue" href={arxivUrl} target="_blank" rel="noopener noreferrer">arXiv {card.arxivId}</a>}
             </> : <>
-              <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />
-              <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />
+              {!generalTopic && <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />}
+              {!generalTopic && <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />}
               <span className="acl-badge acl-tone-gray">{card.hardwareDependency}</span>
               <AclGraphBadge badge={formatPrStateBadge(card.state, card.mergedAt)} />
             </>}
@@ -200,7 +201,7 @@ export default function AclGraphCardModal({
               ["性能结果", card.effectsAndLimits.performanceSummary],
               ["实验条件", card.effectsAndLimits.experimentalConditions],
               ["适用限制", card.effectsAndLimits.limitations],
-              ["vLLM / Ascend 适用性", card.effectsAndLimits.engineeringApplicability],
+              [generalTopic ? "工程适用性" : "vLLM / Ascend 适用性", card.effectsAndLimits.engineeringApplicability],
             ]} />
           </section>
         </> : <>

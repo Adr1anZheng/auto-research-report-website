@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -7,6 +7,7 @@ import {
   READ_DEPTH_BADGES,
   VLLM_STATUS_BADGES,
   findAclGraphCardById,
+  formatPrStateBadge,
   formatRepositoryLabel,
   getAclGraphAnalysisStats,
   getAdjacentAclGraphCards,
@@ -19,6 +20,11 @@ import AclGraphCardModal, { AclGraphBadge, isAclGraphVenueRedundant, type AclGra
 import "./aclgraph-analysis.css";
 
 export type AclGraphCardFilter = "all" | "paper" | "pr";
+type TopicOverview = {
+  title: string;
+  scope: string;
+  problemReferences?: (problem: AclGraphProblem) => ReactNode;
+};
 
 export function formatProblemNumber(index: number): string {
   return String(index).padStart(2, "0");
@@ -30,15 +36,21 @@ function searchText(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
-export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string) {
+export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kindFilter: AclGraphCardFilter, keyword: string, generalTopic = false) {
   const terms = keyword.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return problems.map(problem => {
     const context = [problem.id, problem.slug, problem.title, problem.shortTitle, problem.priorityBadge, ...Object.values(problem.gap)].join(" ");
     const matches = (card: AclGraphCard) => {
-      const metadata = card.kind === "pr"
-        ? `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${VLLM_STATUS_BADGES[card.vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[card.ascendApplicability].label}`
-        : `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
-      const haystack = `${context} ${metadata} ${searchText(card)}`.toLowerCase();
+      if (card.kind === "paper") {
+        const metadata = `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
+        const haystack = `${context} ${metadata} ${searchText(card)}`.toLowerCase();
+        return terms.every(term => haystack.includes(term));
+      }
+      const { vllmStatus, ascendApplicability, ...details } = card;
+      const status = generalTopic ? formatPrStateBadge(card.state, card.mergedAt).label
+        : `${VLLM_STATUS_BADGES[vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[ascendApplicability].label}`;
+      const metadata = `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${status}`;
+      const haystack = `${context} ${metadata} ${searchText(generalTopic ? details : card)}`.toLowerCase();
       return terms.every(term => haystack.includes(term));
     };
     const papers = kindFilter === "pr" ? [] : problem.papers.filter(matches);
@@ -55,7 +67,7 @@ function scrollToProblem(problemId: string) {
   });
 }
 
-function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void }) {
+function SummaryCard({ card, onOpen, generalTopic }: { card: AclGraphCard; onOpen: () => void; generalTopic: boolean }) {
   const venueBadge = card.kind === "paper" ? getVenueBadge(card.venueTier, card.venueName) : null;
   return <button type="button" className={`acl-summary-card acl-summary-${card.kind}`} data-card-id={card.id} onClick={onOpen} aria-haspopup="dialog">
     <span className="acl-summary-meta">
@@ -66,8 +78,13 @@ function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void 
         <AclGraphBadge badge={READ_DEPTH_BADGES[card.readDepth]} />
       </> : <>
         <span className="acl-summary-repository">{formatRepositoryLabel(card.repository)} #{card.number}</span>
-        <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />
-        <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />
+        {generalTopic ? <>
+          <AclGraphBadge badge={formatPrStateBadge(card.state, card.mergedAt)} />
+          <span className="acl-badge acl-tone-gray">{card.hardwareDependency}</span>
+        </> : <>
+          <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />
+          <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />
+        </>}
       </>}
     </span>
     <span className="acl-summary-title">{card.kind === "paper" ? card.title : card.displayTitle}</span>
@@ -78,7 +95,10 @@ function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void 
   </button>;
 }
 
-export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { problems?: readonly AclGraphProblem[] }) {
+export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, overview }: {
+  problems?: readonly AclGraphProblem[];
+  overview?: TopicOverview;
+}) {
   const [query, setQuery] = useSearchParams();
   const [kindFilter, setKindFilter] = useState<AclGraphCardFilter>("all");
   const [keyword, setKeyword] = useState("");
@@ -86,7 +106,7 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
   const [activeProblemId, setActiveProblemId] = useState(() => problems.find(problem => problem.id === query.get("problem"))?.id ?? problems[0]?.id);
   const jumpFrame = useRef<number | undefined>(undefined);
   const stats = getAclGraphAnalysisStats(problems);
-  const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword);
+  const filteredProblems = filterAclGraphProblems(problems, kindFilter, keyword, Boolean(overview));
   const visibleCards = filteredProblems.reduce((total, row) => total + row.totalVisible, 0);
   const cardParam = query.get("card");
   const activeEntry = cardParam ? findAclGraphCardById(cardParam, problems) : undefined;
@@ -146,14 +166,15 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
     setKeyword("");
   }
 
-  return <div className="acl-analysis" data-testid="aclgraph-analysis">
+  return <div className="acl-analysis" data-testid={overview ? undefined : "aclgraph-analysis"}>
     <header className="acl-analysis-overview">
-      <p className="acl-analysis-eyebrow">PROBLEM-DRIVEN RESEARCH GAP ANALYSIS</p>
-      <h2>以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR</h2>
+      {!overview && <p className="acl-analysis-eyebrow">PROBLEM-DRIVEN RESEARCH GAP ANALYSIS</p>}
+      <h2>{overview?.title ?? "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR"}</h2>
+      {overview && <p>{overview.scope}</p>}
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> 大核心问题</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
-        <span>{stats.prs} 条工程 PR <small>Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}</small></span>
+        <span>{stats.prs} 条工程 PR {!overview && <small>Ascend {stats.ascendPrs} · vLLM {stats.upstreamPrs}</small>}</span>
         <span className="acl-analysis-tip">点击卡片查看完整剖析 <ArrowUpRight size={14} aria-hidden="true" /></span>
       </div>
     </header>
@@ -179,7 +200,7 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
       </div>
     </div>
 
-    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。</div>
+    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">{overview ? "暂无专题剖析内容。" : "专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。"}</div>
       : visibleCards === 0 ? <div className="acl-analysis-empty" role="status">
         <p>当前筛选条件下没有匹配的论文或 PR 卡片</p>
         <button type="button" onClick={resetFilters}>重置筛选</button>
@@ -201,32 +222,34 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
-              <span className="acl-gap-step-tag">01</span><h3>背景（痛点与场景）</h3><p>{problem.gap.background}</p>
+              <span className="acl-gap-step-tag">01</span><h3>{overview ? "背景与场景" : "背景（痛点与场景）"}</h3><p>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
-              <span className="acl-gap-step-tag">02</span><h3>现有工作局限</h3><p>{problem.gap.existingLimitations}</p>
+              <span className="acl-gap-step-tag">02</span><h3>{overview ? "现有工作与进展" : "现有工作局限"}</h3><p>{problem.gap.existingLimitations}</p>
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
-              <span className="acl-gap-step-tag">03</span><h3>研究机会（Research Gap）</h3><p>{problem.gap.researchOpportunity}</p>
+              <span className="acl-gap-step-tag">03</span><h3>{overview ? "研究机会" : "研究机会（Research Gap）"}</h3><p>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}
         </div>
+        {overview?.problemReferences?.(problem)}
 
         <div className="acl-cards-block">
           {papers.length > 0 && <div className="acl-card-group">
             <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-paper-dot" />学术论文精读 · {papers.length} 篇</h3>
-            <div className="acl-card-grid">{papers.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} />)}</div>
+            <div className="acl-card-grid">{papers.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} generalTopic={Boolean(overview)} />)}</div>
           </div>}
           {prs.length > 0 && <div className="acl-card-group">
             <h3 className="acl-card-group-title"><span className="acl-card-group-dot acl-pr-dot" />社区工程 PR · {prs.length} 条</h3>
-            <div className="acl-card-grid">{prs.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} />)}</div>
+            <div className="acl-card-grid">{prs.map(card => <SummaryCard key={card.id} card={card} onOpen={() => openCard(card)} generalTopic={Boolean(overview)} />)}</div>
           </div>}
         </div>
       </section>)}
 
     {activeEntry && <AclGraphCardModal
       entry={activeEntry}
+      generalTopic={Boolean(overview)}
       problemCardTotal={activeEntry.problem.papers.length + activeEntry.problem.prs.length}
       globalCardTotal={stats.totalCards}
       navScope={navScope}
