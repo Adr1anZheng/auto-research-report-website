@@ -1,5 +1,9 @@
 # 社区研报网站
 
+主站：[社区研报与研究工作台](https://workbench.sage.org.ai/)。最新日报、技术专题和研究查询请使用此入口。
+
+[GitHub Pages 公开档案镜像](https://lab.sage.org.ai/auto-research-report-website/)继续保留，用于公开内容浏览。
+
 ## 私人研究工作台后端
 
 本仓库同时交付公开网站前端与独立运行的网站Python后端。公开GitHub Pages只提供公开内容；
@@ -47,8 +51,8 @@ Personal Agent 的私人对话与记忆不在此监督范围内。旧匿名任�
 `node scripts/build-workbench.mjs --output /absolute/new/web` 创建带准确版本回执的工作台，
 再由网站 Python 后端同域提供；普通 `npm run dev` 仍用于公开网站。
 
-公开 Pages 使用 `VITE_WORKBENCH_MODE=public`，`VITE_WORKBENCH_ORIGIN` 仅填写已核实的
-固定 HTTPS 工作台入口。内部引擎 origin、服务器凭据、OAuth 和模型配置只留在私有服务配置，
+公开档案镜像使用 `VITE_WORKBENCH_MODE=public`，`VITE_WORKBENCH_ORIGIN` 设置为
+主站 origin `https://workbench.sage.org.ai`。内部引擎 origin、服务器凭据、OAuth 和模型配置只留在私有服务配置，
 不放入 VITE 或公开构建。网站后端使用受认证的持久内部协议调用研究引擎；浏览器不直连引擎，
 不通过临时隧道发现、跨域代理或旧匿名接口回退。
 
@@ -139,7 +143,7 @@ python scripts/import-docx.py "/path/to/daily-reports.zip" --web-only --output p
 
 ## 部署
 
-[Website](.github/workflows/pages.yml) 的发布链为 `backend → build → sync → deploy`：
+[Website](.github/workflows/pages.yml) 负责 GitHub Pages 公开档案镜像，发布链为 `backend → build → sync → deploy`：
 独立后端检查与 wheel 打包/隔离安装检查通过后，执行 `npm ci → npm test → npm run build`，
 在 `main` 部署到 GitHub Pages；PR 只做检查不部署。常规构建还在仓库外校验私人工作台产物与回执，
 不覆盖公开 `dist/`；日报发布因导入会修改归档而跳过此私人打包检查。常规构建无需同步时 `sync` 跳过，
@@ -151,7 +155,7 @@ Phase 0 的唯一演进基线、域名/权限/隐私边界和后续存储/Agent 
 [域名、认证与隐私契约](docs/contracts/domain-auth-rbac-privacy.md)、
 [存储与 Agent 契约](docs/contracts/storage-and-agent-contracts.md)。
 
-首次部署前需在仓库 Settings → Pages → Source 选择 “GitHub Actions”。项目站点地址为 `https://intellistream.github.io/auto-research-report-website/`，因此构建时把 `VITE_BASE_PATH` 设为 `/<repo>/`；改用自定义域名时改为 `/`。
+公开档案镜像首次部署前需在仓库 Settings → Pages → Source 选择 “GitHub Actions”。镜像位于 `https://lab.sage.org.ai/auto-research-report-website/`，构建时保留 `VITE_BASE_PATH=/auto-research-report-website/`。主站 `https://workbench.sage.org.ai/` 使用根路径 `/`，由工作台构建脚本设置；镜像与主站继续沿用各自现有的发布方式。
 
 右下角的「AI 提问」使用 [研报助手后端](https://github.com/intellistream/auto-research-report-super-intelligence-backend)。在仓库的 Actions variables 中设置 `VITE_CHAT_API_URL` 为完整的 HTTPS 接口地址（含 `/api/chat`），然后重新运行 Website 工作流。开发环境默认请求 `http://127.0.0.1:8765/api/chat`，也可通过同名环境变量指定地址。
 
