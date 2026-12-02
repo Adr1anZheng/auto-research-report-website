@@ -19,9 +19,39 @@ MEMBER_COLUMNS = (
 )
 
 
+def _has_member_authz(connection):
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(wb_auth_members)")}
+    authz = columns & {"role", "authz_version"}
+    if authz and authz != {"role", "authz_version"}:
+        raise ValueError("incomplete member authorization schema")
+    return bool(authz)
+
+
+def _has_session_authz(connection):
+    members = _has_member_authz(connection)
+    sessions = "authz_version" in {
+        row[1] for row in connection.execute("PRAGMA table_info(wb_auth_sessions)")
+    }
+    if members != sessions:
+        raise ValueError("incomplete session authorization schema")
+    return members
+
+
+def _member_columns(connection):
+    return MEMBER_COLUMNS + (", role, authz_version" if _has_member_authz(connection) else "")
+
+
 def _member(row):
+    v4 = len(row) == 12
     return CurrentMember(
-        row[0], row[1], row[2] if row[7] == "github" else None, bool(row[3]), *row[4:10]
+        row[0],
+        row[1],
+        row[2] if row[7] == "github" else None,
+        bool(row[3]),
+        *row[4:10],
+        role=row[10] if v4 else ("admin" if row[3] else "researcher"),
+        authz_version=row[11] if v4 else 1,
+        _authz_fields=v4,
     )
 
 
@@ -36,9 +66,9 @@ class AuthStore:
     @contextmanager
     def connection(self):
         connection = sqlite3.connect(self.database_path, timeout=10, isolation_level=None)
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=10000")
         try:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA busy_timeout=10000")
             yield connection
         finally:
             connection.close()
@@ -233,38 +263,74 @@ class AuthStore:
         )
 
     def bootstrap_admin(self, config):
-        """Explicit stable ID only, once. Restart never promotes or re-enables someone."""
+        """Explicit stable ID only, once; never re-enable or repeat a prior bootstrap."""
         if not config.configured:
             raise AuthError(503, "auth_unavailable", "登录服务尚未配置完成，请联系管理员。")
+        conflict = None
         with self.transaction() as connection:
             admins = connection.execute(
                 "SELECT github_id FROM wb_auth_members WHERE is_admin=1 AND github_id IS NOT NULL"
             ).fetchall()
-            if admins:
-                if (config.bootstrap_github_id,) not in admins:
-                    raise ValueError(
-                        "bootstrap GitHub ID does not match the initialized administrator"
-                    )
-                return
             member = connection.execute(
                 "SELECT user_id FROM wb_auth_members WHERE github_id=?",
                 (config.bootstrap_github_id,),
             ).fetchone()
-            if member:
-                raise ValueError("bootstrap administrator conflicts with an existing member")
-            user_id = str(uuid4())
-            connection.execute(
-                "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) VALUES (?,?,?,1,'active',?,?,?,NULL)",
-                (
-                    user_id,
-                    config.bootstrap_github_id,
-                    "",
-                    config.default_daily_generation_limit,
-                    config.default_active_job_limit,
-                    self.clock(),
-                ),
-            )
-            self._audit(connection, None, "administrator.bootstrap", user_id)
+            if admins and (config.bootstrap_github_id,) not in admins and member is None:
+                raise ValueError("bootstrap GitHub ID does not match the initialized administrator")
+            v4 = _has_member_authz(connection)
+            marker = legacy = None
+            # Auth-only v3 initialization has a strict table/row preservation
+            # contract and already refuses to promote any existing member.
+            # Backfill its permanent identity when v4 is first bootstrapped.
+            if v4:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS wb_runtime_meta(key TEXT PRIMARY KEY,value TEXT)"
+                )
+                marker = connection.execute(
+                    "SELECT value FROM wb_runtime_meta WHERE key='bootstrap_github_id'"
+                ).fetchone()
+                legacy = connection.execute(
+                    "SELECT 1 FROM wb_auth_audit WHERE action='administrator.bootstrap' LIMIT 1"
+                ).fetchone()
+                if marker and marker[0] != str(config.bootstrap_github_id):
+                    raise ValueError(
+                        "bootstrap GitHub ID does not match the initialized administrator"
+                    )
+                if member or legacy:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO wb_runtime_meta VALUES('bootstrap_github_id',?)",
+                        (str(config.bootstrap_github_id),),
+                    )
+            if (config.bootstrap_github_id,) in admins:
+                return
+            if member or legacy or marker:
+                conflict = "bootstrap administrator conflicts with an existing member"
+            else:
+                user_id = str(uuid4())
+                connection.execute(
+                    "INSERT INTO wb_auth_members (user_id,github_id,github_login,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at"
+                    + (",role,authz_version" if v4 else "")
+                    + ") VALUES (?,?,?,1,'active',?,?,?,NULL"
+                    + (",'admin',1" if v4 else "")
+                    + ")",
+                    (
+                        user_id,
+                        config.bootstrap_github_id,
+                        "",
+                        config.default_daily_generation_limit,
+                        config.default_active_job_limit,
+                        self.clock(),
+                    ),
+                )
+                self._audit(connection, None, "administrator.bootstrap", user_id)
+                if v4:
+                    connection.execute(
+                        "INSERT INTO wb_runtime_meta VALUES('bootstrap_github_id',?)",
+                        (str(config.bootstrap_github_id),),
+                    )
+        if conflict:
+            # Refuse promotion after committing the permanent legacy marker.
+            raise ValueError(conflict)
 
     def require_active_member(self, user_id, *, connection=None):
         """Use the caller's write transaction for qualification AND current quota."""
@@ -272,7 +338,7 @@ class AuthStore:
             with self.connection() as owned:
                 return self.require_active_member(user_id, connection=owned)
         row = connection.execute(
-            f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE user_id=?", (user_id,)
+            f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?", (user_id,)
         ).fetchone()
         if row is None:
             raise AuthError(401, "authentication_required", "请使用 GitHub 登录。")
@@ -281,9 +347,15 @@ class AuthStore:
             raise AuthError(403, "member_disabled", "账号已停用，请联系管理员。")
         return member
 
-    def _admin(self, connection, user_id):
+    def _admin(self, connection, user_id, actor_authz_version=None):
+        if actor_authz_version is not None and _has_member_authz(connection):
+            row = connection.execute(
+                "SELECT authz_version FROM wb_auth_members WHERE user_id=?", (user_id,)
+            ).fetchone()
+            if row and row[0] != actor_authz_version:
+                raise AuthError(401, "authz_stale", "账号权限状态已变更，请重新登录。")
         member = self.require_active_member(user_id, connection=connection)
-        if not member.is_admin:
+        if not member.is_admin or member.role != "admin":
             raise AuthError(403, "admin_required", "此操作需要管理员权限。")
         return member
 
@@ -321,11 +393,10 @@ class AuthStore:
             return row[1], row[2]
 
     def create_session(self, identity, absolute_seconds, *, previous_token=None):
-        token = secrets.token_urlsafe(32)
         now = self.clock()
         with self.transaction() as connection:
             row = connection.execute(
-                f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE github_id=?",
+                f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE github_id=?",
                 (identity.github_id,),
             ).fetchone()
             if row is None:
@@ -356,11 +427,7 @@ class AuthStore:
                         row[0],
                     ),
                 )
-                connection.execute("DELETE FROM wb_auth_sessions WHERE expires_at<=?", (now,))
-                connection.execute(
-                    "INSERT INTO wb_auth_sessions VALUES (?,?,?,?,?,NULL,NULL)",
-                    (fingerprint(token), row[0], now, now, now + absolute_seconds),
-                )
+                token = self._insert_session(connection, row[0], absolute_seconds)
                 self._audit(connection, row[0], "login", row[0])
                 error = None
             if previous_token:
@@ -380,9 +447,19 @@ class AuthStore:
     def _insert_session(self, connection, user_id, absolute_seconds, previous_token=None):
         token, now = secrets.token_urlsafe(32), self.clock()
         connection.execute("DELETE FROM wb_auth_sessions WHERE expires_at<=?", (now,))
+        v4 = _has_session_authz(connection)
+        epoch = (
+            (self.require_active_member(user_id, connection=connection).authz_version,)
+            if v4
+            else ()
+        )
         connection.execute(
-            "INSERT INTO wb_auth_sessions VALUES (?,?,?,?,?,NULL,NULL)",
-            (fingerprint(token), user_id, now, now, now + absolute_seconds),
+            "INSERT INTO wb_auth_sessions(token_hash,user_id,created_at,last_seen_at,expires_at,revoked_at,revoke_reason"
+            + (",authz_version" if v4 else "")
+            + ") VALUES (?,?,?,?,?,NULL,NULL"
+            + (",?" if v4 else "")
+            + ")",
+            (fingerprint(token), user_id, now, now, now + absolute_seconds, *epoch),
         )
         if previous_token:
             self._replace_session(connection, previous_token, "session_replaced")
@@ -423,11 +500,15 @@ class AuthStore:
                 ).fetchone():
                     raise AuthError(409, "username_taken", "该用户名已被注册，请更换其他用户名。")
                 user_id, now = str(uuid4()), self.clock()
+                v4 = _has_member_authz(connection)
                 connection.execute(
                     "INSERT INTO wb_auth_members "
                     "(user_id,auth_provider,github_id,github_login,username,display_name,is_admin,status,"
-                    "daily_generation_limit,active_job_limit,created_at,last_login_at) "
-                    "VALUES (?,'local',NULL,'',?,?,0,'active',?,?,?,?)",
+                    "daily_generation_limit,active_job_limit,created_at,last_login_at"
+                    + (",role,authz_version" if v4 else "")
+                    + ") VALUES (?,'local',NULL,'',?,?,0,'active',?,?,?,?"
+                    + (",'researcher',1" if v4 else "")
+                    + ")",
                     (
                         user_id,
                         username,
@@ -539,12 +620,23 @@ class AuthStore:
         token_hash = fingerprint(token)
 
         def read_session(connection, now):
+            v4 = _has_session_authz(connection)
             session = connection.execute(
-                "SELECT user_id,last_seen_at,expires_at,revoked_at FROM wb_auth_sessions WHERE token_hash=?",
+                "SELECT user_id,last_seen_at,expires_at,revoked_at"
+                + (",authz_version" if v4 else "")
+                + " FROM wb_auth_sessions WHERE token_hash=?",
                 (token_hash,),
             ).fetchone()
             if session is None:
                 raise AuthError(401, "session_expired", "登录已过期，请重新登录。")
+            if v4:
+                epoch = connection.execute(
+                    "SELECT authz_version FROM wb_auth_members WHERE user_id=?", (session[0],)
+                ).fetchone()
+                # A disable may also revoke the row. Epoch invalidation takes precedence
+                # over that revocation, disabled status, expiry, and downstream CSRF.
+                if session[4] <= 0 or (epoch is not None and session[4] != epoch[0]):
+                    raise AuthError(401, "authz_stale", "账号权限状态已变更，请重新登录。")
             member = self.require_active_member(session[0], connection=connection)
             if session[3] is not None:
                 raise AuthError(401, "session_revoked", "已退出登录，请重新登录。")
@@ -581,6 +673,11 @@ class AuthStore:
             if not row:
                 return
             if all_sessions:
+                if _has_member_authz(connection):
+                    connection.execute(
+                        "UPDATE wb_auth_members SET authz_version=authz_version+1 WHERE user_id=?",
+                        (row[0],),
+                    )
                 connection.execute(
                     "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason='logout_all' WHERE user_id=? AND revoked_at IS NULL",
                     (now, row[0]),
@@ -592,10 +689,10 @@ class AuthStore:
                 )
             self._audit(connection, row[0], "logout_all" if all_sessions else "logout", row[0])
 
-    def invitation(self, actor, identity, seconds):
+    def invitation(self, actor, identity, seconds, *, actor_authz_version=None):
         token = secrets.token_urlsafe(32)
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             connection.execute(
                 "DELETE FROM wb_auth_invitations WHERE expires_at<=?", (self.clock(),)
             )
@@ -611,9 +708,9 @@ class AuthStore:
             )
         return token
 
-    def admit(self, actor, token, config):
+    def admit(self, actor, token, config, *, actor_authz_version=None):
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             invitation = connection.execute(
                 "SELECT github_id,github_login FROM wb_auth_invitations WHERE token_hash=? AND actor_user_id=? AND expires_at>?",
                 (fingerprint(token), actor, self.clock()),
@@ -626,13 +723,19 @@ class AuthStore:
                 "DELETE FROM wb_auth_invitations WHERE token_hash=?", (fingerprint(token),)
             )
             row = connection.execute(
-                f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE github_id=?", (invitation[0],)
+                f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE github_id=?",
+                (invitation[0],),
             ).fetchone()
             if row:
                 return _member(row)
             user_id = str(uuid4())
+            v4 = _has_member_authz(connection)
             connection.execute(
-                "INSERT INTO wb_auth_members (user_id,github_id,github_login,username,display_name,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at) VALUES (?,?,?,?,?,0,'active',?,?,?,NULL)",
+                "INSERT INTO wb_auth_members (user_id,github_id,github_login,username,display_name,is_admin,status,daily_generation_limit,active_job_limit,created_at,last_login_at"
+                + (",role,authz_version" if v4 else "")
+                + ") VALUES (?,?,?,?,?,0,'active',?,?,?,NULL"
+                + (",'researcher',1" if v4 else "")
+                + ")",
                 (
                     user_id,
                     *invitation,
@@ -650,49 +753,114 @@ class AuthStore:
         with self.connection() as connection:
             self._admin(connection, actor)
             rows = connection.execute(
-                f"SELECT {MEMBER_COLUMNS},created_at,last_login_at FROM wb_auth_members ORDER BY created_at,user_id LIMIT ? OFFSET ?",
+                f"SELECT {_member_columns(connection)},created_at,last_login_at FROM wb_auth_members ORDER BY created_at,user_id LIMIT ? OFFSET ?",
                 (limit + 1, offset),
             ).fetchall()
             return {
                 "members": [
-                    {**_member(row).public(), "created_at": row[10], "last_login_at": row[11]}
+                    {**_member(row[:-2]).public(), "created_at": row[-2], "last_login_at": row[-1]}
                     for row in rows[:limit]
                 ],
                 "next_offset": offset + limit if len(rows) > limit else None,
             }
 
-    def update_member(self, actor, user_id, changes):
+    def update_member(self, actor, user_id, changes, *, actor_authz_version=None):
         with self.transaction() as connection:
-            self._admin(connection, actor)
+            self._admin(connection, actor, actor_authz_version)
             row = connection.execute(
-                f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE user_id=?", (user_id,)
+                f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?",
+                (user_id,),
             ).fetchone()
             if not row:
                 raise AuthError(404, "member_not_found", "成员不存在。")
+            v4 = _has_member_authz(connection)
+            previous = _member(row)
+            allowed = {"status", "daily_generation_limit", "active_job_limit"}
+            if v4:
+                allowed |= {"role", "is_admin"}
+            elif changes.keys() & {"role", "is_admin"}:
+                # Preserve the pre-v4 HTTP rejection for unsupported role edits.
+                raise AuthError(422, "input_invalid", "提交内容无效，请核对后重试。")
+            if not changes or changes.keys() - allowed:
+                raise AuthError(422, "invalid_input", "成员资格修改无效。")
+            changes = dict(changes)
             if (
-                row[3]
-                and changes.get("status") == "disabled"
+                (
+                    "role" in changes
+                    and (
+                        not isinstance(changes["role"], str)
+                        or changes["role"] not in {"viewer", "researcher", "maintainer", "admin"}
+                    )
+                )
+                or ("is_admin" in changes and type(changes["is_admin"]) is not bool)
+                or (
+                    "status" in changes
+                    and (
+                        not isinstance(changes["status"], str)
+                        or changes["status"] not in {"active", "disabled"}
+                    )
+                )
+                or any(
+                    name in changes
+                    and (type(changes[name]) is not int or not low <= changes[name] <= high)
+                    for name, low, high in (
+                        ("daily_generation_limit", 0, 100000),
+                        ("active_job_limit", 1, 100),
+                    )
+                )
+            ):
+                raise AuthError(422, "invalid_input", "成员资格修改无效。")
+            if "role" in changes:
+                if "is_admin" in changes and (changes["role"] == "admin") != changes["is_admin"]:
+                    raise AuthError(422, "invalid_input", "角色与管理员资格不一致。")
+                changes["is_admin"] = changes["role"] == "admin"
+            elif "is_admin" in changes:
+                if changes["is_admin"]:
+                    changes["role"] = "admin"
+                elif previous.role == "admin":
+                    changes["role"] = "researcher"
+            if (
+                previous.is_admin
+                and (not v4 or previous.status == "active")
+                and (changes.get("status") == "disabled" or not changes.get("is_admin", True))
                 and connection.execute(
                     "SELECT count(*) FROM wb_auth_members WHERE is_admin=1 AND status='active'"
                 ).fetchone()[0]
                 <= 1
             ):
-                raise AuthError(409, "last_admin", "不能停用最后一位可用管理员。")
-            # Column names are a fixed allowlist, never supplied by a request.
-            allowed = {"status", "daily_generation_limit", "active_job_limit"}
-            if not changes or changes.keys() - allowed:
-                raise ValueError("invalid membership change")
-            for name, value in changes.items():
-                connection.execute(
-                    f"UPDATE wb_auth_members SET {name}=? WHERE user_id=?", (value, user_id)
+                raise AuthError(
+                    409,
+                    "last_admin",
+                    "不能停用或降级最后一位可用管理员。" if v4 else "不能停用最后一位可用管理员。",
                 )
-            if changes.get("status") == "disabled":
+            authz_changed = any(
+                name in changes and changes[name] != getattr(previous, name)
+                for name in ("role", "is_admin", "status")
+            )
+            # One statement satisfies role/is_admin invariants. The SQL increment and
+            # all prior reads share the BEGIN IMMEDIATE lock, including concurrent edits.
+            assignments = [f"{name}=?" for name in changes]
+            if v4 and authz_changed:
+                assignments.append("authz_version=authz_version+1")
+            connection.execute(
+                "UPDATE wb_auth_members SET " + ",".join(assignments) + " WHERE user_id=?",
+                (*changes.values(), user_id),
+            )
+            if changes.get("status") == "disabled" or (v4 and authz_changed):
                 connection.execute(
-                    "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason='disabled' WHERE user_id=? AND revoked_at IS NULL",
-                    (self.clock(), user_id),
+                    "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason=? WHERE user_id=? AND revoked_at IS NULL",
+                    (
+                        self.clock(),
+                        "disabled" if changes.get("status") == "disabled" else "authz_changed",
+                        user_id,
+                    ),
                 )
-            previous = _member(row)
             events = []
+            if any(
+                name in changes and changes[name] != getattr(previous, name)
+                for name in ("role", "is_admin")
+            ):
+                events.append("member.role")
             if changes.get("status", previous.status) != previous.status:
                 events.append(
                     "member.disable" if changes["status"] == "disabled" else "member.enable"
@@ -708,7 +876,8 @@ class AuthStore:
                 self._audit(connection, actor, "member.update", user_id, result="unchanged")
             return _member(
                 connection.execute(
-                    f"SELECT {MEMBER_COLUMNS} FROM wb_auth_members WHERE user_id=?", (user_id,)
+                    f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?",
+                    (user_id,),
                 ).fetchone()
             )
 

@@ -6,6 +6,7 @@ import actualIndex from "../../public/word-reports/topics.json";
 import TopicPages, { type TopicIndex } from "./TopicPages";
 import { INFERENCE_DIAGNOSIS_PROBLEMS as problems, INFERENCE_DIAGNOSIS_PATH as path } from "./inference-diagnosis";
 import { validateAclGraphProblems, getAclGraphAnalysisStats } from "./aclgraph-analysis";
+import { diagnosisScenarios } from "./inference-diagnosis-data/scenarios";
 
 const index = actualIndex as unknown as TopicIndex;
 function page(search = "") {
@@ -40,6 +41,27 @@ describe("inference diagnosis topic", () => {
     expect(within(screen.getByRole("dialog")).getByText(/9e905f7450fb556c4f43e49d4ece0f728cbfda2b/)).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("switches diagnostic scenarios and follows the selected problem into analysis", () => {
+    page();
+    const select = screen.getByRole("combobox", { name: "选择推理场景" });
+    for (const scenario of diagnosisScenarios) {
+      fireEvent.change(select, { target: { value: scenario.id } });
+      expect(screen.getByText(scenario.validation)).toBeTruthy();
+      expect(screen.getByText(scenario.alternatives)).toBeTruthy();
+      const links = within(screen.getByRole("navigation", { name: "当前场景的深入阅读" })).getAllByRole("link");
+      expect(links.map(link => link.getAttribute("href"))).toEqual(scenario.questions.map(id => `${path}?view=analysis&problem=${id}`));
+    }
+    fireEvent.click(within(screen.getByRole("navigation", { name: "当前场景的深入阅读" })).getAllByRole("link")[0]);
+    expect(screen.getByRole("heading", { name: problems.find(problem => problem.id === "q1")!.title })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "选择推理场景" })).toBeNull();
+  });
+  it("moves keyboard focus to a guide section without changing the topic route", () => {
+    page();
+    const nav = screen.getByRole("navigation", { name: "导引章节" });
+    fireEvent.click(within(nav).getByRole("button", { name: "怎样选择分析方法" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "怎样选择分析方法" }));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
   it("opens paper deep links and retains experimental limits", () => {
     page("?view=analysis&card=paper-striatrace");

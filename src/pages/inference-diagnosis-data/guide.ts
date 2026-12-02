@@ -1,8 +1,8 @@
-export type ContentBlock = { kind: "heading" | "paragraph" | "table" | "image" | "list"; text?: string; rows?: string[][]; src?: string; items?: string[]; ordered?: boolean };
+export type ContentBlock = { kind: "heading" | "paragraph" | "table" | "image" | "list"; id?: string; text?: string; rows?: string[][]; src?: string; items?: string[]; ordered?: boolean };
 const guide: ContentBlock[] = [
   {
     "kind": "heading",
-    "text": "这个专题研究什么"
+    "text": "这个专题研究什么", "id": "diagnosis-scope"
   },
   {
     "kind": "paragraph",
@@ -18,7 +18,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "输入：负载、环境与目标"
+    "text": "输入：负载、环境与目标", "id": "diagnosis-input"
   },
   {
     "kind": "table",
@@ -56,7 +56,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "不同场景，定位目标有什么变化"
+    "text": "不同场景，定位目标有什么变化", "id": "diagnosis-context"
   },
   {
     "kind": "paragraph",
@@ -113,7 +113,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "从负载到优化的一条完整路径"
+    "text": "从负载到优化的一条完整路径", "id": "diagnosis-workflow"
   },
   {
     "kind": "image",
@@ -133,7 +133,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "怎样选择分析方法"
+    "text": "怎样选择分析方法", "id": "diagnosis-methods"
   },
   {
     "kind": "table",
@@ -176,7 +176,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "如何由证据选择优化方向"
+    "text": "如何由证据选择优化方向", "id": "diagnosis-candidates"
   },
   {
     "kind": "paragraph",
@@ -247,7 +247,7 @@ const guide: ContentBlock[] = [
   },
   {
     "kind": "heading",
-    "text": "三个教学例子：同样要优化，起点不同"
+    "text": "三个教学例子：同样要优化，起点不同", "id": "diagnosis-examples"
   },
   {
     "kind": "paragraph",

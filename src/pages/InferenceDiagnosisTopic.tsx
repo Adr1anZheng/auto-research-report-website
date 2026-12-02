@@ -8,6 +8,7 @@ import { getAclGraphAnalysisStats, safeAnalysisUrl } from "./aclgraph-analysis";
 import { INFERENCE_DIAGNOSIS_PATH as path, INFERENCE_DIAGNOSIS_PROBLEMS as problems } from "./inference-diagnosis";
 import guide, { type ContentBlock } from "./inference-diagnosis-data/guide";
 import supplement from "./inference-diagnosis-data/supplement";
+import InferenceDiagnosisExplorer from "./InferenceDiagnosisExplorer";
 import "./inference-diagnosis.css";
 
 const title = "推理优化定位";
@@ -43,7 +44,7 @@ function Inline({ text }: { text: string }) {
 
 function ContentBlocks({ blocks }: { blocks: readonly ContentBlock[] }) {
   return <>{blocks.map((block, index) => <Fragment key={index}>
-      {block.kind === "heading" && <h2>{block.text}</h2>}
+      {block.kind === "heading" && <h2 id={block.id} tabIndex={block.id ? -1 : undefined}>{block.text}</h2>}
       {block.kind === "paragraph" && <p><Inline text={block.text!} /></p>}
       {block.kind === "table" && <div className="inference-table-wrap" tabIndex={0} role="region" aria-label={block.rows![0].join("、")}>
         <table><thead><tr>{block.rows![0].map(cell => <th key={cell} scope="col"><Inline text={cell} /></th>)}</tr></thead>
@@ -62,6 +63,14 @@ function Guide() {
     <p className="inference-lead">给定一份推理负载及其运行环境，怎样理解当前性能、找到限制目标指标的原因，并选择与验证有效的优化方法？</p>
     <p>研究对象涵盖在线服务、离线批处理、单请求交互、长上下文、多轮与 Agent 工作流，以及单设备、多设备和分布式部署。稳定运行的系统也可能存在效率、容量或成本问题。</p>
     <p>StriaTrace 是跨层追踪与诊断的重要参考，在线异常诊断是其中一个场景。专题沿着负载、目标、测量、定位、优化与验证展开。</p>
+    <InferenceDiagnosisExplorer />
+    <nav className="inference-guide-nav" aria-label="导引章节">
+      {guide.filter(block => block.kind === "heading" && block.id).map(block => <button key={block.id} type="button" onClick={() => {
+        const heading = document.getElementById(block.id!);
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      }}>{block.text}</button>)}
+    </nav>
     <ContentBlocks blocks={guide} />
     <p><Link to={`${path}?view=analysis&card=paper-striatrace`}>阅读 StriaTrace 的方法、效果与边界</Link> · <Link to={`${path}?view=analysis&card=paper-vidur`}>阅读 Vidur 的配置探索方法</Link></p>
   </article>;
