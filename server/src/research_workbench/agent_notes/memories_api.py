@@ -12,6 +12,7 @@ from .hmac_auth import read_bounded_body, reject_duplicate_headers, require_json
 from .service import query_integer, query_parameters
 from .validation import (
     MAX_EVENT_BYTES,
+    MAX_SAFE_INTEGER,
     RESPONSE_HEADERS,
     NotesError,
     fields,
@@ -177,7 +178,11 @@ class MemoriesService:
         for note in db.execute("SELECT * FROM highlight_notes").fetchall():
             if note["source_id"] in identities:
                 self.kb.delete_highlight_note(
-                    owner, note["note_id"], version=note["version"] + 1, now=now
+                    owner,
+                    note["note_id"],
+                    version=min(note["version"] + 1, MAX_SAFE_INTEGER),
+                    now=now,
+                    retention_delete=True,
                 )
                 self.notes._record(db, note["source_app"], note["external_note_id"])
                 db.execute("DELETE FROM highlight_notes WHERE note_id=?", (note["note_id"],))

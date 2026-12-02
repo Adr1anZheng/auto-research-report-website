@@ -17,7 +17,7 @@ import { appendJsonPointer, decodeJsonPointer, parseStructuredReport, parseStruc
 import * as reportModel from "./workbench-report-model";
 import speculativeReport from "../../public/word-reports/topic-reports/speculative-decoding/e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d/report.json";
 import { ancestorJsonPointers, isJsonPointerWithinScope, noteMatchesSectionScope, buildReportTargetPayload, buildSelectionSelectors, captureDomSelection, codePointOffsetToUtf16Offset,
-  decodeReportSelectionAnchor, encodeReportSelectionAnchor, normalizeSelectors, resolveHighlightInBlock,
+  decodeReportSelectionAnchor, encodeReportSelectionAnchor, normalizeReportTargetForWrite, normalizeSelectors, reportLocationForWrite, resolveHighlightInBlock,
   utf16OffsetToCodePointOffset, type CapturedReportSelection, type HighlightSelector } from "./WorkbenchReportSelection";
 
 const NOW = Date.parse("2026-12-01T00:00:00Z"), DEADLINE = new Date(NOW + 30 * 86400000).toISOString();
@@ -248,6 +248,25 @@ describe("Unicode selection anchors and orphaned highlights", () => {
     expect(decodeReportSelectionAnchor(anchor)).toMatchObject({ blockPointer: pointer, position: { start: 512, end: 514 } });
     expect(decodeReportSelectionAnchor(encodeReportSelectionAnchor("/" + "𠀀".repeat(1000), selectors))).toBeNull();
   });
+  it("persists only positions and restores new and legacy quote-context anchors", () => {
+    const text = "before-private-context repeated repeated after-private-context";
+    const start = text.lastIndexOf("repeated"), end = start + "repeated".length;
+    const selectors = buildSelectionSelectors(text, start, end);
+    const anchor = encodeReportSelectionAnchor(pointer, selectors);
+    expect(anchor).toBe(`wb-sel:v1?ptr=${encodeURIComponent(pointer)}&s=${start}&e=${end}`);
+    expect([...new URLSearchParams(anchor.split("?")[1]).keys()]).toEqual(["ptr", "s", "e"]);
+    for (const excerpt of [selectors[0].exact, selectors[0].prefix!, selectors[0].suffix!]) {
+      expect(decodeURIComponent(anchor)).not.toContain(excerpt);
+    }
+    const legacy = `${anchor}&pre=${encodeURIComponent(selectors[0].prefix!)}&suf=${encodeURIComponent(selectors[0].suffix!)}`;
+    expect(decodeReportSelectionAnchor(legacy)).toMatchObject({ prefix: selectors[0].prefix, suffix: selectors[0].suffix });
+    for (const stored of [anchor, legacy]) {
+      expect(resolveHighlightInBlock({ blockPointer: pointer, blockText: text, highlightText: "repeated", anchor: stored }))
+        .toMatchObject({ status: "matched", startCodePoint: start, endCodePoint: end });
+    }
+    expect(() => decodeReportSelectionAnchor(`${anchor}&pre=%ZZ`)).not.toThrow();
+    expect(decodeReportSelectionAnchor(`${anchor}&pre=%ZZ`)).toBeNull();
+  });
   it.each(["position", "drift", "version", "ambiguous"] as const)("marks %s mismatches orphaned without guessed DOM marks", kind => {
     const repeated = "同文 同文";
     const current = kind === "ambiguous" ? model({ version: "v1", sections: [{ title: "S", paragraphs: [repeated] }] }) : model();
@@ -274,6 +293,10 @@ describe("shared notes CRUD, privacy and role restrictions", () => {
     expect(event).toMatchObject({ visibility: "private", operation: "upsert", sourceApp: WORKBENCH_NOTES_SOURCE_APP,
       highlightText: selection().exact, noteMarkdown: "", tags: [], version: 1, target: { reportId: "r1", sectionId: "/sections/0", reportVersion: "v1" } });
     expect(event.target).not.toHaveProperty("selectors"); expect(event.target.anchor!.length).toBeLessThanOrEqual(1000);
+    const params = new URLSearchParams(event.target.anchor!.split("?")[1]);
+    expect(params.has("pre")).toBe(false); expect(params.has("suf")).toBe(false);
+    expect([...params.keys()]).toEqual(["ptr", "s", "e"]);
+    for (const excerpt of [selection().exact, selection().selectors[0].prefix!, selection().selectors[0].suffix!]) expect(decodeURIComponent(event.target.anchor!)).not.toContain(excerpt);
     expect(options.idempotencyKey).toBeTruthy(); expect(options.signal).toBeInstanceOf(AbortSignal);
     expect(view.container.querySelector("mark")?.textContent).toBe(selection().exact); expect(onNotesChanged).toHaveBeenCalledWith(expect.objectContaining({ action: "upsert", reportId: "r1", noteId: "n1" }));
     await click("大纲与 Claims", "tab"); expect(screen.getAllByText("关联笔记 (1)").length).toBeGreaterThan(0);
@@ -293,6 +316,37 @@ describe("shared notes CRUD, privacy and role restrictions", () => {
     expect(notesApi.deleteItem.mock.calls[0][0]).toMatchObject({ version: 3, sourceApp: WORKBENCH_NOTES_SOURCE_APP });
     expect(onNotesChanged).toHaveBeenLastCalledWith(expect.objectContaining({ action: "delete", noteId: "n1" }));
     await click("原文", "tab"); expect(view.container.querySelector("mark")).toBeNull(); expect(notesApi.listItems).toHaveBeenCalledTimes(1);
+  });
+  it("removes legacy context when editing an online report note", async () => {
+    const current = note();
+    current.target.anchor += `&pre=${encodeURIComponent(selection().selectors[0].prefix!)}&suf=${encodeURIComponent(selection().selectors[0].suffix!)}`;
+    const notesApi = notesClient([current]);
+    render(display({ enabled: true, notesApi })); await settle(); await click(/划词笔记/, "tab"); await click("编辑"); await click("保存笔记");
+    expect(notesApi.upsertItem.mock.calls[0][0].target.anchor).toBe(selection().anchor);
+  });
+  it.each(['{"pre":"REPORT SECRET"}', "paragraph-one?pre=REPORT SECRET", "plain prose"])("never transmits opaque legacy context on an unchanged save: %s", async anchor => {
+    const current = note({ target: { reportId: "r1", sectionId: "/sections/0", anchor } });
+    expect(decodeReportSelectionAnchor(anchor)?.blockPointer).toBe(anchor);
+    const notesApi = notesClient([current]);
+    render(display({ enabled: true, notesApi })); await settle(); await click(/划词笔记/, "tab"); await click("编辑"); await click("保存笔记");
+    expect(notesApi.upsertItem).toHaveBeenCalledTimes(1);
+    expect(notesApi.upsertItem.mock.calls[0][0].target).toEqual({ reportId: "r1", sectionId: "/sections/0", anchor: "/sections/0" });
+    expect(JSON.stringify(notesApi.upsertItem.mock.calls[0][0].target)).not.toContain(anchor);
+  });
+  it.each([false, true])("normalizes unverified legacy sections and pointers before save (archived=%s)", async reportArchived => {
+    const current = note({ target: { reportId: "r1", sectionId: "retainedsecretexcerpt原文", anchor: "wb-sel:v1?ptr=%2Fretainedsecretexcerpt%20body&s=0&e=1" } });
+    const notesApi = notesClient([current]);
+    render(<WorkbenchNotesPanel notesApi={notesApi} reportId="r1" reportArchived={reportArchived} reportDeleted={false} notes={[current]} memberRole="researcher" />);
+    await settle(); await click("编辑"); await click("保存笔记");
+    expect(notesApi.upsertItem.mock.calls[0][0].target).toEqual({ reportId: "r1", sectionId: "/", anchor: "/" });
+  });
+  it("resolves trusted legacy section aliases to structural pointers and rejects arbitrary path tokens", () => {
+    const report = model({ sections: [{ id: "trusted-legacy", title: "Section", paragraphs: ["Text"] }] });
+    expect(normalizeReportTargetForWrite({ reportId: "r1", sectionId: "trusted-legacy", anchor: "trusted-legacy" }, report)).toEqual({ reportId: "r1", sectionId: "/sections/0", anchor: "/sections/0" });
+    for (const value of ["/retainedsecretexcerpt body", "/sections/retainedsecretexcerpt", "原文", "retainedsecretexcerpt", "sec-1\n", "/sections/0\n"]) expect(reportLocationForWrite(value)).toBeNull();
+    expect(reportLocationForWrite("#paragraph-one")).toBe("/sections/0/paragraphs/0");
+    expect(reportLocationForWrite("blk-123")).toBe("blk-123");
+    expect(reportLocationForWrite("/chapters/1/subsections/0/blocks/2/text")).toBe("/chapters/1/subsections/0/blocks/2/text");
   });
   it("handles 409 conflicts by loading the latest version before saving", async () => {
     const notesApi = notesClient([note()]); notesApi.upsertItem.mockRejectedValueOnce(new AgentApiError("冲突", "version_conflict", 409));
@@ -1775,5 +1829,58 @@ describe("R2 finding 7: completed request scopes release controllers and listene
     view.unmount();
     // A retained controller would be aborted by AgentReportReader's teardown.
     for (const signal of completedSignals) expect(signal.aborted).toBe(false);
+  });
+});
+
+
+describe("bundled topic report selection normalization", () => {
+  it.each(["exact=discard", "pre=%ZZ", "suf=%FF", "%ZZ=discard", "%FF=discard", "exact=a=b", "pre", "%65xact=discard"])("preserves positions while discarding legacy context: %s", context => {
+    const anchor = "wb-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=1&e=3";
+    expect(normalizeReportTargetForWrite({ reportId: "r1", sectionId: "/sections/0", anchor: `${anchor}&${context}` })).toEqual({ reportId: "r1", sectionId: "/sections/0", anchor });
+  });
+
+  it.each(["ptr=%2Fsections%2F1", "s=1", "e=3", "%70tr=%2Fsections%2F0", "%73=1", "%65=3", "s=%ZZ", "e", "ptr=%FF"])("rejects duplicate or malformed retained positions: %s", extra => {
+    const anchor = `wb-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=1&e=3&${extra}`;
+    expect(normalizeReportTargetForWrite({ reportId: "r1", sectionId: "/sections/0", anchor }).anchor).toBe("/sections/0");
+  });
+
+  it("decodes retained parameter names independently of the highlight decoder", () => {
+    const anchor = "wb-sel:v1?%70tr=%2Fsections%2F0%2Fparagraphs%2F0&%73=1&%65=3&pre=%ZZ";
+    expect(decodeReportSelectionAnchor(anchor)).toBeNull();
+    expect(normalizeReportTargetForWrite({ reportId: "r1", sectionId: "/sections/0", anchor }).anchor).toBe("wb-sel:v1?ptr=%2Fsections%2F0%2Fparagraphs%2F0&s=1&e=3");
+  });
+
+  it("falls back to the verified section when percent encoding exceeds the anchor limit", () => {
+    const pointer = "/sections/0" + "/0".repeat(250);
+    expect(normalizeReportTargetForWrite({ reportId: "r1", sectionId: "/sections/0", anchor: `wb-sel:v1?ptr=${pointer}&s=1&e=3` }).anchor).toBe("/sections/0");
+  });
+
+  it("preserves every selectable corpus pointer and its offsets across writes and restoration", () => {
+    const reports = import.meta.glob("../../public/word-reports/topic-reports/**/report.json", { eager: true, import: "default" });
+    expect(Object.keys(reports)).toHaveLength(4);
+    let count = 0;
+    for (const [path, raw] of Object.entries(reports)) {
+      const report = model(raw);
+      for (const block of Object.values(report.blocksByPointer)) {
+        const end = Math.min(3, Array.from(block.canonicalText).length);
+        const selectors: HighlightSelector[] = [{ type: "TextPositionSelector", start: 0, end }];
+        const target = buildReportTargetPayload({ reportId: "r1", sectionId: block.sectionPointer, blockPointer: block.pointer, selectors });
+        const clean = normalizeReportTargetForWrite(target, report);
+        expect(clean, `${path}: ${block.pointer}`).toEqual(target);
+        const decoded = decodeReportSelectionAnchor(clean.anchor)!;
+        expect(decoded.blockPointer).toBe(block.pointer);
+        expect(decoded.position).toEqual({ type: "TextPositionSelector", start: 0, end });
+        expect(resolveHighlightInBlock({ blockPointer: decoded.blockPointer, blockText: report.blocksByPointer[decoded.blockPointer].canonicalText,
+          highlightText: Array.from(block.canonicalText).slice(0, end).join(""), anchor: clean.anchor }).status).toBe("matched");
+        count++;
+      }
+    }
+    expect(count).toBe(394);
+    for (const key of ["privateReportText", "__proto__", "constructor", "原文", "a~1b", "inclusionCriteriaInjected"]) {
+      const pointer = `/methodology/${key}/0`;
+      expect(reportLocationForWrite(pointer)).toBeNull();
+      const target = buildReportTargetPayload({ reportId: "r1", sectionId: "/methodology", blockPointer: pointer, selectors: [{ type: "TextPositionSelector", start: 0, end: 3 }] });
+      expect(normalizeReportTargetForWrite(target).anchor).toBe("/methodology");
+    }
   });
 });

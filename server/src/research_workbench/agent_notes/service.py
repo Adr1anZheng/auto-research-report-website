@@ -1,7 +1,8 @@
 """Owner-only Notes service over the v4 control and v1 private store primitives.
 
-No schema migration is performed here. Reserved ``@notes-v1:`` entries in the
-private store's opaque sync-cursor table hold content-free checkpoints/receipts.
+Reserved ``@notes-v1:`` entries in the private store's opaque sync-cursor table
+hold content-free checkpoints/receipts. Additive catalog triggers track lifecycle
+revisions in opaque runtime metadata without changing the frozen table layouts.
 Wire metadata lives in note-owned KB nodes, so the existing deletion and FTS
 erasure machinery owns its lifetime too. Neither table is an authorization source.
 """
@@ -17,16 +18,29 @@ import os
 import re
 import secrets
 import stat
+from contextlib import contextmanager
 from time import time
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 
 from ..agent_storage.control_schema import _verify_pat_secret
+from ..agent_storage.note_lifecycle import changes_since, install_catalog_tracking, owner_revision
+from ..agent_storage.note_sync import (
+    EXPIRY_MIGRATION,
+    EXPORT_FILTER_FIELDS,
+    EXPORT_SEQUENCE_INDEXES,
+    SEMANTIC_DIGEST_VERSION,
+    install_expiry_tracking,
+    install_repair_tracking,
+    semantic_digest,
+)
+from ..agent_storage.note_targets import ARCHIVAL_REDACTION_REVISION, sanitize_report_target
 from ..agent_storage.user_kb_store import (
     SourceArchivedError,
     SourceDeletedError,
     VersionConflictError,
+    _derived_sources,
     _source_ancestors,
 )
 from ..auth.security import check_csrf, check_local_origin, cookie
@@ -143,6 +157,8 @@ class NotesService:
         self.auth_config = auth_config
         self.clock = normalize_clock(clock)
         self._receipt_mac_key = _receipt_mac_key(kb_store, auth_config)
+        with self._research_connection() as db:
+            install_catalog_tracking(db)
 
     def current_member(self, member, *, writing=False):
         owner = (
@@ -305,7 +321,7 @@ class NotesService:
             ):
                 raise NotesError(404, "not_found")
 
-    def report_state(self, owner, report_id, private_db):
+    def report_state(self, owner, report_id, private_db, *, now=None):
         """Select only authoritative lifecycle/owner metadata, never report bodies."""
         private_tomb = private_db.execute(
             "SELECT 1 FROM kb_tombstones WHERE source_type='report' AND source_id=? AND permanently_blocked=1",
@@ -318,27 +334,62 @@ class NotesService:
                     "SELECT report_id,owner_user_id,study_id,report_version,user_readable_until,archive_state,content_state,delete_requested_at FROM wb_research_reports WHERE report_id=?",
                     (report_id,),
                 ).fetchone()
-            tomb = None
+            facts, tomb = [], None
             if _table(db, "wb_research_tombstones"):
+                facts = db.execute(
+                    "SELECT owner_user_id,study_id,deleted_at,reason FROM wb_research_tombstones WHERE kind IN ('job','report') AND object_id=?",
+                    (report_id,),
+                ).fetchall()
+                study = row["study_id"] if row else facts[0]["study_id"] if facts else None
                 tomb = db.execute(
-                    "SELECT owner_user_id FROM wb_research_tombstones WHERE (kind IN ('job','report') AND object_id=?) OR (kind='study' AND object_id=?) LIMIT 1",
-                    (report_id, row["study_id"] if row else None),
+                    "SELECT owner_user_id FROM wb_research_tombstones WHERE kind='study' AND object_id=? AND reason!='expired'",
+                    (study,),
                 ).fetchone()
-            if (row is not None and row["owner_user_id"] != owner) or (
-                tomb is not None and tomb[0] != owner
+            if (
+                (row is not None and row["owner_user_id"] != owner)
+                or (tomb is not None and tomb[0] != owner)
+                or any(fact["owner_user_id"] != owner for fact in facts)
             ):
                 raise NotesError(404, "not_found")
+            expired = [fact for fact in facts if fact["reason"] == "expired"]
             if (
                 tomb
                 or private_tomb
+                or any(fact["reason"] != "expired" for fact in facts)
                 or (
                     row is not None
+                    and not expired
                     and (
                         row["delete_requested_at"] is not None or row["content_state"] == "deleting"
                     )
                 )
             ):
                 return {"deleted": True, "archived": False, "report_id": report_id}
+            if expired:
+                # Match the outbox worker: expiry-only artifact purges archive
+                # report content while retained user notes stay readable/writable,
+                # even after the authoritative catalog row has been purged.
+                cutoff = min(fact["deleted_at"] for fact in expired)
+                if row and type(row["user_readable_until"]) in (int, float):
+                    if math.isfinite(row["user_readable_until"]) and row["user_readable_until"] > 0:
+                        cutoff = min(cutoff, row["user_readable_until"])
+                source = private_db.execute(
+                    "SELECT source_version FROM kb_sources WHERE source_type='report' AND source_id=?",
+                    (report_id,),
+                ).fetchone()
+                return {
+                    **(dict(row) if row else {}),
+                    "report_id": report_id,
+                    "study_id": row["study_id"] if row else expired[0]["study_id"],
+                    "report_version": row["report_version"]
+                    if row
+                    else source[0]
+                    if source
+                    else "1",
+                    "user_readable_until": cutoff,
+                    "deleted": False,
+                    "archived": True,
+                }
             if row is None:
                 # An owner-isolated indexed source cannot override a missing
                 # authoritative catalog row. A known deleted report stays denied.
@@ -348,12 +399,15 @@ class NotesService:
         valid = type(cutoff) in (float, int) and math.isfinite(cutoff) and cutoff > 0
         row.update(
             deleted=False,
-            archived=row["archive_state"] == "archived" or not valid or cutoff <= self.clock(),
+            archived=row["archive_state"] == "archived"
+            or not valid
+            or cutoff <= (self.clock() if now is None else now),
         )
         return row
 
-    def _record(self, db, source, external):
+    def _record(self, db, source, external, *, repair=True):
         record = _get(db, _item_key(source, external))
+        persisted = record is not None
         row = db.execute(
             "SELECT * FROM highlight_notes WHERE source_app=? AND external_note_id=?",
             (source, external),
@@ -375,7 +429,11 @@ class NotesService:
                 "indexState": "deleted" if row["deleted_at"] is not None else "indexed",
             }
         if record and row is not None and row["deleted_at"] is not None:
-            changed = record["operation"] != "delete" or record["version"] < row["version"]
+            changed = (
+                not persisted
+                or record["operation"] != "delete"
+                or record["version"] < row["version"]
+            )
             record.update(
                 operation="delete",
                 version=max(record["version"], row["version"]),
@@ -391,9 +449,14 @@ class NotesService:
             record["updatedAt"] = max(
                 (record["updatedAt"], record["deletedAt"]), key=datetime_parts
             )
-            if changed:
+            if changed and repair:
                 # Report cleanup can delete through UserKBStore independently
-                # of HTTP. Publish its minimal tombstone at a fresh checkpoint.
+                # of HTTP. Give the new minimal HEAD its own digest even when
+                # mandatory deletion cannot advance a ceiling version.
+                record.update(
+                    digest=self._semantic_digest(db, self._archival_head_event(db, record, row)),
+                    semanticDigestVersion=SEMANTIC_DIGEST_VERSION,
+                )
                 self.kb._bump(db)
                 self._save_record(db, record)
         return record
@@ -401,7 +464,13 @@ class NotesService:
     def _reports(self, db, event, current):
         identities = {event.get("target", {}).get("reportId")}
         if current:
+            identities.update(current.get("provenanceReportIds", []))
             identities.add(current.get("reportId"))
+            note = db.execute(
+                "SELECT report_id FROM highlight_notes WHERE note_id=?", (current["noteId"],)
+            ).fetchone()
+            if note:
+                identities.add(note[0])
             if current.get("sourceKey"):
                 for key in _source_ancestors(db, [current["sourceKey"]]):
                     row = db.execute(
@@ -438,6 +507,10 @@ class NotesService:
         _put(
             db, _item_key(record["sourceApp"], record["externalNoteId"]), record, record["sequence"]
         )
+        db.execute(
+            "DELETE FROM note_sync_cursors WHERE source_app=?",
+            (PREFIX + "dirty-note:" + record["noteId"],),
+        )
 
     def _barrier(self, db, event):
         identity = self.kb._note_tombstone_id(event["sourceApp"], event["externalNoteId"])
@@ -446,23 +519,60 @@ class NotesService:
             (identity, event["version"], self.clock()),
         )
 
-    def _commit(self, db, member, event, *, direct_delete=False):
+    @staticmethod
+    def _semantic_digest(db, event, *, normalize_target=True):
+        _key(db)
+        return semantic_digest(db, event, normalize_target=normalize_target)
+
+    def _migrate_semantic_digest(self, db, current, event, raw_event):
+        if (
+            not current
+            or current.get("semanticDigestVersion") == SEMANTIC_DIGEST_VERSION
+            or current["version"] != event["version"]
+            or current["operation"] != event["operation"]
+            or raw_event is None
+        ):
+            return
+        # Never infer the original event from a possibly scrubbed projection.
+        # Transient request data must prove the retained old MAC before migration.
+        legacy = dict(event)
+        if "target" in raw_event:
+            legacy["target"] = dict(raw_event["target"])
+            if "reportId" in event["target"]:
+                legacy["target"]["reportId"] = event["target"]["reportId"]
+        digest = self._semantic_digest(db, event)
+        if current.get("digest") not in {
+            digest,
+            self._semantic_digest(db, legacy, normalize_target=False),
+        }:
+            return
+        current.update(digest=digest, semanticDigestVersion=SEMANTIC_DIGEST_VERSION)
+        _put(
+            db,
+            _item_key(current["sourceApp"], current["externalNoteId"]),
+            current,
+            current["sequence"],
+        )
+        if current["operation"] == "upsert":
+            self.kb._redact_note_metadata(db, current["noteId"], self.clock())
+            current.update(_get(db, _item_key(current["sourceApp"], current["externalNoteId"])))
+
+    def _commit(self, db, member, event, *, direct_delete=False, raw_event=None):
         owner = member["user_id"]
         self.current_member(member, writing=event["operation"] == "upsert")
+        if "target" in event:
+            event = {**event, "target": sanitize_report_target(event["target"])}
         current = self._record(db, event["sourceApp"], event["externalNoteId"])
-        semantic = dict(event)
-        if semantic["operation"] == "upsert":
-            semantic.pop("deletedAt", None)
-        digest = _mac(_key(db), json_bytes(semantic))
+        self._migrate_semantic_digest(db, current, event, raw_event)
+        digest = self._semantic_digest(db, event)
         if current and event["version"] < current["version"]:
             return self._outcome(event, current, "ignored_stale")
         if current and event["version"] == current["version"]:
             same = current.get("digest") == digest and current["operation"] == event["operation"]
             same |= direct_delete and current["operation"] == "delete"
             return self._outcome(event, current, "duplicate" if same else "version_conflict")
-        report_states = [
-            self.report_state(owner, rid, db) for rid in self._reports(db, event, current)
-        ]
+        provenance = self._reports(db, event, current)
+        report_states = [self.report_state(owner, rid, db) for rid in sorted(provenance)]
         archived = any(report["archived"] for report in report_states)
         if any(report["deleted"] for report in report_states):
             if event["operation"] == "upsert":
@@ -475,6 +585,8 @@ class NotesService:
             ).fetchone()
             if tomb or (current and current["operation"] == "delete"):
                 return self._outcome(event, current, "source_deleted")
+            if current and self._reports(db, {}, current) and "reportId" not in event["target"]:
+                return self._outcome(event, current, "version_conflict")
             if event["highlightText"] and archived:
                 return self._outcome(event, current, "report_archived")
         note_id = current["noteId"] if current else str(uuid4())
@@ -563,10 +675,6 @@ class NotesService:
                     note_id=note_id,
                     now=self.clock(),
                 )
-                db.execute(
-                    "UPDATE kb_nodes SET search_text='' WHERE node_id=?",
-                    ("note:" + note_id + ":wire",),
-                )
         except (SourceDeletedError, SourceArchivedError, VersionConflictError) as error:
             db.execute(f"ROLLBACK TO {savepoint}")
             db.execute(f"RELEASE {savepoint}")
@@ -603,14 +711,17 @@ class NotesService:
             noteId=note_id,
             sourceKey=source_key,
             digest=digest,
+            semanticDigestVersion=SEMANTIC_DIGEST_VERSION,
             reportId=event.get("target", {}).get(
                 "reportId", current.get("reportId") if current else None
             ),
+            provenanceReportIds=sorted(provenance),
             projectId=event.get("projectId", current.get("projectId") if current else None),
             indexState="deleted" if status == "deleted" else "pending",
         )
         if archived or (current and current.get("archivalRedactionSynced")):
             record["archivalRedactionSynced"] = True
+            record["archivalRedactionRevision"] = ARCHIVAL_REDACTION_REVISION
         self._save_record(db, record)
         return self._outcome(event, record, status)
 
@@ -681,9 +792,15 @@ class NotesService:
                     raise NotesError(503, "storage_unavailable")
                 for event in events:
                     self._preflight(db, owner, event)
+                # Raw targets are used transiently only to verify legacy event
+                # digests; receipts continue to compare the exact request bytes.
+                raw_events = json.loads(raw_body)["events"]
                 saved = {
                     "requestId": str(uuid4()),
-                    "results": [self._commit(db, member, event) for event in events],
+                    "results": [
+                        self._commit(db, member, event, raw_event=raw_event)
+                        for event, raw_event in zip(events, raw_events, strict=True)
+                    ],
                 }
                 self.current_member(member)
                 self._remember(db, name, digest, saved, persistent=True)
@@ -734,7 +851,13 @@ class NotesService:
                     "deletedAt": stamp,
                 }
             self._preflight(db, owner, event)
-            outcome = self._commit(db, member, event, direct_delete=deleting)
+            outcome = self._commit(
+                db,
+                member,
+                event,
+                direct_delete=deleting,
+                raw_event=None if deleting else json.loads(raw_body),
+            )
             response = {"requestId": str(uuid4()), **outcome}
             # Commit a source deletion latch even when the HTTP result is 410.
             if "errorCode" not in outcome:
@@ -746,33 +869,285 @@ class NotesService:
             )
         return response
 
+    def _pending_repairs(self, db, owner):
+        checkpoint = _get(db, "lifecycle-checkpoint")
+        if checkpoint is None:
+            return True
+        if not db.execute(
+            "SELECT 1 FROM note_sync_cursors WHERE source_app=?", (EXPIRY_MIGRATION,)
+        ).fetchone():
+            return True
+        if db.execute(
+            "SELECT 1 FROM note_sync_cursors WHERE source_app>=? AND source_app<? LIMIT 1",
+            (PREFIX + "dirty-", PREFIX + "dirty."),
+        ).fetchone():
+            return True
+        if db.execute(
+            "SELECT 1 FROM note_sync_cursors INDEXED BY notes_expiry_due WHERE source_app GLOB '@notes-v1:due-*' AND updated_at<=? LIMIT 1",
+            (int(self.clock()),),
+        ).fetchone():
+            return True
+        with self._research_connection() as catalog:
+            return owner_revision(catalog, owner) != checkpoint["catalogRevision"]
+
+    @contextmanager
+    def _read_snapshot(self, owner):
+        """Release the read snapshot before acquiring/rechecking the repair writer."""
+        while True:
+            with self.kb.connection(owner) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                try:
+                    if not self._pending_repairs(db, owner):
+                        yield db
+                        return
+                finally:
+                    db.rollback()
+                    db.execute("PRAGMA query_only=OFF")
+            with self.kb.transaction(owner) as db:
+                if self._pending_repairs(db, owner):
+                    self._reconcile_cold_archived_notes(db, owner)
+
+    def _repair_candidates(self, db, owner, *, now):
+        """Visit only dirty identities, new catalog revisions and unreconciled due work."""
+        dirty = db.execute(
+            "SELECT source_app FROM note_sync_cursors WHERE source_app>=? AND source_app<?",
+            (PREFIX + "dirty-", PREFIX + "dirty."),
+        ).fetchall()
+        notes = {
+            row[0].removeprefix(PREFIX + "dirty-note:")
+            for row in dirty
+            if row[0].startswith(PREFIX + "dirty-note:")
+        }
+        sources = {
+            row[0].removeprefix(PREFIX + "dirty-source:")
+            for row in dirty
+            if row[0].startswith(PREFIX + "dirty-source:")
+        }
+        reports = set()
+        checkpoint = _get(db, "lifecycle-checkpoint") or {"catalogRevision": 0}
+        # A single catalog snapshot pairs its owner watermark with its changes.
+        with self._research_connection() as catalog:
+            catalog.execute("BEGIN")
+            revision = owner_revision(catalog, owner)
+            previous = checkpoint["catalogRevision"]
+            changes = changes_since(
+                catalog, owner, previous if previous <= revision else 0, revision
+            )
+            for kind, identity in changes:
+                if kind == "report":
+                    reports.add(identity)
+                else:
+                    if _table(catalog, "wb_research_reports"):
+                        reports.update(
+                            row[0]
+                            for row in catalog.execute(
+                                "SELECT report_id FROM wb_research_reports WHERE owner_user_id=? AND study_id=?",
+                                (owner, identity),
+                            )
+                        )
+                    sources.update(
+                        row[0]
+                        for row in db.execute(
+                            "SELECT source_key FROM kb_sources WHERE study_id=? AND source_type='report'",
+                            (identity,),
+                        )
+                    )
+            has_reports = _table(catalog, "wb_research_reports")
+            for report in reports:
+                row = (
+                    catalog.execute(
+                        "SELECT archive_state,user_readable_until FROM wb_research_reports WHERE report_id=? AND owner_user_id=?",
+                        (report, owner),
+                    ).fetchone()
+                    if has_reports
+                    else None
+                )
+                cutoff = row["user_readable_until"] if row else None
+                if (
+                    row
+                    and row["archive_state"] != "archived"
+                    and type(cutoff) in (int, float)
+                    and math.isfinite(cutoff)
+                    and cutoff > now
+                ):
+                    _put(db, "due-report:" + report, True, cutoff)
+        # Associate each selected deadline with its work. Discovery must leave a
+        # due marker intact until every affected note has completed reconciliation.
+        due = {
+            row[0]: set()
+            for row in db.execute(
+                "SELECT source_app FROM note_sync_cursors INDEXED BY notes_expiry_due WHERE source_app GLOB '@notes-v1:due-*' AND updated_at<=?",
+                (now,),
+            )
+        }
+        reports.update(
+            name.removeprefix(PREFIX + "due-report:")
+            for name in due
+            if name.startswith(PREFIX + "due-report:")
+        )
+        sources.update(
+            name.removeprefix(PREFIX + "due-source:")
+            for name in due
+            if name.startswith(PREFIX + "due-source:")
+        )
+        source_reports = {}
+        for report in reports:
+            source = db.execute(
+                "SELECT source_key FROM kb_sources WHERE source_type='report' AND source_id=?",
+                (report,),
+            ).fetchone()
+            if source:
+                sources.add(source[0])
+                source_reports[source[0]] = report
+            related = {
+                row[0]
+                for row in db.execute(
+                    "SELECT note_id FROM highlight_notes WHERE report_id=?", (report,)
+                )
+            }
+            related.update(
+                json.loads(row[0])["noteId"]
+                for row in db.execute(
+                    "SELECT cursor FROM note_sync_cursors WHERE source_app GLOB '@notes-v1:item:*' AND json_extract(cursor,'$.reportId')=?",
+                    (report,),
+                )
+            )
+            notes.update(related)
+            if PREFIX + "due-report:" + report in due:
+                due[PREFIX + "due-report:" + report].update(related)
+        for source in sources:
+            related = set()
+            for key in _derived_sources(db, source):
+                related.update(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT note_id FROM highlight_notes WHERE source_id=?", (key,)
+                    )
+                )
+                related.update(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT target_id FROM agent_source_refs WHERE source_id=? AND target_type='note'",
+                        (key,),
+                    )
+                )
+            notes.update(related)
+            if PREFIX + "due-source:" + source in due:
+                due[PREFIX + "due-source:" + source].update(related)
+            report = source_reports.get(source)
+            if report is not None and PREFIX + "due-report:" + report in due:
+                due[PREFIX + "due-report:" + report].update(related)
+        return notes, dirty, due, revision
+
+    @staticmethod
+    def _archival_head_event(db, record, row):
+        if record["operation"] == "delete":
+            return {
+                key: record[key]
+                for key in (
+                    "externalNoteId",
+                    "sourceApp",
+                    "version",
+                    "operation",
+                    "visibility",
+                    "createdAt",
+                    "updatedAt",
+                    "deletedAt",
+                )
+            }
+        wire = db.execute(
+            "SELECT body FROM kb_nodes WHERE node_id=?", ("note:" + record["noteId"] + ":wire",)
+        ).fetchone()
+        if wire is None:
+            # Storage-only notes have no valid wire projection to reconstruct.
+            return None
+        return {
+            **json.loads(wire[0]),
+            "version": record["version"],
+            "updatedAt": record["updatedAt"],
+            "highlightText": "",
+            "noteMarkdown": row["note_markdown"],
+        }
+
     def _reconcile_cold_archived_notes(self, db, owner):
-        """Publish each archival transition once, under the owner's writer lock."""
-        for row in db.execute("SELECT * FROM highlight_notes WHERE deleted_at IS NULL").fetchall():
-            record = self._record(db, row["source_app"], row["external_note_id"])
-            if record is None or record.get("archivalRedactionSynced"):
+        """Repair only queued identities; completed reads do no note-table scrub."""
+        # The caller already holds the private writer transaction. Pin all
+        # deadline, redaction and publication decisions to this one instant.
+        reconcile_now = int(self.clock())
+        install_repair_tracking(db)
+        install_expiry_tracking(db)
+        _key(db)
+        candidates, dirty, due, revision = self._repair_candidates(db, owner, now=reconcile_now)
+        states = {}
+        completed = set()
+        for note_id in candidates:
+            row = db.execute("SELECT * FROM highlight_notes WHERE note_id=?", (note_id,)).fetchone()
+            if row is None:
+                completed.add(note_id)
                 continue
-            reports = self._reports(db, {}, record)
-            if row["report_id"]:
-                reports.add(row["report_id"])
+            record = self._record(db, row["source_app"], row["external_note_id"])
+            if record is None:
+                continue
+            if row["deleted_at"] is not None:
+                completed.add(note_id)
+                continue
+            # A legacy filtering hint must not override verified source lineage.
+            reports = self._reports(db, {}, {**record, "reportId": None})
             if not reports:
+                # No report archival applies to this note's verified lineage.
+                completed.add(note_id)
                 continue
             archived = bool(row["source_archived"])
             for rid in reports:
-                state = self.report_state(owner, rid, db)
-                archived |= state["archived"]
+                if rid not in states:
+                    states[rid] = self.report_state(owner, rid, db, now=reconcile_now)
+                archived |= states[rid]["archived"]
             try:
-                _, source_archived = self.kb._source(db, row["source_id"], self.clock())
+                _, source_archived = self.kb._source(db, row["source_id"], reconcile_now)
                 archived |= source_archived
             except SourceDeletedError:
+                completed.add(note_id)
                 continue
             if not archived:
+                if any(states[rid]["deleted"] for rid in reports):
+                    # Deletion cancels archival only when no retained source is
+                    # itself due for physical redaction.
+                    completed.add(note_id)
+                continue
+            changed = self.kb._redact_note_metadata(db, row["note_id"], reconcile_now)
+            record = self._record(db, row["source_app"], row["external_note_id"])
+            if (
+                record.get("archivalRedactionSynced")
+                and record.get("archivalRedactionRevision", 0) >= ARCHIVAL_REDACTION_REVISION
+                and not record.get("archivalRedactionPending")
+                and not changed
+                and row["source_archived"]
+            ):
+                # Older republication code wrote an empty MAC. This is the
+                # already-published redacted HEAD, not the original event whose
+                # nonempty legacy MAC must still be proven by a raw retry.
+                if not record.get("digest"):
+                    head = self._archival_head_event(db, record, row)
+                    if head is not None:
+                        record.update(
+                            digest=self._semantic_digest(db, head),
+                            semanticDigestVersion=SEMANTIC_DIGEST_VERSION,
+                        )
+                        # Digest maintenance must not move a published checkpoint.
+                        _put(
+                            db,
+                            _item_key(record["sourceApp"], record["externalNoteId"]),
+                            record,
+                            record["sequence"],
+                        )
+                completed.add(note_id)
                 continue
             stamp = max(
-                (iso_time(self.clock()), record["createdAt"], record["updatedAt"]),
+                (iso_time(reconcile_now), record["createdAt"], record["updatedAt"]),
                 key=datetime_parts,
             )
-            version = max(record["version"], row["version"]) + 1
+            version = min(MAX_SAFE_INTEGER, max(record["version"], row["version"]) + 1)
             if (
                 not (row["note_markdown"] or "")
                 .strip()
@@ -781,13 +1156,13 @@ class NotesService:
                 )
             ):
                 self.kb.delete_highlight_note(
-                    owner, row["note_id"], version=version, now=self.clock()
+                    owner, row["note_id"], version=version, now=reconcile_now, retention_delete=True
                 )
                 record.update(operation="delete", deletedAt=stamp, indexState="deleted")
             else:
                 db.execute(
                     "UPDATE highlight_notes SET highlight_text='',source_archived=1,version=?,updated_at=? WHERE note_id=?",
-                    (version, self.clock(), row["note_id"]),
+                    (version, reconcile_now, row["note_id"]),
                 )
                 self.kb._delete_nodes(
                     db,
@@ -800,8 +1175,33 @@ class NotesService:
                     ],
                 )
                 self.kb._bump(db)
-            record.update(version=version, updatedAt=stamp, archivalRedactionSynced=True, digest="")
+            record.update(
+                version=version,
+                updatedAt=stamp,
+                archivalRedactionSynced=True,
+                archivalRedactionRevision=ARCHIVAL_REDACTION_REVISION,
+                archivalRedactionPending=False,
+                semanticDigestVersion=SEMANTIC_DIGEST_VERSION,
+            )
+            # The new HEAD has its own semantics, including at the version ceiling.
+            head = self._archival_head_event(db, record, row)
+            record["digest"] = self._semantic_digest(db, head) if head is not None else ""
             self._save_record(db, record)
+            completed.add(note_id)
+        db.executemany(
+            "DELETE FROM note_sync_cursors WHERE source_app=?", [(row[0],) for row in dirty]
+        )
+        # Clear markers generated by the repairs themselves, including legacy rows
+        # that already had the current revision and required no publication.
+        db.executemany(
+            "DELETE FROM note_sync_cursors WHERE source_app=?",
+            [(PREFIX + "dirty-note:" + note_id,) for note_id in candidates],
+        )
+        db.executemany(
+            "DELETE FROM note_sync_cursors WHERE source_app=? AND updated_at<=?",
+            [(name, reconcile_now) for name, affected in due.items() if affected <= completed],
+        )
+        _put(db, "lifecycle-checkpoint", {"catalogRevision": revision}, 0)
 
     def _view(self, db, owner, record):
         if record["operation"] == "delete":
@@ -846,6 +1246,10 @@ class NotesService:
             # Do not invent a target or expose a partial, invalid contract object.
             return None
         event = json.loads(metadata[0])
+        if archived:
+            event["target"] = sanitize_report_target(
+                event["target"], report_id=record.get("reportId")
+            )
         event.update(
             version=record["version"],
             updatedAt=record["updatedAt"],
@@ -858,9 +1262,8 @@ class NotesService:
 
     def get_item(self, member, source, external):
         self.current_member(member)
-        with self.kb.transaction(member["user_id"]) as db:
-            self._reconcile_cold_archived_notes(db, member["user_id"])
-            record = self._record(db, source, external)
+        with self._read_snapshot(member["user_id"]) as db:
+            record = self._record(db, source, external, repair=False)
             result = (
                 self._view(db, member["user_id"], record)
                 if record and record["operation"] != "delete"
@@ -933,33 +1336,35 @@ class NotesService:
         owner = member["user_id"]
         self.current_member(member)
         self.check_project(owner, project)
-        with self.kb.transaction(owner) as db:
-            self._reconcile_cold_archived_notes(db, owner)
+        with self._read_snapshot(owner) as db:
             if report:
                 self.report_state(owner, report, db)
-            for deleted in db.execute(
-                "SELECT source_app,external_note_id FROM highlight_notes WHERE deleted_at IS NOT NULL"
-            ).fetchall():
-                self._record(db, deleted["source_app"], deleted["external_note_id"])
             maximum = db.execute(
                 "SELECT change_seq FROM agent_kb_meta WHERE singleton=1"
             ).fetchone()[0]
             context = [owner, source, project, report, tombstones, integration]
             after = self._read_cursor(db, cursor, context, maximum, pull=integration is not None)
+            values = {"source": source, "project": project, "report": report}
+            filters = tuple(field for field in EXPORT_FILTER_FIELDS if values[field] is not None)
+            index = EXPORT_SEQUENCE_INDEXES[filters, tombstones]
+            predicates = ["source_app GLOB '@notes-v1:item:*'", "updated_at>?"]
+            parameters = [after]
+            for field in filters:
+                predicates.append(f"json_extract(cursor,'$.{EXPORT_FILTER_FIELDS[field]}')=?")
+                parameters.append(values[field])
+            if not tombstones:
+                predicates.append("json_extract(cursor,'$.operation')!='delete'")
             records = db.execute(
-                "SELECT cursor FROM note_sync_cursors WHERE source_app LIKE '@notes-v1:item:%' AND updated_at>? ORDER BY updated_at,source_app",
-                (after,),
+                f"SELECT cursor FROM note_sync_cursors INDEXED BY {index} "
+                f"WHERE {' AND '.join(predicates)} ORDER BY updated_at,source_app",
+                parameters,
             )
             page = []
             for entry in records:
                 record = json.loads(entry[0])
-                if source is not None and record["sourceApp"] != source:
-                    continue
-                if project is not None and record.get("projectId") != project:
-                    continue
-                if report is not None and record.get("reportId") != report:
-                    continue
-                record = self._record(db, record["sourceApp"], record["externalNoteId"])
+                record = self._record(
+                    db, record["sourceApp"], record["externalNoteId"], repair=False
+                )
                 if not tombstones and record["operation"] == "delete":
                     continue
                 item = self._view(db, owner, record)

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { isValidJsonPointer } from "./workbench-report-model";
+import type { StructuredReportDocument } from "./workbench-report-model";
 import "./workbench-reader.css";
 
 export function codePointLength(text: string): number {
@@ -104,22 +105,12 @@ export interface DecodedReportSelectionAnchor {
 export function encodeReportSelectionAnchor(blockPointer: string, selectors: readonly HighlightSelector[]): string {
   if (!isValidJsonPointer(blockPointer)) throw new TypeError("Invalid block JSON Pointer");
   const normalized = normalizeSelectors(selectors);
-  const quote = normalized.find((selector): selector is TextQuoteSelector => selector.type === "TextQuoteSelector");
   const position = normalized.find((selector): selector is TextPositionSelector => selector.type === "TextPositionSelector");
   if (!position) throw new TypeError("A report selection anchor requires a position");
   const pointerPart = `${ANCHOR_PREFIX}ptr=${encodeURIComponent(blockPointer)}`;
   const base = `${pointerPart}&s=${position.start}&e=${position.end}`;
-  let prefix = Array.from(quote?.prefix ?? "");
-  let suffix = Array.from(quote?.suffix ?? "");
-  const withContext = () => `${base}&pre=${encodeURIComponent(prefix.join(""))}&suf=${encodeURIComponent(suffix.join(""))}`;
-  let anchor = withContext();
-  while (anchor.length > MAX_ANCHOR_LENGTH && (prefix.length || suffix.length)) {
-    // Keep context nearest the selection, removing whole Unicode code points.
-    if (prefix.length >= suffix.length) prefix = prefix.slice(1);
-    else suffix = suffix.slice(0, -1);
-    anchor = withContext();
-  }
-  if (anchor.length <= MAX_ANCHOR_LENGTH) return anchor;
+  // Persist positions only. Quote context is report content and must not survive
+  // the report's retention window inside user-authored note metadata.
   if (base.length <= MAX_ANCHOR_LENGTH) return base;
   // An oversized pointer cannot round-trip within the backend limit. Keep a
   // safely encoded prefix WITHOUT offsets so decoding fails closed. Truncating
@@ -179,6 +170,71 @@ export interface ReportTargetPayload {
   sectionId: string;
   anchor: string;
   title?: string;
+}
+// This write grammar deliberately excludes dictionary keys supplied by report
+// content. Keep aligned with note_targets.py and the integration mock.
+const REPORT_ROOTS = new Set(("abstract researchQuestions intro summary tldr scopeSummary limitations methodology "
+  + "coverage_notice coverageNotice baselineR3SupplementNote sections chapters taxonomy gaps "
+  + "prProgress papers pullRequests references evidenceDetails hotspots insights featuredPrs "
+  + "baselineUpdates nextWatchlist allTrackedPrs pendingEvidence").split(" "));
+const REPORT_SEGMENTS = new Set([...REPORT_ROOTS, ...("subsections paragraphs blocks text content runs items children title zhTitle title_zh "
+  + "headline label name authors triage relevance reason problem approach tradeoff description "
+  + "observation question validation status optimization effects_and_limits repository number "
+  + "body findings evidence conclusion conclusions recommendations details analysis results "
+  + "methods motivation contribution contributions limitations_and_future_work inclusionCriteria exclusionCriteria").split(" ")]);
+const LEGACY_LOCATIONS = new Map([["section-one", "/sections/0"], ["paragraph-one", "/sections/0/paragraphs/0"],
+  ["methods", "/methodology"], ["retrieval-evaluation", "/methodology"]]);
+export function reportLocationForWrite(value: string): string | null {
+  const location = value.startsWith("#") ? value.slice(1) : value;
+  if (LEGACY_LOCATIONS.has(location)) return LEGACY_LOCATIONS.get(location)!;
+  if (REPORT_ROOTS.has(location)) return `/${location}`;
+  if (location === "" || location === "/") return "/";
+  const parts = location.split("/");
+  if (location.length <= 1000 && parts[0] === "" && REPORT_ROOTS.has(parts[1])
+    && parts.slice(2).every(part => REPORT_SEGMENTS.has(part) || /^(?:0|[1-9][0-9]{0,15})(?![\s\S])/.test(part))) return location;
+  return /^(?:sec|section|p|paragraph|blk|block|chapter|paper)-[0-9]{1,16}(?![\s\S])/.test(location) ? location : null;
+}
+/** Write parsing validates only retained positions; discarded context is opaque. */
+function decodeReportSelectionForWrite(anchor: string): DecodedReportSelectionAnchor | null {
+  if (!anchor.startsWith(ANCHOR_PREFIX) || codePointLength(anchor) > MAX_ANCHOR_LENGTH) return null;
+  try {
+    const params = new Map<string, string>();
+    for (const part of anchor.slice(ANCHOR_PREFIX.length).split("&")) {
+      const separator = part.indexOf("=");
+      const rawKey = separator < 0 ? part : part.slice(0, separator);
+      let key: string;
+      try { key = decodeURIComponent(rawKey); } catch { continue; }
+      if (!["ptr", "s", "e"].includes(key)) continue;
+      if (separator < 0 || params.has(key)) return null;
+      params.set(key, decodeURIComponent(part.slice(separator + 1)));
+    }
+    const pointer = params.get("ptr");
+    const start = params.get("s");
+    const end = params.get("e");
+    if (pointer === undefined || (pointer !== "" && (!pointer.startsWith("/") || reportLocationForWrite(pointer) !== pointer))
+      || start === undefined || end === undefined || !/^(?:0|[1-9][0-9]{0,15})(?![\s\S])/.test(start) || !/^(?:0|[1-9][0-9]{0,15})(?![\s\S])/.test(end)) return null;
+    const position: TextPositionSelector = { type: "TextPositionSelector", start: Number(start), end: Number(end) };
+    normalizeSelectors([position]);
+    if (`${ANCHOR_PREFIX}ptr=${encodeURIComponent(pointer || "/")}&s=${start}&e=${end}`.length > MAX_ANCHOR_LENGTH) return null;
+    return { blockPointer: pointer || "/", position };
+  } catch { return null; }
+}
+export function normalizeReportTargetForWrite(target: ReportTargetPayload, report?: StructuredReportDocument | null, archived = false): ReportTargetPayload {
+  const resolve = (location: string) => {
+    const structural = reportLocationForWrite(location);
+    if (structural) return structural;
+    const matches = report?.toc.filter(entry => entry.anchor === location) ?? [];
+    return matches.length === 1 ? reportLocationForWrite(matches[0].sectionId) : null;
+  };
+  const sectionId = resolve(target.sectionId) || "/";
+  let anchor = sectionId;
+  if (!archived) {
+    const decoded = target.anchor.startsWith("wb-sel:") ? decodeReportSelectionForWrite(target.anchor) : { blockPointer: target.anchor };
+    const blockPointer = decoded && resolve(decoded.blockPointer);
+    if (blockPointer) anchor = decoded?.position && blockPointer.startsWith("/")
+      ? encodeReportSelectionAnchor(blockPointer, [decoded.position]) : blockPointer;
+  }
+  return { ...target, sectionId, anchor };
 }
 export function buildReportTargetPayload(params: {
   reportId: string;

@@ -5,7 +5,7 @@ import {
   type ReportNoteTarget,
 } from "./workbench-agent-contracts";
 import type { StructuredReportDocument } from "./workbench-report-model";
-import { decodeReportSelectionAnchor, noteMatchesSectionScope, resolveHighlightInBlock, type CapturedReportSelection } from "./WorkbenchReportSelection";
+import { decodeReportSelectionAnchor, normalizeReportTargetForWrite, noteMatchesSectionScope, resolveHighlightInBlock, type CapturedReportSelection } from "./WorkbenchReportSelection";
 import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
 import { Notice, dateText } from "./workbench-ui";
 import "./workbench-reader.css";
@@ -317,7 +317,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
     if ((!highlightText.trim() && !draft.noteMarkdown.trim()) || (archived.current && !draft.noteMarkdown.trim())) {
       setError("请填写非空的自写笔记正文。"); return;
     }
-    const target = archived.current ? { ...editor.target, anchor: editor.target.sectionId } : editor.target;
+    const target = normalizeReportTargetForWrite(editor.target, structuredReport, archived.current);
     const fingerprint = JSON.stringify({ externalNoteId: editor.externalNoteId, version: editor.original?.version ?? 0,
       target, highlightText, noteMarkdown: draft.noteMarkdown, color: draft.color, tags: draft.tags, projectId });
     if (upsertRetry.current?.fingerprint !== fingerprint) {

@@ -197,6 +197,10 @@ describe("Phase 2C real A/B/C compatibility", () => {
     expect(event).toMatchObject({ visibility: "private", highlightText: exact, noteMarkdown: "PRIVATE_AUTHORED_NOTE", target: { reportId: "j1", reportVersion: "1", sectionId: "/sections/0" } });
     expect(decodeReportSelectionAnchor(event.target.anchor!)?.blockPointer).toBe(NESTED_BLOCK);
     expect(decodeReportSelectionAnchor(event.target.anchor!)?.position).toEqual({ type: "TextPositionSelector", start: 1, end: 5 });
+    const anchorParams = new URLSearchParams(event.target.anchor!.split("?")[1]);
+    expect(anchorParams.has("pre")).toBe(false); expect(anchorParams.has("suf")).toBe(false);
+    expect([...anchorParams.keys()]).toEqual(["ptr", "s", "e"]);
+    for (const excerpt of [exact, NESTED_TEXT, ...NESTED_TEXT.split(exact)]) expect(decodeURIComponent(event.target.anchor!)).not.toContain(excerpt);
     expect(new Headers(put[1]?.headers).get("Idempotency-Key")).toMatch(/^[\w-]+$/);
     await click("原文", "tab"); await click("结构化可划词阅读");
     expect(await screen.findByRole("button", { name: /打开高亮笔记/ })).toBeTruthy(); expect(calls(/\/report\.json$/)).toHaveLength(1);
