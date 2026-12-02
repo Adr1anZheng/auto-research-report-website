@@ -154,6 +154,47 @@ function QuantizationComparison() {
   </>;
 }
 
+function AttentionPathsFigure() {
+  return <figure className="kv-quant-figure kv-attention-figure">
+    <figcaption>同一份历史 KV，三种用法</figcaption>
+    <div className="kv-attention-source">
+      <strong>显存里存着低比特 KV</strong>
+      <span className="kv-attention-pages" aria-hidden="true">
+        <span>页 1</span><span>页 2</span><span>页 3</span>
+      </span>
+    </div>
+    <ul className="kv-quant-paths" role="list">
+      <li>
+        <h3>先把要用的页全部转好</h3>
+        <div className="kv-path-steps">
+          <span>转成 BF16，写入显存中的临时区</span>
+          <span aria-hidden="true">↓</span>
+          <span>从临时区读出，再用 BF16 计算</span>
+        </div>
+        <p>读写临时区会增加显存流量。</p>
+      </li>
+      <li>
+        <h3>一次只转一小块</h3>
+        <div className="kv-path-steps">
+          <span>读入一小块，在计算过程中转成 BF16</span>
+          <span aria-hidden="true">↓</span>
+          <span>用 BF16 算当前块，再处理下一块</span>
+        </div>
+        <p>每块都要转换，可以省去整段临时区。</p>
+      </li>
+      <li>
+        <h3>用低精度做乘法</h3>
+        <div className="kv-path-steps">
+          <span>为乘法准备匹配的低精度输入</span>
+          <span aria-hidden="true">↓</span>
+          <span>让低精度 K 或 V 参与乘法</span>
+        </div>
+        <p>硬件和注意力实现都要支持对应格式。</p>
+      </li>
+    </ul>
+  </figure>;
+}
+
 function KvQuantizationGuide() {
   return <article className="kv-quant-guide" aria-label="KV Cache 量化导引">
     <section>
@@ -178,18 +219,16 @@ function KvQuantizationGuide() {
         <a href={kvFp8Benchmark.url} target="_blank" rel="noreferrer">查看 vLLM 原图与实验条件</a>
       </div>
     </section>
-    <section>
-      <h2>同样是低比特缓存，Attention 可能走不同路径</h2>
-      <figure className="kv-quant-figure">
-        <figcaption>从低比特缓存页到矩阵乘法</figcaption>
-        <ol className="kv-quant-paths">
-          <li><strong>整段恢复</strong><span>读低比特页 → 生成浮点临时缓存 → 浮点 QK 和 PV</span></li>
-          <li><strong>分块恢复</strong><span>按页或 tile 读取 → 在算子内恢复当前块 → 浮点 QK 和 PV</span></li>
-          <li><strong>低精度计算</strong><span>读算子支持的格式 → 准备 Q 和注意力权重 P → 低精度矩阵乘，按后端要求累加</span></li>
-        </ol>
-        <p>QK 指 Query 与 Key 的点积，PV 指注意力权重 P 对 Value 的加权汇总。两步可以选用不同精度。</p>
-      </figure>
-      <p>缩放系数可以由整个张量、一个注意力头或一组元素共享。位宽降低后，共享范围会影响误差和元数据大小。引擎把数据切成页后，还需让 Attention 找到每页的缩放系数，选择适用的恢复或计算路径。</p>
+    <section aria-labelledby="kv-cache-reading">
+      <h2 id="kv-cache-reading">缓存变小以后，模型怎么算出下一个 token？</h2>
+      <p>还是这份长文摘要。生成下一个 token 时，注意力层会读取之前保存的 K 和 V，用 K 判断该关注哪些位置，再用 V 汇总这些位置的信息。推理引擎把缓存分成许多小块，每块叫一页。下图用三页表示这一步要读的历史缓存。</p>
+      <p>缓存用低比特保存，读出来以后有些实现会把数值转换成 BF16 近似值，再做乘法。这个转换叫<strong>反量化</strong>。如果硬件和注意力实现支持对应的低精度乘法，K 或 V 也可以用低精度参与计算。</p>
+      <AttentionPathsFigure />
+      <p><strong>看性能时要同时看存储和计算。</strong>三条路径都能用更小的格式保存历史 KV，生成速度还取决于每轮读写多少数据、转换多少次、实际用了哪种乘法。</p>
+      <details className="kv-attention-details">
+        <summary>进阶：QK 和 PV 分别算什么？</summary>
+        <p>第一步用当前的 Query（Q）与历史 Key（K）做点积，得到各位置的相关性分数。分数经 softmax 转成注意力权重 P。第二步用 P 对历史 Value（V）加权求和。QK 和 PV 可以选用不同精度，乘法的累加也可以使用更高精度。</p>
+      </details>
       <div className="kv-guide-links">
         <Link to={analysisLink("quantization-granularity")}>K 和 V 怎么分组</Link>
         <Link to={analysisLink("paged-layout")}>量化缓存怎么分页</Link>
