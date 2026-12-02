@@ -1,0 +1,223 @@
+"""Zero-content/zero-secret log sentinel. Findings never contain matched text.
+
+Canary JSON: {"canary-id": "private value", ...}, or
+{"canaries": [{"id": "prompt", "value": "private value", "kind": "content"}]}.
+Canary values are scanned literally and JSON/URL/hex/base64 encoded. Generic
+credential rules complement canaries; arbitrary unknown prose needs a canary.
+"""
+
+import base64
+import bisect
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from urllib.parse import quote
+
+if __package__:
+    from . import _common as c
+else:
+    import _common as c
+
+RULES = {
+    "pat_token": r"\bwb_pat_[A-Za-z0-9_.~-]+",
+    "bearer_header": r"\bauthorization[\"']?\s*[:=]\s*[\"']?bearer\s+[^\s\"',;}]+",
+    "cookie_header": r"\b(?:set-cookie|cookie)[\"']?\s*[:=]\s*[\"']?[^\s\"'{}][^\r\n]*",
+    "notes_signature": r"\bx-notes-signature[\"']?\s*[:=]\s*[\"']?(?!<SET|<REDACTED|redacted\b|\*{3})[^\s\"',;}]+",
+    "notes_secrets": r"\bWORKBENCH_NOTES_(?:SECRETS_JSON|HMAC_SECRETS)[\"']?\s*[:=]\s*[\"']?(?!<SET|<REDACTED|redacted\b|\*{3})(?:\{\s*[^}\s]|\[\s*[^\]\s]|[A-Za-z0-9_+/.$~=-]+)",
+    "named_secret": r"\b(?:OPENCODE_GO_API_KEY|WORKBENCH_(?:SYSTEMONE_API_KEY|ANSWER_LLM_API_KEY|ENGINE_TOKEN|GITHUB_CLIENT_SECRET)|[A-Z_]*(?:API_KEY|ACCESS_TOKEN|HMAC_SECRETS?|CLIENT_SECRET|PASSWORD|SESSION_TOKEN))[\"']?\s*[:=]\s*[\"']?(?!<SET|<REDACTED|redacted\b|\*{3})[A-Za-z0-9_+/.$~=-]+",
+    "provider_key": r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16})\b",
+    "private_key": r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+}
+# WORKBENCH_NOTES_SECRETS_FILE is a path; the file's secret values need canaries.
+# WORKBENCH_NOTES_PULL_ENABLED (default "0"), WORKBENCH_NOTES_PULL_PROVIDERS_JSON,
+# and WORKBENCH_NOTES_PULL_INTERVAL_SECONDS are configuration, not HMAC secrets.
+# x-opencode-session is an opaque random UUID and is not a credential.
+
+
+def canaries(value):
+    if isinstance(value, dict) and "canaries" in value:
+        result = [(row["id"], row["value"]) for row in value["canaries"]]
+    else:
+        c.require(isinstance(value, dict), "canary_format")
+        result = list(value.items())
+    c.require(
+        all(isinstance(k, str) and isinstance(v, str) and v for k, v in result),
+        "canary_invalid",
+    )
+    return result
+
+
+def variants(value):
+    raw = value.encode()
+    return {
+        value,
+        json.dumps(value, ensure_ascii=True)[1:-1],
+        json.dumps(value, ensure_ascii=False)[1:-1],
+        quote(value, safe=""),
+        raw.hex(),
+        base64.b64encode(raw).decode(),
+        base64.urlsafe_b64encode(raw).decode().rstrip("="),
+    }
+
+
+def scan_text(text, canary_values=(), *, file="<memory>"):
+    """Return only path, 1-based line, fixed rule, and SHA-256 of canary id."""
+    offsets = [i for i, char in enumerate(text) if char == "\n"]
+    findings = []
+    safe_file = file
+    if any(v in file for _, value in canary_values for v in variants(value)) or any(
+        re.search(pattern, file, re.I) for pattern in RULES.values()
+    ):
+        safe_file = "sha256:" + hashlib.sha256(file.encode()).hexdigest()
+
+    def add(start, rule, identity):
+        findings.append(
+            {
+                "file": safe_file,
+                "line": bisect.bisect_left(offsets, start) + 1,
+                "rule": rule,
+                "canary_id_sha256": hashlib.sha256(identity.encode()).hexdigest()[:16],
+            }
+        )
+
+    for identity, value in canary_values:
+        for variant in variants(value):
+            start = 0
+            while (start := text.find(variant, start)) >= 0:
+                add(start, "canary", identity)
+                start += len(variant)
+    for rule, pattern in RULES.items():
+        for match in re.finditer(pattern, text, re.I):
+            add(match.start(), rule, rule)
+    # Escaped JSON headers (e.g. Authorization:\\tBearer) are checked decoded too.
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        payload = None
+    if payload is not None:
+
+        def strings(obj):
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    if isinstance(value, str):
+                        yield str(key) + ": " + value
+                    else:
+                        yield from strings(value)
+            elif isinstance(obj, list):
+                for value in obj:
+                    yield from strings(value)
+            elif isinstance(obj, str):
+                yield obj
+
+        for value in strings(payload):
+            for rule, pattern in RULES.items():
+                if re.search(pattern, value, re.I):
+                    # Serialized key location gives the exact line for structured payloads.
+                    key = value.split(": ", 1)[0]
+                    index = text.find(json.dumps(key))
+                    add(max(0, index), rule, rule)
+    unique = {tuple(item.values()): item for item in findings}
+    return sorted(
+        unique.values(),
+        key=lambda item: (
+            item["file"],
+            item["line"],
+            item["rule"],
+            item["canary_id_sha256"],
+        ),
+    )
+
+
+def scan(logs, canary_values=()):
+    findings = []
+    checked = 0
+    for value in logs:
+        file = c.path(value, exists=True)
+        c.require(file.is_file(), "log_file_required")
+        # Bound memory; oversize/missing/unreadable input is failure, never a clean scan.
+        c.require(
+            file.stat().st_size <= 128 * 1024 * 1024, "log_too_large_rotate_first"
+        )
+        findings.extend(
+            scan_text(
+                file.read_text(encoding="utf-8", errors="replace"),
+                canary_values,
+                file=str(file),
+            )
+        )
+        checked += 1
+    return {
+        "ok": not findings,
+        "files_scanned": checked,
+        "finding_count": len(findings),
+        "findings": findings,
+        "errors": [],
+    }
+
+
+def self_test():
+    values = [
+        ("prompt", "SYNTHETIC-private-prompt-7319"),
+        ("secret", "SYNTHETIC-secret-28374"),
+    ]
+    planted = "\n".join(
+        [
+            values[0][1],
+            "Authorization: Bearer synthetic-credential",
+            "Cookie: session=synthetic-cookie",
+            "wb_pat_synthetic-only",
+            "WORKBENCH_ENGINE_TOKEN=synthetic-token-only",
+            base64.b64encode(values[1][1].encode()).decode(),
+        ]
+    )
+    with tempfile.TemporaryDirectory(prefix="sentinel-self-test-") as directory:
+        root = Path(directory)
+        clean, dirty = root / "clean.log", root / "dirty.log"
+        c.atomic(clean, b"2026-01-01T00:00:00Z INFO runtime_event\n")
+        c.atomic(dirty, planted.encode())
+        good, bad = scan([clean], values), scan([dirty], values)
+        c.require(
+            good["ok"]
+            and not bad["ok"]
+            and len({r["line"] for r in bad["findings"]}) == 6,
+            "self_test_detection",
+        )
+        c.require(
+            all(value not in json.dumps(bad) for _, value in values), "self_test_echo"
+        )
+    return {
+        "ok": True,
+        "self_test": "passed",
+        "intentional_leaks_detected": 6,
+        "errors": [],
+    }
+
+
+def main(argv=None):
+    os.umask(0o077)
+    try:
+        parser = c.Parser(description=__doc__)
+        parser.add_argument("--logs", nargs="+", action="append", type=Path)
+        parser.add_argument("--canary-file", type=Path)
+        parser.add_argument("--receipt", type=Path)
+        parser.add_argument("--self-test", action="store_true")
+        args = parser.parse_args(argv)
+        if args.self_test:
+            receipt = self_test()
+        else:
+            c.require(args.logs and args.canary_file, "logs_and_canaries_required")
+            c.mode(args.canary_file, 0o600)
+            logs = [p for group in args.logs for p in group]
+            if args.receipt:
+                c.separate(args.receipt, args.canary_file, *logs)
+            receipt = scan(logs, canaries(c.read_json(args.canary_file)))
+        return c.emit(receipt, args.receipt)
+    except Exception as exc:
+        return c.emit({"ok": False, "findings": [], "errors": [c.failure(exc)]})
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

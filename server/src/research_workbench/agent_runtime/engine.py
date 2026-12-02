@@ -28,10 +28,10 @@ from ..retrieval.decision_rag import (
     CircuitBreaker,
     ConversationalNotepad,
     DecisionRAGEngine,
-    LocalFTS5Index,
     NotepadPage,
     SourceAccessPolicy,
 )
+from ..retrieval.decision_rag import LocalFTS5Index as LocalFTS5Index
 from ..retrieval.systemone_client import (
     ALLOWED_SYSTEMONE_ENDPOINTS,
     SystemOneError,
@@ -44,9 +44,11 @@ from ..retrieval.tree_builder import (
     build_session_tree,
     estimate_tokens,
 )
+from ..retrieval.tree_cache import KBTreeCache
+from .answer_llm import deterministic_answer
 from .ledger import AgentLedgerManager, integer
 from .reference_contract import ReferenceResolver, clean_string
-from .session_service import SessionService, session_payload
+from .session_service import SessionService, closing_cold_records, session_payload
 from .sse import (
     CONTENT_EVENTS,
     DEFAULT_SETTINGS,
@@ -746,7 +748,75 @@ class SkillRuntime:
                 tuple(sorted(refs)),
                 tuple(dict(resourceId=item["resourceId"]) for item in data["hits"]),
             )
-        tree, policy = self._tree(context)
+        # change_seq includes SSE/notepad writes, so it is too broad as a cache
+        # identity. Hash only retrieval-authoritative tables; this is a bounded
+        # streaming SQLite scan, without rebuilding Python nodes or FTS postings.
+        # Include policy scope and cutoff transitions, even when no writer runs.
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            generation = db.execute("SELECT kb_generation FROM agent_kb_meta").fetchone()[0]
+            digest = hashlib.sha256()
+            for table in (
+                "kb_sources",
+                "kb_nodes",
+                "kb_tombstones",
+                "agent_source_refs",
+                "agent_memories",
+                "highlight_notes",
+            ):
+                where = (
+                    " WHERE target_type IN ('source','node','memory','note')"
+                    if table == "agent_source_refs"
+                    else ""
+                )
+                for row in db.execute(f"SELECT * FROM {table}{where} ORDER BY rowid"):
+                    digest.update(repr(tuple(row)).encode())
+            session = self.service.live_session(context.owner_user_id, context.session_id)
+            digest.update(json_line((session["study_id"], self.settings(context))).encode())
+            for row in db.execute(
+                "SELECT readable_until FROM kb_sources WHERE readable_until IS NOT NULL"
+            ):
+                digest.update(
+                    str(type(row[0]) not in (int, float) or self.service.clock() >= row[0]).encode()
+                )
+        with self.service.control_store.connection() as db:
+            for table in ("wb_research_reports", "wb_research_tombstones"):
+                for row in db.execute(
+                    f"SELECT * FROM {table} WHERE owner_user_id=? ORDER BY rowid",
+                    (context.owner_user_id,),
+                ):
+                    digest.update(repr(tuple(row)).encode())
+                    if "user_readable_until" in row.keys():
+                        cutoff = row["user_readable_until"]
+                        digest.update(
+                            str(
+                                type(cutoff) not in (int, float) or self.service.clock() >= cutoff
+                            ).encode()
+                        )
+        with self.service.tree_cache.acquire(
+            context.owner_user_id, generation, digest.hexdigest(), lambda: self._tree(context)[0]
+        ) as entry:
+            # Reauthorize actual rows on every query; cache keys are never an ACL.
+            authorized = set()
+            with self.service.kb_store.connection(context.owner_user_id) as db:
+                for node in entry.tree.at_level(3):
+                    row = db.execute(
+                        "SELECT n.*,s.source_version FROM kb_nodes n JOIN kb_sources s ON s.source_key=n.source_id WHERE n.node_id=?",
+                        (node.node_id,),
+                    ).fetchone()
+                    if row is None or (row["body"], row["title"], row["source_version"]) != (
+                        node.body,
+                        node.title,
+                        node.source_version,
+                    ):
+                        raise fail("stream_resume_unavailable")
+                    self.authorize_node(context, db, row)
+                    authorized.add(node.source_key)
+            policy = SourceAccessPolicy(
+                authorized_source_keys=frozenset(authorized), clock=self.service.clock
+            )
+            return await self._search_tree(context, query, entry.tree, policy, entry.index)
+
+    async def _search_tree(self, context, query, tree, policy, index):
         state = context.state
         notepad = ConversationalNotepad(clock=self.service.clock)
         session = self.service.live_session(context.owner_user_id, context.session_id)
@@ -767,18 +837,16 @@ class SkillRuntime:
         retained = refs - excerpts
         self.service.track_sources(state, refs, retained)
         self.service.verify_sources(state, refs)
-        with LocalFTS5Index() as index:
-            index.index_tree(tree)
-            engine = DecisionRAGEngine(
-                tree,
-                self.metered_client(context),
-                index=index,
-                policy=policy,
-                notepad=notepad,
-                circuit_breaker=self.service.circuit_breaker,
-            )
-            async with engine:
-                result = await engine.retrieve(query, cancel_event=context.cancel_event)
+        engine = DecisionRAGEngine(
+            tree,
+            self.metered_client(context),
+            index=index,
+            policy=policy,
+            notepad=notepad,
+            circuit_breaker=self.service.circuit_breaker,
+        )
+        async with engine:
+            result = await engine.retrieve(query, cancel_event=context.cancel_event)
         await context.checkpoint()
         self.service.verify_sources(state, refs)
         notepad.reauthorize(tree, policy)
@@ -1402,6 +1470,8 @@ class AgentRuntimeService:
         heartbeat_seconds=15.0,
         disconnect_grace_seconds=15.0,
         research_draft_creator=None,
+        tree_cache=None,
+        revocation_recorder=None,
     ):
         self.control_store, self.kb_store, self.research_store = (
             control_store,
@@ -1425,7 +1495,8 @@ class AgentRuntimeService:
             disconnect_grace_seconds=disconnect_grace_seconds,
         )
         self.references = ReferenceResolver(self)
-        self.sessions = SessionService(self)
+        self.tree_cache = tree_cache if tree_cache is not None else KBTreeCache()
+        self.sessions = SessionService(self, revocation_recorder=revocation_recorder)
         self.skills = SkillRuntime(self, skill_registry)
         self._closed = False
 
@@ -1794,17 +1865,7 @@ class AgentRuntimeService:
             await self.emit(state, "thinking.delta", dict(phase="retrieving", status="completed"))
             context = SkillContext(self.skills, state)
             if self.answer_generator is None:
-                hits = evidence.data.get("hits", [])
-                text = "\n\n".join(hit["text"] for hit in hits) or (
-                    "Research query draft is ready for your confirmation."
-                    if tool in {"research_query", "research_query_draft"}
-                    else "No matching evidence was found in the enabled sources."
-                )
-                if evidence.data.get("status") == "project_required":
-                    text = evidence.data["message"]
-                elif tool in {"decompose_report", "compare_reports"}:
-                    text = json_line(evidence.data)
-                answer = dict(text=text, citations=list(evidence.citations))
+                answer = deterministic_answer(evidence, tool)
             else:
                 await context.checkpoint()
                 self.verify_sources(state, state.source_ids)
@@ -1846,8 +1907,13 @@ class AgentRuntimeService:
                 citations.extend(new_citations)
 
             if hasattr(answer, "__aiter__"):
-                async for piece in answer:
-                    await consume(piece)
+                try:
+                    async for piece in answer:
+                        await consume(piece)
+                finally:
+                    close = getattr(answer, "aclose", None)
+                    if close is not None:
+                        await close()
             else:
                 await consume(answer)
             for citation in citations:
@@ -2234,26 +2300,35 @@ class AgentRuntimeService:
 
     async def aclose(self):
         self._closed = True
-        for state in list(self.states.values()):
-            if not state.terminal:
-                await self.cancel_turn(state.turn_id)
-        tasks = [
-            task
-            for state in self.states.values()
-            for task in (state.task, state.watcher, state.monitor)
-            if task is not None and task is not asyncio.current_task()
-        ]
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            for state in list(self.states.values()):
+                if not state.terminal:
+                    await self.cancel_turn(state.turn_id)
+        finally:
+            tasks = [
+                task
+                for state in self.states.values()
+                for task in (state.task, state.watcher, state.monitor)
+                if task is not None and task is not asyncio.current_task()
+            ]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                self.tree_cache.close()
 
     def session_detail(self, owner, session_id):
         session = self.live_session(owner, session_id)
         if session["archived_at"] is not None:
-            records = load_cold_session(self.kb_store, owner, session_id, now=self.clock())
-            messages = [record["row"] for record in records if record["table"] == "agent_messages"]
+            with closing_cold_records(
+                load_cold_session(self.kb_store, owner, session_id, now=self.clock())
+            ) as records:
+                messages = [
+                    record["row"] for record in records if record["table"] == "agent_messages"
+                ]
         else:
             with self.kb_store.connection(owner) as db:
                 messages = [

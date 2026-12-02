@@ -1,9 +1,11 @@
 """Owner-private session DTOs and coordinated deletion, without Track 1 mutations."""
 
 import asyncio
+import inspect
 import json
 import os
 import re
+from contextlib import contextmanager
 
 from ..agent_storage.cold_retention import (
     _COLD_KEY,
@@ -22,6 +24,7 @@ from ..agent_storage.cold_retention import (
 from ..agent_storage.user_kb_store import _regular_file
 from ..retrieval.tree_builder import build_search_text
 from .sse import fail, utc_iso
+from .workers import optional_attribute
 
 _DELETE_INTENT = "@session-v1:delete:"
 _REWRITE_INTENT = "@session-v1:rewrite:"
@@ -69,9 +72,56 @@ def session_query(params):
     return values
 
 
+@contextmanager
+def closing_cold_records(records):
+    """Release a Track 1 cold-reader lease, including when iteration fails."""
+    close = getattr(records, "close", None)
+    if callable(close):
+        try:
+            yield records
+        finally:
+            close()
+    elif hasattr(records, "__enter__") and hasattr(records, "__exit__"):
+        with records as opened:
+            yield opened
+    else:
+        yield records
+
+
+def _record_session_revocation(runtime, owner_user_id, session_id, recorder=None):
+    """Optional Track 1 journal, written before private denial/erasure.
+
+    Hooks are synchronous durable writes. Failure is fail-closed; only absence of
+    the pre-merge module is tolerated. An injectable hook uses the same keywords.
+    """
+    if recorder is None:
+        recorder = optional_attribute(
+            "research_workbench.agent_storage.revocation_log",
+            "record_revocation",
+            legacy_modules=("research_workbench.agent_storage",),
+        )
+    if recorder is None:
+        return
+    revocation_dir = getattr(runtime.kb_store, "revocation_dir", None) or getattr(
+        runtime, "revocation_dir", None
+    )
+    result = recorder(
+        runtime.kb_store.data_dir,
+        kind="session",
+        owner_user_id=owner_user_id,
+        target_id=session_id,
+        revocation_dir=revocation_dir,
+    )
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise TypeError("revocation recorder must be synchronous")
+
+
 class SessionService:
-    def __init__(self, runtime):
+    def __init__(self, runtime, *, revocation_recorder=None):
         self.runtime = runtime
+        self.revocation_recorder = revocation_recorder
 
     def list(self, owner, params):
         query = session_query(params)
@@ -185,7 +235,11 @@ class SessionService:
                         (target,),
                     ).fetchone()
                     if row:
-                        load_cold_session(service.kb_store, owner, target)
+                        with closing_cold_records(
+                            load_cold_session(service.kb_store, owner, target)
+                        ):
+                            # This load is only needed to replay cold recovery intents.
+                            pass
             # Same lock order as cold archival: private checkout, then file lock.
             with (
                 service.kb_store.connection(owner) as private,
@@ -208,6 +262,8 @@ class SessionService:
                 if session is None or (deleted and pending is None):
                     raise fail("not_found")
                 now = service.clock()
+                _record_session_revocation(service, owner, session_id, self.revocation_recorder)
+                service.tree_cache.invalidate_owner(owner)
                 intent = json.loads(pending[0]) if pending else None
                 archives = self._archives(private, owner, deleting=session_id)
                 with service.kb_store.transaction(owner) as db:
