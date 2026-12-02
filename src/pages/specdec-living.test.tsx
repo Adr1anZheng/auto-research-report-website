@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import actualIndex from "../../public/word-reports/topics.json";
-import reviewedSurvey from "../../topics/speculative-decoding/survey.json";
 import TopicPages, { type Topic, type TopicIndex } from "./TopicPages";
 import TopicResearchReport from "./TopicResearchReport";
-import { validatedSurvey, readingSurvey } from "./topic-survey";
 import { specDecProblems, specDecBaselineSources, specDecRelevance } from "./specdec-analysis";
 import { specDecEvidence } from "./specdec-evidence";
 import { filterSpecDecProblems, findSpecDecEntry } from "./SpecDecAnalysis";
@@ -19,15 +17,11 @@ function render(path: string): string {
 }
 
 describe("SpecDec novice-to-research reading contract", () => {
-  it("binds the manuscript and reviewed report to their respective frozen versions", () => {
-    expect(spec.academicPaper).toBeDefined();
-    expect(spec.academicPaper!.version).toMatch(/^[a-f0-9]{64}$/);
-    expect(spec.survey).toEqual(reviewedSurvey);
-    expect(spec.survey!.paperVersion).toBe(spec.academicPaper!.version);
-    expect(validatedSurvey(spec)).toEqual(reviewedSurvey);
-    expect(readingSurvey(spec)?.routes.map(route => route.id)).toEqual([
-      "candidate", "verification", "accepted-state", "runtime",
-    ]);
+  it("does not publish retired manuscript or report metadata", () => {
+    expect(spec.academicPaper).toBeUndefined();
+    expect(spec.report).toBeUndefined();
+    expect(spec.survey).toBeUndefined();
+    expect(spec.candidateBaseline).toHaveLength(105);
   });
 
   it("keeps the mechanism guide and exposes only active topic sections", () => {
@@ -148,7 +142,6 @@ describe("SpecDec novice-to-research reading contract", () => {
       title: "New PR: dynamic speculative verification", url: "https://github.com/vllm-project/vllm/pull/999999", day: "2026-11-19" };
     const next = { ...spec, entries: [...spec.entries, incoming] };
     const nextIndex = { ...index, topics: index.topics.map(item => item.id === spec.id ? next : item) };
-    expect(validatedSurvey(next)).toBeDefined();
     const renderNext = (search: string) => renderToStaticMarkup(<MemoryRouter initialEntries={["/topics/speculative-decoding?"+search]}>
       <Routes><Route path="/topics/:topicId" element={<TopicPages index={nextIndex} />} /></Routes>
     </MemoryRouter>);
@@ -157,12 +150,6 @@ describe("SpecDec novice-to-research reading contract", () => {
     expect(renderNext("view=evidence&week=2026-11-22&q=999999")).toContain(incoming.title);
   });
 
-  it("excludes stale editorial evidence from retained historical assets", () => {
-    const stale = structuredClone(spec);
-    stale.survey = { ...spec.survey!, reportVersion: "0".repeat(64) };
-    expect(validatedSurvey(stale)).toBeUndefined();
-    expect(readingSurvey(stale)?.routes[0].id).toBe("route-0");
-  });
   it("preserves canonical cards and presents guideline-required metadata", () => {
     const all = specDecProblems.flatMap(problem => problem.evidence);
     const unique = new Map(all.map(card => [card.id, card]));

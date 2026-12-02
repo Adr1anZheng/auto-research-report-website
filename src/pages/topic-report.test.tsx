@@ -234,7 +234,7 @@ describe("frozen ACLGraph contract", () => {
       expect(filtered).toContain(renderToStaticMarkup(<>{selected.title}</>));
     }
     const spec = actualIndex.topics.find((item) => item.id === "speculative-decoding") as unknown as Topic;
-    expect(spec.report?.sections).toHaveLength(8);
+    expect(spec.report).toBeUndefined();
     const specHtml = renderTopic("/topics/speculative-decoding", spec);
     expect(specHtml).toContain("一次 Target 前向");
     expect(specHtml).toContain("view=evidence");
