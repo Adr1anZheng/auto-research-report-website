@@ -94,7 +94,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/abs/2205.14135v2",
+        "url": "https://proceedings.neurips.cc/paper_files/paper/2022/hash/67d57c32e20fd0a7a302cb81d36e40d5-Abstract-Conference.html",
         "summaryLine": "按块精确计算注意力，减少写回显存再读出的中间结果。原文单列前向实验，可检查输入变长时仍要付出的成本。",
         "problem": {
           "scenario": "标准稠密注意力要计算查询与历史键的匹配。序列变长后，中间分数和概率矩阵很大。",
@@ -154,7 +154,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2404.09526",
+        "url": "https://doi.org/10.1145/3694715.3695948",
         "summaryLine": "长输入可以把序列分给多卡，生成时再调整参与卡数。并行度的选择取决于当前请求长度、其他请求和 KV 移动成本。",
         "problem": {
           "scenario": "一个副本面对从短对话到超长文档的请求。长 Prefill 每次有许多查询可并行，而同一请求到 Decode 每步只新增少数查询。",
@@ -359,7 +359,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://www.microsoft.com/en-us/research/wp-content/uploads/2025/03/POD-Attention-ASPLOS25.pdf",
+        "url": "https://doi.org/10.1145/3676641.3715996",
         "summaryLine": "同一批内的线性层可以共享权重，注意力仍可能先算完 Prefill 才开始 Decode。POD 直接在 GPU 内核中重叠两类工作。",
         "problem": {
           "scenario": "长提示的一块与正在输出的请求已经进入同一轮前向。",
@@ -508,63 +508,69 @@
     "priorityBadge": "Decode · 专家并行",
     "gap": {
       "background": "一批请求陆续结束，下一步的有效行数缩小，但整图重放仍使用能够容纳它的捕获尺寸。MoE 若把相同的填充行派给同一专家，该专家所在卡便多做矩阵乘。其他卡在合并结果时等它，所有活跃请求的下一 token 都可能推迟。需要保持图形状和有效行的路由结果。",
-      "existingLimitations": "vLLM #48979 在 CUDA Top-K 中标记无效专家编号；Ascend #20242 在 MC2 分派时屏蔽无效行。后者同时给出每卡 profile、TPOT 及无填充的对照。合并阶段缩短包含少等慢卡的时间，不能全部算作链路传输加速。 PolyGraph 在单 GPU 原型中用固定网格和动态有效范围做了另一种对照，隔离填充本身的设备成本。",
+      "existingLimitations": "vLLM #48979 在 CUDA Top-K 中标记无效专家编号；Ascend #20242 在 MC2 分派时屏蔽无效行。后者同时给出每卡 profile、TPOT 及无填充的对照。合并阶段缩短包含少等慢卡的时间，不能全部算作链路传输加速。 若去掉填充后真实 token 仍集中到少数专家，可对读 CRAFT 图 8 的按层副本配置实验。",
       "researchOpportunity": "对已有补丁覆盖的路径，优先核查是否启用及是否命中。进一步的问题是自然变化的批宽中，这类轮次占多少、是否落在超时请求上。可关联实际行数、捕获行数、最慢卡时间与客户端 token 时间戳。作者的中位 TPOT 不足以判断 P99 ITL。"
     },
     "papers": [
       {
-        "id": "polygraph",
-        "paperId": "polygraph",
+        "id": "craft",
+        "paperId": "craft",
         "kind": "paper",
-        "title": "PolyGraph: Plan-Buffered CUDA Graphs for Adaptive Speculative Decoding",
+        "title": "CRAFT: Fine-Grained Cost-Aware Expert Replication For Efficient Mixture-of-Experts Serving",
         "authors": [
-          "Junchao Yang"
+          "Adrian Zhao",
+          "Zhenkun Cai",
+          "Zhenyu Song",
+          "Lingfan Yu",
+          "Haozheng Fan",
+          "Jun Wu",
+          "Yida Wang",
+          "Nandita Vijaykumar"
         ],
-        "venueOrYear": "arXiv 2026 · v1",
-        "venueName": "arXiv 2026 · v1",
-        "venueTier": "preprint",
-        "publicationStatus": "preprint",
+        "venueOrYear": "MLSys 2026",
+        "venueName": "MLSys 2026",
+        "venueTier": "peer_reviewed",
+        "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2610.23861v1",
-        "summaryLine": "固定启动网格，重放前更新有效范围，让自定义内核跳过无效 tile。用零填充对照检查省下的是否真是额外工作。",
+        "url": "https://proceedings.mlsys.org/paper_files/paper/2026/hash/3a7f9e485845dac27423375c934cb4db-Abstract-Conference.html",
+        "summaryLine": "屏蔽填充后，真实 token 仍可能集中到少数专家。CRAFT 比较各层复制专家的收益与显存成本。",
         "problem": {
-          "scenario": "批宽 B 与草稿长 d 同时改变，验证阶段待算的位置数 M=B×d 随步变化。",
-          "existingGap": "为每个形状捕获图会增加预构建成本；统一按最大草稿宽度做满则引入额外计算。",
-          "impact": "即使不用重新捕获，填充的有效载荷也可能拉长步时，尤其是有效宽度很小时。"
+          "scenario": "MoE 把模型专家分到多卡，门控会将大量真实 token 送往热点专家。",
+          "existingGap": "平均地给各层增加副本会占用原本可用于 KV 的显存；有些层多一个副本几乎不能改善均衡。",
+          "impact": "最慢卡拖延整层，而额外副本也可能压低可容纳的批宽。"
         },
         "method": {
-          "keyIdea": "固定图拓扑、指针和最大网格，更新 28 字节的设备计划，Triton 内核在做有效载荷前检查当前形状。",
+          "keyIdea": "先估计额外副本对各层负载均衡的增益，再在显存预算内分配副本。",
           "designPoints": [
             {
-              "title": "在固定图内改变有效工作量",
-              "challengeAddressed": "为每个形状捕获图会增加预构建成本；统一按最大草稿宽度做满则引入额外计算。",
-              "mechanism": "各轮重用同一计划缓冲区的地址；范围之外的 tile 仍会启动，但不执行后续有效载荷。原型还与预热后的全形状图、按需捕获和 MaxPad 分别比较。"
+              "title": "把副本留给收益较大的层",
+              "challengeAddressed": "平均地给各层增加副本会占用原本可用于 KV 的显存；有些层多一个副本几乎不能改善均衡。",
+              "mechanism": "按层比较复制的边际收益。减少低收益的副本后，将释放的显存留给 KV；执行时仍按模型的门控结果处理真实 token。"
             }
           ]
         },
         "effectsAndLimits": {
-          "performanceSummary": "当最大草稿长为 8、实际为 4 时，MaxPad 多做相当于有效量 100% 的位置。表 4 的 P99 步时从 18.4 降至 15.0 ms；实际也为 8 时仅从 18.4 到 18.3 ms。",
-          "experimentalConditions": "一张 H800 PCIe，Qwen2.5-3B 维度的 36 层自定义内核，无训练权重。每个种子 400 条合成请求，三次分别取分位数再平均。",
-          "limitations": "这项预印本报告合成步时，未包含真实采样、线上调度、分页 KV 或网络。其单卡结果无法说明 Ascend 专家热点或用户整答达标率。",
-          "engineeringApplicability": "在引擎上检验时应同时保留已预热的精确形状基线、同桶无填充基线，核对输出及完整服务时间。"
+          "performanceSummary": "图 8 中，八节点配置相对 EPLB，CRA8 的平均 goodput 在 DeepSeek-R1 上为 1.15 倍，在 Kimi-K2 上为 1.12 倍。",
+          "experimentalConditions": "每节点 8 张 A100 80 GB。作者按泊松过程送入请求，递增到达率，用吞吐与 TTFT 曲线的饱和拐点定义 goodput。",
+          "limitations": "这组结果衡量真实路由与副本配置，未测图填充，也没有证明 P99 ITL 随吞吐同比改善。",
+          "engineeringApplicability": "识别真实热点时可参考该对照；Ascend 图填充与 MC2 等待的直接证据见 #20242。"
         },
         "evidenceRefs": [
           {
             "refId": "E1",
-            "section": "§3 表 2、图 1",
-            "sourceUrl": "https://arxiv.org/pdf/2610.23861v1#page=3",
-            "quoteExcerpt": "原文摘要 · 七个字段描述当前有效范围。网格仍按最大尺寸启动。",
+            "section": "§4 图 7 · 副本分配",
+            "sourceUrl": "https://proceedings.mlsys.org/paper_files/paper/2026/file/3a7f9e485845dac27423375c934cb4db-Paper-Conference.pdf#page=7",
+            "quoteExcerpt": "原文摘要 · 比较每层、每个新增副本的收益，而各层共享设备显存。",
             "metrics": []
           },
           {
             "refId": "E2",
-            "section": "§4.1–4.4 表 3–4",
-            "sourceUrl": "https://arxiv.org/pdf/2610.23861v1#page=5",
-            "quoteExcerpt": "原文摘要 · 固定草稿长隔离填充程度，并单独报告预构建时间和重放步时。",
+            "section": "§5 图 8 · 端到端吞吐与 TTFT",
+            "sourceUrl": "https://proceedings.mlsys.org/paper_files/paper/2026/file/3a7f9e485845dac27423375c934cb4db-Paper-Conference.pdf#page=9",
+            "quoteExcerpt": "原文摘要 · 增大到达率，观察服务达到饱和的位置。",
             "metrics": []
           }
-        ],
-        "arxivId": "2610.23861v1"
+        ]
       }
     ],
     "prs": [
@@ -780,7 +786,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://proceedings.mlsys.org/paper_files/paper/2025/file/dbf02b21d77409a2db30e56866a8ab3a-Paper-Conference.pdf",
+        "url": "https://proceedings.mlsys.org/paper_files/paper/2025/hash/dbf02b21d77409a2db30e56866a8ab3a-Abstract-Conference.html",
         "summaryLine": "保留批内请求，把长 KV 拆成若干片段，给 GPU 线程块分工。图 8 单独比较三种长度分布。",
         "problem": {
           "scenario": "Decode 每条请求只提交一个查询，但要读取的 KV 长度可以相差很大。",
@@ -863,7 +869,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2306.07629",
+        "url": "https://proceedings.mlr.press/v235/kim24f.html",
         "summaryLine": "单请求逐 token 生成时，每步都要读模型权重。压缩权重减少搬运，但速度与质量取决于量化格式及解码内核。",
         "problem": {
           "scenario": "低批宽下，读一次权重只服务很少的 token。",
@@ -921,7 +927,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://aclanthology.org/2023.emnlp-main.298.pdf",
+        "url": "https://aclanthology.org/2023.emnlp-main.298/",
         "summaryLine": "多个查询头共享一组 KV 头，使每步需要存取的键和值变少；已有多头模型需转换并继续训练。",
         "problem": {
           "scenario": "解码时每个查询头都要访问历史键和值。",
@@ -981,7 +987,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2402.02750",
+        "url": "https://proceedings.mlr.press/v235/liu24bz.html",
         "summaryLine": "在长上下文、高并发下压缩缓存中的 K/V，使同一显存能容纳更宽的批次，并减少要读取的字节。",
         "problem": {
           "scenario": "每个活跃序列都保留历史 KV，新 token 不断追加。",
@@ -1058,7 +1064,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2309.06180",
+        "url": "https://doi.org/10.1145/3600006.3613165",
         "summaryLine": "按需分配 KV 块可以减少为未来输出预留的显存。触及容量上限时，换出或重算会进入请求的延迟。",
         "problem": {
           "scenario": "输出长度未知，同一批的序列会在不同时间延长或退出。",
@@ -1122,7 +1128,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://proceedings.neurips.cc/paper_files/paper/2024/file/724be4472168f31ba1c9ac630f15dec8-Paper-Conference.pdf",
+        "url": "https://proceedings.neurips.cc/paper_files/paper/2024/hash/724be4472168f31ba1c9ac630f15dec8-Abstract-Conference.html",
         "summaryLine": "把仍然有效的公共 token 前缀索引到已有 KV。后续请求只需计算未命中的后缀。",
         "problem": {
           "scenario": "多轮聊天或分支推理多次发送相同前缀，前一次请求可能已完成。",
@@ -1198,7 +1204,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://www.usenix.org/system/files/osdi24-zhong-yinmin.pdf",
+        "url": "https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin",
         "summaryLine": "P/D 分离解除同批干扰，却引入 KV 交接。选择并行和放置时需同时满足首 token 和后续输出的时限。",
         "problem": {
           "scenario": "Prefill 与 Decode 的批宽、计算密度以及时限不同。",
@@ -1266,7 +1272,7 @@
         "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://www.usenix.org/system/files/osdi25-zhu-kan.pdf",
+        "url": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan",
         "summaryLine": "把同一批切成更小的组，在设备上重叠计算、读显存和通信。作者用只拆批、不开重叠的对照测出了拆分本身的代价。",
         "problem": {
           "scenario": "张量并行前向中，计算、KV 读取和网络操作依次占用不同资源。",
@@ -1361,120 +1367,72 @@
     "priorityBadge": "Decode · CPU / 设备同步",
     "gap": {
       "background": "设备算完第 t 步后，主机可能还在处理输出、组装下一轮输入或逐个启动内核。需要先辨认空档是出现在步间，还是一轮内部的算子之间。",
-      "existingLimitations": "异步调度可让 CPU 提前准备下一步；图重放减少轮内重复下发；输入缓冲的增量更新缩短元数据准备。图容量带来的填充则见问题 03。 Blink 在专用 SmartNIC 与常驻 GPU 控制路径上实测了主机干扰，给出了比引擎内异步调度改动更大的对照。",
+      "existingLimitations": "异步调度可让 CPU 提前准备下一步；图重放减少轮内重复下发；输入缓冲的增量更新缩短元数据准备。图容量带来的填充则见问题 03。 DeepSpeed-Inference 在小批量场景结合内核融合与图重放；NanoFlow §4.2.1 则说明 CPU 组批怎样与当前 GPU 迭代并行。",
       "researchOpportunity": "对齐主机与设备时间线，固定批宽与图模式，分别打开异步调度和重放。检查新增请求是否多等一轮，并同时比较已在生成的请求的 ITL、整答时长和新请求 TTFT。"
     },
     "papers": [
       {
-        "id": "vllm-engine",
-        "paperId": "vllm-engine",
+        "id": "deepspeed-inference",
+        "paperId": "deepspeed-inference",
         "kind": "paper",
-        "title": "vLLM: An Efficient Inference Engine for Large Language Models",
+        "title": "DeepSpeed-Inference: Enabling Efficient Inference of Transformer Models at Unprecedented Scale",
         "authors": [
-          "Woosuk Kwon"
+          "Reza Yazdani Aminabadi",
+          "Samyam Rajbhandari",
+          "Ammar Ahmad Awan",
+          "Cheng Li",
+          "Du Li",
+          "Elton Zheng",
+          "Olatunji Ruwase",
+          "Shaden Smith",
+          "Minjia Zhang",
+          "Jeff Rasley",
+          "Yuxiong He"
         ],
-        "venueOrYear": "UC Berkeley 博士论文 · 2025",
-        "venueName": "UC Berkeley 博士论文 · 2025",
-        "venueTier": "unknown",
+        "venueOrYear": "SC 2022",
+        "venueName": "SC 2022",
+        "venueTier": "peer_reviewed",
         "publicationStatus": "accepted",
         "readDepth": "fulltext",
-        "url": "https://www2.eecs.berkeley.edu/Pubs/TechRpts/2025/Archive/EECS-2025-192.pdf",
-        "summaryLine": "将调度、输入准备和框架下发分开观察。异步调度与图重放消除的是不同的设备空档。",
+        "url": "https://www.sc22.supercomputing.org/proceedings/tech_paper/tech_paper_pages/pap307.html",
+        "summaryLine": "小模型、小批宽下，设备核缩短后，CPU 逐个启动内核可能占据关键路径。作者结合内核融合、定制矩阵乘与图重放处理轮内开销。",
         "problem": {
-          "scenario": "小模型或小批宽时，GPU 可在 CPU 准备好下轮之前就算完。",
-          "existingGap": "每步要更新调度和 KV 状态、准备输入张量、下发内核。即便每个核很快，设备仍可能在两轮或两核之间空等。",
-          "impact": "关键路径上的 CPU 时间会直接推迟下一 token。只看 GPU 算子总和会漏掉空档。"
+          "scenario": "一轮前向包含多个较短的操作。每个核的工作量很小时，CPU 下发下一项工作前 GPU 可能已经算完。",
+          "existingGap": "只压缩单个核的计算时间，会留下启动间隔和相邻算子之间的中间读写。",
+          "impact": "整轮延迟的下降可能小于单个内核的加速。"
         },
         "method": {
-          "keyIdea": "调度提前一轮，输入状态增量更新，适合重放的图预先捕获。",
+          "keyIdea": "融合可合并的算子，并记录、复用前向的 CUDA Graph，减少重复启动成本。",
           "designPoints": [
             {
-              "title": "跨轮依赖与轮内启动",
-              "challengeAddressed": "每步要更新调度和 KV 状态、准备输入张量、下发内核。即便每个核很快，设备仍可能在两轮或两核之间空等。",
-              "mechanism": "调度可预先占位，实际 token 依赖仍由执行结果满足。图重放则复用一轮里的下发序列，输入内容仍须更新。"
+              "title": "区分减少操作与减少下发",
+              "challengeAddressed": "只压缩单个核的计算时间，会留下启动间隔和相邻算子之间的中间读写。",
+              "mechanism": "融合会改变核数及中间张量的搬运量；重放保留已捕获的执行流程。调优时应在内核实现相同、完成预热后单独开关重放。"
             }
           ]
         },
         "effectsAndLimits": {
-          "performanceSummary": "§4.6 将 CPU 开销分为三段并给出时间线。作者指出特定延迟敏感配置下 CPU 部分可超过步时一半；图 4.3 是机制图，不提供统一的服务加速比。",
-          "experimentalConditions": "来源为 2025 年 UC Berkeley 博士论文，讨论 vLLM 的版本演变。文中对多种实现的说明应与实际部署版本配对。",
-          "limitations": "CPU 和 GPU 时间线有重叠，不能把各自累计时间简单相加。同步点可能只是把此前积累的等待暴露出来。",
-          "engineeringApplicability": "以 #19970 的初版补丁作为可定位的工程实例，跨平台需检查图捕获与同步语义。"
+          "performanceSummary": "图 6 的小批量 FP16 配置下，相对 FasterTransformer FP16，作者报告整套实现最高 1.55 倍加速，主要归因于融合和定制矩阵乘。",
+          "experimentalConditions": "对比保持张量并行策略一致，涵盖不同模型规模与设备数。这是组合优化的对照。",
+          "limitations": "1.55 倍不能归为图重放的单项收益。论文这里讨论轮内下发，vLLM #19970 则处理轮间调度。",
+          "engineeringApplicability": "自行核对 SC 发表记录与全文。真实部署仍需分别计时 CPU 输入准备、逐核下发、设备空档和客户端间隔。"
         },
         "evidenceRefs": [
           {
             "refId": "E1",
-            "section": "§4.6.1 图 4.3",
-            "sourceUrl": "https://www2.eecs.berkeley.edu/Pubs/TechRpts/2025/Archive/EECS-2025-192.pdf#page=71",
-            "quoteExcerpt": "原文摘要 · 对照串行与提前一轮调度的时间线。",
+            "section": "§III · Eliminating Kernel Invocation Overhead via CUDA-Graph",
+            "sourceUrl": "https://arxiv.org/pdf/2207.00032#page=5",
+            "quoteExcerpt": "原文摘要 · 核耗时缩短后，作者引入图重放以减少 CPU 的逐核启动。",
             "metrics": []
           },
           {
             "refId": "E2",
-            "section": "§4.6.2–4.6.3",
-            "sourceUrl": "https://www2.eecs.berkeley.edu/Pubs/TechRpts/2025/Archive/EECS-2025-192.pdf#page=75",
-            "quoteExcerpt": "原文摘要 · 增量准备块表与图重放处理不同的主机开销。",
+            "section": "实验 · Dense Model Evaluation，图 6",
+            "sourceUrl": "https://arxiv.org/pdf/2207.00032#page=10",
+            "quoteExcerpt": "原文摘要 · 基线与被测系统使用相同张量并行策略，但有多项内核实现差异。",
             "metrics": []
           }
         ]
-      },
-      {
-        "id": "blink",
-        "paperId": "blink",
-        "kind": "paper",
-        "title": "Blink: CPU-Free LLM Inference by Delegating the Serving Stack to GPU and SmartNIC",
-        "authors": [
-          "Mohammad Siavashi",
-          "Mariano Scazzariello",
-          "Gerald Q. Maguire Jr.",
-          "Dejan Kostić",
-          "Marco Chiesa"
-        ],
-        "venueOrYear": "arXiv 2026 · v1",
-        "venueName": "arXiv 2026 · v1",
-        "venueTier": "preprint",
-        "publicationStatus": "preprint",
-        "readDepth": "fulltext",
-        "url": "https://arxiv.org/pdf/2604.07609v1",
-        "summaryLine": "另一种处理主机空档的方法，是让 SmartNIC 接请求、常驻 GPU 内核管理执行。它把 CPU 干扰实验与单独运行的基线并排比较。",
-        "problem": {
-          "scenario": "GPU 与其他 CPU 作业共用服务器。即使 GPU 没饱和，主机上的请求处理与调度也可能被干扰。",
-          "existingGap": "仅靠图重放仍需有人触发和组织每轮执行；主机调度抖动可以传到用户。",
-          "impact": "P99 首 token 与生成时延可能在资源竞争时恶化。"
-        },
-        "method": {
-          "keyIdea": "一次初始化后由 SmartNIC 处理请求、用 RDMA 交给 GPU，由常驻 GPU 内核负责组批、调度与 KV 管理。",
-          "designPoints": [
-            {
-              "title": "把依赖转移到另一条路径",
-              "challengeAddressed": "仅靠图重放仍需有人触发和组织每轮执行；主机调度抖动可以传到用户。",
-              "mechanism": "SmartNIC 负责前端工作；GPU 持续消费请求并驱动执行。图 2 给出控制流，因此评估时必须算入 DPU、RDMA 与 GPU 调度开销。"
-            }
-          ]
-        },
-        "effectsAndLimits": {
-          "performanceSummary": "表 6 中 Llama-3 8B 的 Blink 与 TRT-LLM 分别为 653.8 / 880.0 ms 首 token、15.1 / 17.7 ms TPOT。这些数是多个负载点 P99 的几何平均。",
-          "experimentalConditions": "H100、BlueField-3、200 Gbps RDMA。ShareGPT v3；该行按 Blink 自身定义的饱和前区间（≤12 请求/秒）汇总。表 7 切换到有 CPU 干扰的条件。",
-          "limitations": "测的是特定设备和整套控制路径。跨负载点的几何平均不能当作单一到达率的 P99，也不能从中分离每个改动的贡献。",
-          "engineeringApplicability": "这是一套研究原型。普通引擎上的异步调度与它所需的硬件、改动范围不同，可先在同一服务上复测有无主机干扰。"
-        },
-        "evidenceRefs": [
-          {
-            "refId": "E1",
-            "section": "§4 图 2",
-            "sourceUrl": "https://arxiv.org/pdf/2604.07609v1#page=6",
-            "quoteExcerpt": "原文摘要 · 稳态由 DPU 与 GPU 协作，先区分一次初始化和逐请求操作。",
-            "metrics": []
-          },
-          {
-            "refId": "E2",
-            "section": "§6.1、表 5–7",
-            "sourceUrl": "https://arxiv.org/pdf/2604.07609v1#page=9",
-            "quoteExcerpt": "原文摘要 · 保留基线、模型、设备与饱和区间再比较尾部指标。",
-            "metrics": []
-          }
-        ],
-        "arxivId": "2604.07609v1"
       }
     ],
     "prs": [

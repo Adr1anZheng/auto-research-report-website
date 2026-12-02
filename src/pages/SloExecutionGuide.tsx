@@ -93,7 +93,7 @@ export default function SloExecutionGuide({ problems }: { problems: readonly Acl
       <div className="slo-questions">{questions.map(([id,label,description]) => <Link key={id} to={`?view=analysis&problem=${id}`}><strong>{label} →</strong><span>{description}</span></Link>)}</div>
     </section>
     <section><h2>按执行问题查论文</h2>
-      <p>每条入口直达论文解读，可核对研究问题、方法、实验条件与原文位置。这些代表工作涵盖 2022–2026 年的会议论文、博士论文和预印本。比较结果前先看指标是单个算子、每个请求，还是允许改变批宽的系统吞吐。</p>
+      <p>每条入口直达论文解读，可核对研究问题、方法、实验条件与原文位置。收录的研究均已在同行评审会议正式发表，每张论文卡可直达出版记录。比较结果前先看指标是单个算子、每个请求，还是允许改变批宽的系统吞吐。</p>
       <div className="slo-reading">{problems.map(problem => <details key={problem.id}>
         <summary>{problem.shortTitle} <small>{problem.papers.length} 篇</small></summary>
         <ul>{problem.papers.map(paper => <li key={paper.id}>

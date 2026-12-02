@@ -34,6 +34,9 @@ describe("SLO execution topic", () => {
       expect(guide).toContain("problem=" + topicProblem.id);
       for (const paper of topicProblem.papers) {
         expect(guide).toContain("card=" + paper.id);
+        expect(paper.publicationStatus).toBe("accepted");
+        expect(["peer_reviewed", "top_venue", "ccf_a"]).toContain(paper.venueTier);
+        expect(new URL(paper.url).hostname).not.toMatch(/(^|\.)arxiv\.org$/);
       }
     }
     expect(analysis.match(/aria-label="机制与对照"/g)).toHaveLength(material.length);
