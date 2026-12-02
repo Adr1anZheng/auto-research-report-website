@@ -63,6 +63,17 @@ describe("inference diagnosis topic", () => {
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "怎样选择分析方法" }));
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
+  it("shows end-to-end savings rather than equating local and global speedup", () => {
+    page();
+    expect(screen.getByText("整体加速 1.11 倍，耗时减少 10.0%")).toBeTruthy();
+    fireEvent.change(screen.getByRole("slider", { name: "待优化阶段占比" }), { target: { value: "80" } });
+    expect(screen.getByText("整体加速 1.67 倍，耗时减少 40.0%")).toBeTruthy();
+    fireEvent.change(screen.getByRole("slider", { name: "该阶段加速倍数" }), { target: { value: "1" } });
+    expect(screen.getByText("整体加速 1.00 倍，耗时减少 0.0%")).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "导引章节" });
+    fireEvent.click(within(nav).getByRole("button", { name: "按自己的负载分析" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "拿到负载，先从哪里开始？" }));
+  });
   it("opens paper deep links and retains experimental limits", () => {
     page("?view=analysis&card=paper-striatrace");
     const modal = screen.getByRole("dialog");

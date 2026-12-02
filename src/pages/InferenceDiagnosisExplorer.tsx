@@ -7,7 +7,7 @@ export default function InferenceDiagnosisExplorer() {
   const [scenarioId, setScenarioId] = useState<string>(diagnosisScenarios[0].id);
   const scenario = diagnosisScenarios.find(item => item.id === scenarioId)!;
   return <section className="inference-explorer" aria-labelledby="inference-explorer-title">
-    <h2 id="inference-explorer-title">拿到负载，先从哪里开始？</h2>
+    <h2 id="inference-explorer-title" tabIndex={-1}>拿到负载，先从哪里开始？</h2>
     <p>选择最接近的场景，建立第一轮测量与验证计划。以下为教学检查路径，不会根据场景名称自动判定瓶颈。</p>
     <label htmlFor="inference-scenario">选择推理场景</label>
     <select id="inference-scenario" value={scenarioId} onChange={event => setScenarioId(event.target.value)} aria-controls="inference-scenario-result">
