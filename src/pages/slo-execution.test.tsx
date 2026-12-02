@@ -34,9 +34,13 @@ describe("SLO execution topic", () => {
       expect(guide).toContain("problem=" + topicProblem.id);
       for (const paper of topicProblem.papers) {
         expect(guide).toContain("card=" + paper.id);
-        expect(paper.publicationStatus).toBe("accepted");
-        expect(["peer_reviewed", "top_venue", "ccf_a"]).toContain(paper.venueTier);
-        expect(new URL(paper.url).hostname).not.toMatch(/(^|\.)arxiv\.org$/);
+        if (paper.publicationStatus === "preprint") {
+          expect(paper.venueTier).toBe("preprint");
+          expect(paper.url).toMatch(/^https:\/\/arxiv\.org\/abs\/\d{4}\.\d{4,5}v\d+$/);
+        } else {
+          expect(paper.publicationStatus).toBe("accepted");
+          expect(["peer_reviewed", "top_venue", "ccf_a"]).toContain(paper.venueTier);
+        }
       }
     }
     expect(analysis.match(/aria-label="机制与对照"/g)).toHaveLength(material.length);

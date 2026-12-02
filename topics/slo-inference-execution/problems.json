@@ -508,7 +508,7 @@
     "priorityBadge": "Decode · 专家并行",
     "gap": {
       "background": "一批请求陆续结束，下一步的有效行数缩小，但整图重放仍使用能够容纳它的捕获尺寸。MoE 若把相同的填充行派给同一专家，该专家所在卡便多做矩阵乘。其他卡在合并结果时等它，所有活跃请求的下一 token 都可能推迟。需要保持图形状和有效行的路由结果。",
-      "existingLimitations": "vLLM #48979 在 CUDA Top-K 中标记无效专家编号；Ascend #20242 在 MC2 分派时屏蔽无效行。后者同时给出每卡 profile、TPOT 及无填充的对照。合并阶段缩短包含少等慢卡的时间，不能全部算作链路传输加速。 若去掉填充后真实 token 仍集中到少数专家，可对读 CRAFT 图 8 的按层副本配置实验。",
+      "existingLimitations": "vLLM #48979 在 CUDA Top-K 中标记无效专家编号；Ascend #20242 在 MC2 分派时屏蔽无效行。后者同时给出每卡 profile、TPOT 及无填充的对照。合并阶段缩短包含少等慢卡的时间，不能全部算作链路传输加速。 若去掉填充后真实 token 仍集中到少数专家，可对读 CRAFT 图 8 的按层副本配置实验。 PolyGraph 在单 GPU 的合成验证步中比较了固定网格下不同有效宽度的步时，提供了零填充对照。",
       "researchOpportunity": "对已有补丁覆盖的路径，优先核查是否启用及是否命中。进一步的问题是自然变化的批宽中，这类轮次占多少、是否落在超时请求上。可关联实际行数、捕获行数、最慢卡时间与客户端 token 时间戳。作者的中位 TPOT 不足以判断 P99 ITL。"
     },
     "papers": [
@@ -571,6 +571,60 @@
             "metrics": []
           }
         ]
+      },
+      {
+        "id": "polygraph",
+        "paperId": "polygraph",
+        "kind": "paper",
+        "title": "PolyGraph: Plan-Buffered CUDA Graphs for Adaptive Speculative Decoding",
+        "authors": [
+          "Junchao Yang"
+        ],
+        "venueOrYear": "arXiv 2026 · v1",
+        "venueName": "arXiv 2026 · v1",
+        "venueTier": "preprint",
+        "publicationStatus": "preprint",
+        "readDepth": "fulltext",
+        "url": "https://arxiv.org/abs/2610.23861v1",
+        "summaryLine": "固定启动网格，重放前更新有效范围，让自定义内核跳过无效 tile。用零填充对照检查省下的是否真是额外工作。",
+        "problem": {
+          "scenario": "批宽 B 与草稿长 d 同时改变，验证阶段待算的位置数 M=B×d 随步变化。",
+          "existingGap": "为每个形状捕获图会增加预构建成本；统一按最大草稿宽度做满则引入额外计算。",
+          "impact": "即使不用重新捕获，填充的有效载荷也可能拉长步时，尤其是有效宽度很小时。"
+        },
+        "method": {
+          "keyIdea": "固定图拓扑、指针和最大网格，更新 28 字节的设备计划，Triton 内核在做有效载荷前检查当前形状。",
+          "designPoints": [
+            {
+              "title": "在固定图内改变有效工作量",
+              "challengeAddressed": "为每个形状捕获图会增加预构建成本；统一按最大草稿宽度做满则引入额外计算。",
+              "mechanism": "各轮重用同一计划缓冲区的地址；范围之外的 tile 仍会启动，但不执行后续有效载荷。原型还与预热后的全形状图、按需捕获和 MaxPad 分别比较。"
+            }
+          ]
+        },
+        "effectsAndLimits": {
+          "performanceSummary": "当最大草稿长为 8、实际为 4 时，MaxPad 多做相当于有效量 100% 的位置。表 4 的 P99 步时从 18.4 降至 15.0 ms；实际也为 8 时仅从 18.4 到 18.3 ms。",
+          "experimentalConditions": "一张 H800 PCIe，Qwen2.5-3B 维度的 36 层自定义内核，无训练权重。每个种子 400 条合成请求，三次分别取分位数再平均。",
+          "limitations": "这项预印本报告合成步时，未包含真实采样、线上调度、分页 KV 或网络。其单卡结果无法说明 Ascend 专家热点或用户整答达标率。",
+          "engineeringApplicability": "在引擎上检验时应同时保留已预热的精确形状基线、同桶无填充基线，核对输出及完整服务时间。"
+        },
+        "evidenceRefs": [
+          {
+            "refId": "E1",
+            "section": "§3 表 2、图 1",
+            "sourceUrl": "https://arxiv.org/pdf/2610.23861v1#page=3",
+            "quoteExcerpt": "原文摘要 · 七个字段描述当前有效范围。网格仍按最大尺寸启动。",
+            "metrics": []
+          },
+          {
+            "refId": "E2",
+            "section": "§4.1–4.4 表 3–4",
+            "sourceUrl": "https://arxiv.org/pdf/2610.23861v1#page=5",
+            "quoteExcerpt": "原文摘要 · 固定草稿长隔离填充程度，并单独报告预构建时间和重放步时。",
+            "metrics": []
+          }
+        ],
+        "arxivId": "2610.23861v1"
       }
     ],
     "prs": [
@@ -1367,7 +1421,7 @@
     "priorityBadge": "Decode · CPU / 设备同步",
     "gap": {
       "background": "设备算完第 t 步后，主机可能还在处理输出、组装下一轮输入或逐个启动内核。需要先辨认空档是出现在步间，还是一轮内部的算子之间。",
-      "existingLimitations": "异步调度可让 CPU 提前准备下一步；图重放减少轮内重复下发；输入缓冲的增量更新缩短元数据准备。图容量带来的填充则见问题 03。 DeepSpeed-Inference 在小批量场景结合内核融合与图重放；NanoFlow §4.2.1 则说明 CPU 组批怎样与当前 GPU 迭代并行。",
+      "existingLimitations": "异步调度可让 CPU 提前准备下一步；图重放减少轮内重复下发；输入缓冲的增量更新缩短元数据准备。图容量带来的填充则见问题 03。 DeepSpeed-Inference 在小批量场景结合内核融合与图重放；NanoFlow §4.2.1 则说明 CPU 组批怎样与当前 GPU 迭代并行。 Blink 则用 SmartNIC 和常驻 GPU 内核执行稳态控制，对照主机有无干扰时的尾延迟。",
       "researchOpportunity": "对齐主机与设备时间线，固定批宽与图模式，分别打开异步调度和重放。检查新增请求是否多等一轮，并同时比较已在生成的请求的 ITL、整答时长和新请求 TTFT。"
     },
     "papers": [
@@ -1433,6 +1487,64 @@
             "metrics": []
           }
         ]
+      },
+      {
+        "id": "blink",
+        "paperId": "blink",
+        "kind": "paper",
+        "title": "Blink: CPU-Free LLM Inference by Delegating the Serving Stack to GPU and SmartNIC",
+        "authors": [
+          "Mohammad Siavashi",
+          "Mariano Scazzariello",
+          "Gerald Q. Maguire Jr.",
+          "Dejan Kostić",
+          "Marco Chiesa"
+        ],
+        "venueOrYear": "arXiv 2026 · v1",
+        "venueName": "arXiv 2026 · v1",
+        "venueTier": "preprint",
+        "publicationStatus": "preprint",
+        "readDepth": "fulltext",
+        "url": "https://arxiv.org/abs/2604.07609v1",
+        "summaryLine": "另一种处理主机空档的方法，是让 SmartNIC 接请求、常驻 GPU 内核管理执行。它把 CPU 干扰实验与单独运行的基线并排比较。",
+        "problem": {
+          "scenario": "GPU 与其他 CPU 作业共用服务器。即使 GPU 没饱和，主机上的请求处理与调度也可能被干扰。",
+          "existingGap": "仅靠图重放仍需有人触发和组织每轮执行；主机调度抖动可以传到用户。",
+          "impact": "P99 首 token 与生成时延可能在资源竞争时恶化。"
+        },
+        "method": {
+          "keyIdea": "一次初始化后由 SmartNIC 处理请求、用 RDMA 交给 GPU，由常驻 GPU 内核负责组批、调度与 KV 管理。",
+          "designPoints": [
+            {
+              "title": "把依赖转移到另一条路径",
+              "challengeAddressed": "仅靠图重放仍需有人触发和组织每轮执行；主机调度抖动可以传到用户。",
+              "mechanism": "SmartNIC 负责前端工作；GPU 持续消费请求并驱动执行。图 2 给出控制流，因此评估时必须算入 DPU、RDMA 与 GPU 调度开销。"
+            }
+          ]
+        },
+        "effectsAndLimits": {
+          "performanceSummary": "表 6 中 Llama-3 8B 的 Blink 与 TRT-LLM 分别为 653.8 / 880.0 ms 首 token、15.1 / 17.7 ms TPOT。这些数是多个负载点 P99 的几何平均。",
+          "experimentalConditions": "H100、BlueField-3、200 Gbps RDMA。ShareGPT v3；该行按 Blink 自身定义的饱和前区间（≤12 请求/秒）汇总。表 7 切换到有 CPU 干扰的条件。",
+          "limitations": "测的是特定设备和整套控制路径。跨负载点的几何平均不能当作单一到达率的 P99，也不能从中分离每个改动的贡献。",
+          "engineeringApplicability": "这是一套研究原型。普通引擎上的异步调度与它所需的硬件、改动范围不同，可先在同一服务上复测有无主机干扰。"
+        },
+        "evidenceRefs": [
+          {
+            "refId": "E1",
+            "section": "§4 图 2",
+            "sourceUrl": "https://arxiv.org/pdf/2604.07609v1#page=6",
+            "quoteExcerpt": "原文摘要 · 稳态由 DPU 与 GPU 协作，先区分一次初始化和逐请求操作。",
+            "metrics": []
+          },
+          {
+            "refId": "E2",
+            "section": "§6.1、表 5–7",
+            "sourceUrl": "https://arxiv.org/pdf/2604.07609v1#page=9",
+            "quoteExcerpt": "原文摘要 · 保留基线、模型、设备与饱和区间再比较尾部指标。",
+            "metrics": []
+          }
+        ],
+        "arxivId": "2604.07609v1"
       }
     ],
     "prs": [

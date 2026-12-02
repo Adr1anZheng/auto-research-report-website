@@ -70,7 +70,7 @@ function GraphPadding() {
     <p>并发 1 和 9 都补了 8 行，但用户收益分别是 8.6 和 2.4 ms。并发 16 时一个占位行都没有，TPOT 也近乎不变。比较应在同一行横向做；纵向改变并发还改变了真实工作量。实验使用截短 Kimi-K3、单节点 A3、TP16/EP16，草稿接受率接近零。</p>
     <p>并发 9 时，最慢卡专家矩阵乘从 491 降至 353 µs，合并区间从 201 降至 118 µs；从分派开始到合并结束的层跨度约从 654 降至 583 µs。这些是不同区间的汇总统计，不能把各自下降的数相加。若热点主要来自真实输入本身，屏蔽占位行后热点仍会保留。</p>
     <p>要判断尾延迟，用请求 ID 对齐超时的那一轮、各卡收到的真实/填充行数、最后一张卡到达合并点的时间。无填充轮作负对照；还要检查真实 token 的路由与输出是否一致。</p>
-    <nav><CardLink id="pr-20242">A3 配置、profile 和正确性范围</CardLink><CardLink id="pr-48979">CUDA 的另一条实现路径</CardLink><CardLink id="craft">屏蔽后仍有热点 · CRAFT 图 8</CardLink></nav>
+    <nav><CardLink id="pr-20242">A3 配置、profile 和正确性范围</CardLink><CardLink id="pr-48979">CUDA 的另一条实现路径</CardLink><CardLink id="craft">屏蔽后仍有热点 · CRAFT 图 8</CardLink><CardLink id="polygraph">固定网格的零填充对照 · PolyGraph</CardLink></nav>
   </>;
 }
 
@@ -124,7 +124,7 @@ function HostDispatch() {
     <Comparison caption="按空档的位置选择验证方法" columns={["空档位置","候选原因","最直接的检查"]} rows={[
       ["上一轮结束到下一轮启动","主机在等结果、更新调度或准备输入","固定图模式，对比同步和异步调度"],["同一轮相邻设备核之间","CPU 逐核启动速度不足","同一形状比较 eager 与预热后的重放"],["核本身占满整轮","计算、访存或通信主导","减少下发后实测整步与核时长"]]}/>
     <p>异步调度让下一轮提前准备，但刚到的新请求可能赶不上这轮。#19970 的初版就报告了 TPOT 与 TTFT 方向不同。图重放还要支付输入更新和可能的填充代价。先检查 GPU 的实际空闲是否消失，再检查客户端整答是否更早完成。</p>
-    <nav><CardLink id="deepspeed-inference">轮内下发与图重放 · SC 2022</CardLink><CardLink id="pr-19970">初版 AsyncScheduler</CardLink><CardLink id="nanoflow">轮间组批与计算重叠 · §4.2.1</CardLink></nav>
+    <nav><CardLink id="deepspeed-inference">轮内下发与图重放 · SC 2022</CardLink><CardLink id="pr-19970">初版 AsyncScheduler</CardLink><CardLink id="nanoflow">轮间组批与计算重叠 · §4.2.1</CardLink><CardLink id="blink">主机干扰对照 · Blink</CardLink></nav>
   </>;
 }
 
