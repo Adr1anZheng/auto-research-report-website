@@ -5965,10 +5965,10 @@
       "description": "长上下文推理中，如何用更少的显存存储历史 K 和 V。导引讲清缓存读写，专题剖析覆盖量化粒度、分页布局、注意力计算和服务收益。",
       "labels": {},
       "coverage": {
-        "firstDay": "",
-        "lastDay": "",
-        "days": 0,
-        "prs": 0
+        "firstDay": "2025-09-25",
+        "lastDay": "2026-10-16",
+        "days": 5,
+        "prs": 5
       },
       "counts": {
         "total": 0,

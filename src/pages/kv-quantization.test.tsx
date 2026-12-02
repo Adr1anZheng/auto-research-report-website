@@ -43,6 +43,19 @@ describe("KV cache quantization topic", () => {
     expect(analysis).toContain('problem=serving-benefit&amp;card=pr-vllm-33695');
   });
 
+  it("states the task, inputs, output and constraints in each paper's first section", () => {
+    for (const topicProblem of kvQuantizationProblems) {
+      for (const paper of topicProblem.papers) {
+        const html = renderTopic(`/topics/kv-quantization?view=analysis&problem=${topicProblem.id}&card=${paper.id}`);
+        expect("question" in paper.problem).toBe(true);
+        const definition = html.match(/<section[^>]*aria-labelledby="acl-v2-problem"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+        expect(definition).toContain("1. 问题定义");
+        for (const label of ["输入", "输出", "约束"]) expect(definition).toContain(`<dt>${label}</dt>`);
+        expect(definition).not.toContain("已有 Gap");
+      }
+    }
+  });
+
   it("opens a source card from a direct link in the normal topic route", () => {
     const html = renderTopic("/topics/kv-quantization?view=analysis&problem=paged-layout&card=pr-ascend-11228");
     expect(html).toContain("<h1>KV Cache 量化</h1>");

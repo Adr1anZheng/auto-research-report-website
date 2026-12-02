@@ -48,12 +48,13 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "ICML 2024", venueName: "ICML", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "按通道量化 Key，按 token 量化 Value，将分布差异转成两种不同的缓存布局。",
         problem: {
-          scenario: "在自回归生成中持续追加历史 K/V，并尝试将缓存降到 2 位。",
-          existingGap: "给 K/V 套用同一个缩放分组方向，会在其中一侧放大量化误差。论文观察到 Key 的大值集中在部分通道，Value 的分布更适合在同一个 token 内单独决定范围。",
-          impact: "重建误差会传到注意力分数或加权结果，低位宽时尤其容易影响长文任务。",
+          question: "自回归模型每生成一步都会新增 K 和 V。怎样分别给 K 和 V 选量化分组，把大部分历史缓存压到 2 位，同时支持持续写入和读取？",
+          inputs: "给定预训练模型、历史 K/V 张量，以及每个生成步新产生的一组 K/V。",
+          output: "可在线追加、可供 Attention 读取的低位 KV 缓存，以及使用该缓存得到的生成结果。",
+          constraints: "模型权重固定，量化方案无需预先调参。生成仍需访问历史 K/V，任务质量以原 FP16 缓存为参照。",
         },
         method: {
-          keyIdea: "根据 K/V 的异常值结构分别选择分组轴，并为流式追加保留高精度尾部。",
+          keyIdea: "Key 的大值集中在部分通道，Value 的误差更适合按 token 控制。作者分别为 K、V 选分组轴，并为流式追加保留高精度尾部。",
           designPoints: [
             { title: "两套分组", challengeAddressed: "避免少数大值扩大无关元素的步长", mechanism: "K 按固定通道沿 token 维分组，V 按 token 在通道维分组。" },
             { title: "近期缓存", challengeAddressed: "生成时逐 token 写入而分组需要累积", mechanism: "保留浮点残留部分，达到分组条件后量化，并把量化部分与残留部分共同用于注意力。" },
@@ -77,9 +78,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "NeurIPS 2024", venueName: "NeurIPS", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "将 Key 量化放在 RoPE 之前，并配合非均匀码本和稀疏异常值，减小 3 位表示的误差。",
         problem: {
-          scenario: "对长上下文模型的历史 Key/Value 做低于 4 位的量化。",
-          existingGap: "位置旋转会改变 Key 的通道分布。均匀码本和单一密集表示难同时覆盖常见值与极端值。",
-          impact: "量化后的缓存虽小，过大的数值误差会破坏语言建模和长文检索表现。",
+          question: "固定显存预算下，怎样把历史 K/V 压到 3 位等低位宽，从而保存更长的上下文，同时尽量保留语言建模和长文检索能力？",
+          inputs: "给定带 RoPE 的预训练模型、各层历史 K/V、目标位宽及用于离线校准的样本。",
+          output: "可供注意力消费的低位 KV 表示及必要的辅助数据，使给定显存能保存更长的历史。",
+          constraints: "保持注意力所需的位置关系，容量按数据与辅助信息合计，质量以原 FP16 缓存为参照。",
         },
         method: {
           keyIdea: "共同设计 Key 的量化位置、数值表示与异常值存储。",
@@ -137,9 +139,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "MLSys 2026", venueName: "MLSys", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "把 2/4 位 Key 页拆成统一 2 位宽度的密集低位与稀疏高位，让分块读取和反量化更规则。",
         problem: {
-          scenario: "少数敏感 Key 通道需要 4 位，其余通道用 2 位，并在 decode 中分页读取。",
-          existingGap: "把不同位宽直接交错存储，会增加载入、解包和计算地址的复杂度。",
-          impact: "混合精度节约的字节可能被额外的访存和处理开销抵消。",
+          question: "怎样让大部分 K/V 用 2 位存储，同时为少数敏感 Key 通道保留更高精度，使分页 Decode 仍能高效读缓存？",
+          inputs: "给定长上下文模型、持续追加的历史 K/V、可用的 2 位与 4 位格式，以及 Attention 的分页读入方式。",
+          output: "Key 通道的精度分配、可由 Attention 消费的混合精度缓存页，以及使用该缓存生成的结果。",
+          constraints: "目标是接近 2 位缓存的空间开销，同时控制长文任务质量损失。索引、解包与反量化都计入运行成本。",
         },
         method: {
           keyIdea: "按页统一基本编码宽度，在 Attention 内按块恢复混合精度数据。",
@@ -217,9 +220,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "HPCA 2026", venueName: "HPCA", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "在 GPU 内核中流水化反量化并把乘法交给 Tensor Core，另用 Blackwell 原生 FP4 路径展示不同算术选择。",
         problem: {
-          scenario: "长上下文 decode 保存 2/4 位缓存，高精度 Q 或注意力权重需与低比特缓存配合。",
-          existingGap: "混合输入类型常需转换。单独反量化会多次访存，仅用通用 CUDA Core 又可能难以发挥矩阵单元的能力。",
-          impact: "越过存储容量约束后，转换或计算会限制实际 decode 时延。",
+          question: "长上下文 Decode 已经使用低比特 KV 缓存时，怎样在 GPU 上更快地算出当前步的注意力结果？",
+          inputs: "当前解码步的 Query、历史 2 位或 4 位 K/V 及其量化参数，以及目标 GPU 支持的矩阵乘格式。",
+          output: "当前步的 Attention 输出，并缩短读取、转换和计算合计的时间。",
+          constraints: "按模型给定的因果关系和注意力头映射计算。低比特缓存继续留在显存，格式转换和临时写回计入耗时。",
         },
         method: {
           keyIdea: "按硬件可用计算格式安排缓存布局、转换与乘加。",
@@ -277,9 +281,10 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "MLSys 2025", venueName: "MLSys", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "在带分页和优化 Attention 的框架下比较压缩，发现吞吐变化和输出长度都影响服务耗时。",
         problem: {
-          scenario: "把面向研究的缓存压缩方法放进有高效注意力的推理服务。",
-          existingGap: "使用弱基线、固定生成长度或只报总分，会遗漏真实服务下的吞吐变化、生成长度变化及坏样本。",
-          impact: "只依据压缩率或单步吞吐，可能选到请求实际耗时更长的方案。",
+          question: "在已有高效 Attention 的推理服务中，怎样判断一种 KV 压缩方案能否节省请求耗时，同时维持输出质量？",
+          inputs: "给定模型、推理框架、候选 KV 压缩方案、未压缩基线，以及请求长度、批大小和任务样本。",
+          output: "按工况报告 Prefill 与 Decode 吞吐、实际输出长度和逐样本质量，据此判断压缩收益与代价。",
+          constraints: "同一工况采用可比基线，分开计量输入处理和生成阶段，并保留压缩引起的输出长度变化。",
         },
         method: {
           keyIdea: "以较强的框架基线重新评估代表方法，并分别统计首段、生成与样本级指标。",
