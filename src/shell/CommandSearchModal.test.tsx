@@ -56,7 +56,7 @@ describe("command search loaded topics and fallback", () => {
 describe("pure command search query filtering", () => {
   it.each(["loaded", "fallback"])("finds distributed parallel entry points and source cards with %s topics", mode => {
     const source = mode === "loaded" ? topics : undefined;
-    for (const query of ["分布式并行计算优化", "PCP", "tensor parallelism"]) {
+    for (const query of ["分布式并行计算优化", "PCP", "tensor parallelism", "data parallelism", "expert parallelism"]) {
       const results = computeCommandSearchResults({ ...inputs, topics: source, query, category: "topic" });
       expect(results.find(row => row.title === "分布式并行计算优化 · 导引")?.to).toBe("/topics/distributed-parallel-optimization");
       expect(results.find(row => row.title === "分布式并行计算优化 · 专题剖析")?.to).toBe("/topics/distributed-parallel-optimization?view=analysis");
@@ -77,6 +77,16 @@ describe("pure command search query filtering", () => {
     const results = computeCommandSearchResults({ ...inputs, query: card.effectsAndLimits.limitations, category: "topic" });
     expect(results.some(row => row.to.includes(`card=${card.id}`))).toBe(true);
     expect(results.every(row => row.kind === "topic")).toBe(true);
+  });
+  it.each(["loaded", "fallback"])("indexes AlpaServe and distinguishes SGLang from vLLM with %s topics", mode => {
+    const source = mode === "loaded" ? topics : undefined;
+    const papers = computeCommandSearchResults({ ...inputs, topics: source, query: "AlpaServe", category: "topic" });
+    expect(papers.some(row => row.to.endsWith("problem=p1&card=paper-alpaserve"))).toBe(true);
+    const prs = computeCommandSearchResults({ ...inputs, topics: source, query: "47574", category: "pr" });
+    const card = prs.find(row => row.to.includes("card=pr-sglang-47574"));
+    expect(card?.badge).toBe("SGLang #47574");
+    expect(card?.badgeTone).toBe("topic");
+    expect(card?.to).toContain("problem=p5");
   });
 
   it.each(["loaded", "fallback"])("finds the control-plane topic by name and RIDE with %s topics", mode => {

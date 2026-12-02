@@ -1,6 +1,6 @@
 # 分布式并行计算优化：工程 PR 来源登记
 
-核查日期：2026-12-02。范围：问题 p4「长上下文分片与正确性」；PR 机制也为通信与拓扑问题提供交叉证据。卡片数据为 `src/pages/distributed-parallel-data/prs.json`，引用稳定 ID 不随标题改动。
+核查日期：2026-12-02。范围：问题 p4「长上下文分片与正确性」与 p5「专家热点和设备等待」；PR 机制也为通信与拓扑问题提供交叉证据。卡片数据为 `src/pages/distributed-parallel-data/prs.json`，引用稳定 ID 不随标题改动。
 
 ## 阅读与证据口径
 
@@ -88,3 +88,48 @@ CPU完整套件记录随着提交/上游版本变化，不能混用：`192fa3a49
 这些PR已经解决各自明确边界中的工程问题，不人为把它们重新包装为尚无解的研究缺口。可继续验证的具体事项是：真实拓扑的对称内存资格门控、CP配置/短请求/空分片/图模式的组合回归、资源预留与真实峰值的差距，以及同负载下查询分片和KV聚合的盈亏边界。以上属于可测的适用性与工程维护机会，不代表原作者未考虑，也不是已证实的新方法。
 
 后续更新先固定新head与测试revision，重新核对未解决审查项；不得只改merge状态或宣传数字。
+
+
+## #47574：SGLang 的真实专家热点统计与迁移边界（p5）
+
+补充核查日期：2026-12-02。稳定卡片 ID：`pr-sglang-47574`；来源标识：`github:sgl-project/sglang#47574`。本卡只解释专家热点的识别、跨设备参与和迁移成本，不重写完整 EPLB 专题，不建立未经证实的论文到 PR 承接关系。
+
+- 原始 [SGLang PR #47574](https://github.com/sgl-project/sglang/pull/47574) 已于 **2026-11-02 08:15:53 UTC** 合入。
+- 固定 head：`9f4ee2cc165b2072890fac5c90afa2a4550fefce`；merge：`d74749b0b63ed3373a0a34205ec635437d05ffc5`。
+- 阅读深度：完整四文件补丁、PR 正文及评审；读取三份固定提交公开 JSON 的配置、逐 rank / 逐题结果，并核对汇总字段。没有运行 NPU 实验、没有下载原始私有评测工件，没有把先前测试提交当作最终 head 的全量复验。
+- 平台：**SGLang 原生 Ascend 路径有直接 910C 来源依据**，不是由 GPU 结果推断；也不表示 vLLM / vLLM-Ascend 已有相同实现。数据结构沿用通用卡片字段 `vllmStatus`，其值仅表示此 PR 合入状态，实际仓库以 `repository` 为准。
+
+### 研究问题与补丁定位
+
+图填充行虽可具有零路由权重，仍保留用于 dispatch 的 expert IDs。接收端计数包含它们，因而可能把有效专家热点误读为均衡。**专题综合解释**：有效 token 的偏斜可能使慢 rank 限制后续归并；但这条 PR 没有独立给出每 rank GEMM / 等待时间的降低曲线，所以不能写成它已证明消除了同步等待。padding 行仍可能占用执行/通信资源，有效计数也不是设备耗时的完整代理。
+
+全部四文件：
+
+1. [expert_distribution.py](https://github.com/sgl-project/sglang/blob/9f4ee2cc165b2072890fac5c90afa2a4550fefce/python/sglang/srt/eplb/expert_distribution.py)，`init_new` gatherer 工厂：在 NPU DeepEP normal/low_latency/auto 模式使用既有 TopK gatherer，读取独立 recorder view，其中 padding IDs 为 −1；不改变 DeepEP 通信模式。utilization broadcast 张量改用运行时设备。GPU 原选择规则保持不变。
+2. [expert_location_updater.py](https://github.com/sgl-project/sglang/blob/9f4ee2cc165b2072890fac5c90afa2a4550fefce/python/sglang/srt/eplb/expert_location_updater.py)，`_update_expert_weights_raw`：增加 NPU staging helper 分支，仍调用既有 `update_expert_weights_single_layer`。
+3. [hardware_backend/npu/eplb.py](https://github.com/sgl-project/sglang/blob/9f4ee2cc165b2072890fac5c90afa2a4550fefce/python/sglang/srt/hardware_backend/npu/eplb.py)，223 行新增文件：`update_expert_weights_with_staging`、`_validate_migration_topology`、`_select_expert_weight_updates`、`_rank_may_send_experts`、`_validate_migration_weights`、`_ExpertWeightStaging.load/store`。迁移前要求 TP=EP=WORLD；NZ 或非连续权重变为连续 ND；原格式写回原存储地址以保护图引用；本地 slot 没变但仍要发出专家的 rank 不能跳过通信。globally unchanged 层及确实不参与的 rank 可跳过；接收缓冲按 chunk 复用，completion event 队列限制暂存排队。本 PR 通信用默认 WORLD，TP 通信组复用属于另一个改动。
+4. `test/registered/unit/mem_cache/test_hicache_sidecar_restore.py`：给测试对象加 `host_only_checkpoint=False`，是本补丁中的附带测试适配，**不是 EPLB 回归测试**。下面的 EPLB 证据来自公开记录，不冒称这些测试均作为此 PR 的新 CI 测例合入。
+
+### 已读取的验证记录
+
+| 原始记录 | 固定版本与条件 | 可支持的结论 |
+| --- | --- | --- |
+| [deepep_counts.json](https://github.com/AkiYangDev/sglang/blob/b091064f791ab77afd47b9ffb2e8f49b58dd4c67/eplb-micro-20261031/deepep_counts.json) | 测试 head `950433a6fdb7c378c132f6cf38fba95d47e3f30e`，2026-10-31，910C 两 rank，hidden=7168、top-k=8、64 experts、每 rank 分配8行，DeepEP 1.0.0+00db6cd6.cann.9.1.0.b243；未加载模型 | 生产统计直方图捕获并重放 NPU graph；实际 low_latency dispatch/combine 以 eager 执行。valid rows 8/4/0/2 时全局有效路由128/64/0/32，而接收合计一直128。skew场景4行有效时，接收rank分布64/64，有效分布64/0；两rank各case的combine精确检查通过。不是端到端吞吐测量，也不是完整dispatch/combine图重放。 |
+| [hccl_migration.json](https://github.com/AkiYangDev/sglang/blob/b091064f791ab77afd47b9ffb2e8f49b58dd4c67/eplb-micro-20261031/hccl_migration.json) | 测试 `f5f46fb1a6832490273307da5f9d670219d996df`；记录声明其完整Git tree与初始PR `950433a6` 相同；910C、16 rank、default WORLD/HCCL、5层、32物理slot/30逻辑expert；未加载模型 | ND/NZ BF16矩阵与strided FP32辅助权重的数值（rtol=atol=0）及原存储地址检查，各16rank记录均passed；这证明指定迁移fixture，不证明任意模型/拓扑。 |
+| [public_results.json](https://github.com/AkiYangDev/sglang/blob/91e56e8ada29d7af82ae55c949726f6ffe5492ed/eplb-gsm8k-20261031/public_results.json) | `2baffe85ad96b54c45fb0b3cfca0969c87c82b83`，2026-10-31；sgl-eval0.1.3、GSM8K test 1319题、0-shot、单次；910C单节点 DeepSeek-V4-Flash-0731-w8a8、TP16/EP16/attention-DP16、16冗余专家、DSpark gamma5/verify6、并发16 | OFF/ON均1285/1319，0请求错误、0截断，1319个最终答案相同；ON每rank完成3次重平衡，安装布局符合planner目标。只证明该评测的最终答案一致，不能称逐token/logprob完全一致或一般精度等价。 |
+
+GSM8K 其余条件：temperature0、top-p1、seed0、thinking关闭、输出上限4096，KV容量131072、context8192、static fraction0.7、radix cache关闭；ON更新间隔/统计窗均1000，两臂相同初始布局、两轮预热，启动参数仅 `--enable-eplb` 不同，生效配置还因此开启 `stat` recorder。原稿默认 WORLD 通信和包含 speculative draft 的 recorder lifecycle 均保留。评测墙钟376.355/398.134秒属于这次正确性运行，不能包装成标准吞吐A/B。
+
+公开 GSM8K migration 记录的 rank0 整轮计时为7.595、0.698、0.701秒；第一次可能含额外初始化等，但来源未在此分解，故不替它归因。首次更新后开始的910题、第三次后开始的124题是相互包含的子集，不累加成新样本量。它们支持在更新后继续进行正确推理，不能单凭这些数值证明热点减少。
+
+PR正文另报告400种CPU迁移配置、24种staging/生命周期情况与144项factory选择比较（含72项GPU路径），这里只记录作者说明，未取得其全部原始CPU工件。正文CI摘要仍有失败标记；读取的最终评审有批准，元数据确认合入，但不声称已逐个核对所有最终CI。
+
+### 为什么不把 +4.72% 归因于这张卡
+
+PR正文 PD 性能来自 **组合提交 `f6ad2f4f922d0df111dc66153f543a453267455c`**，同时含 NPU接入、TP通信组复用及draft统计隔离，后两者已拆出。来源条件为DeepSeek-V4-Flash-0731 W8A8；P、D各910C 8卡/16芯片；每侧TP16/EP16/attention-DP16，DSpark gamma5/verify6、16冗余expert，P/D KV分别369024/524288；synthetic copying输入16388/输出12288，1536请求、并发256，512同长预热、temperature0、ignoreEOS、禁prefix cache；CANN9.1.0、torch-npu2.10.0.post6、ais_bench3.1.0。
+
+只有一次OFF/ON配对，native stable stage各1280请求，来源报告输出吞吐14620.99→15311.06 token/s（+4.72%），重平衡成本包括在内。但P99 TTFT45.96→53.05秒、TPOT22.88→23.96ms、端到端299.85→314.34秒反而增加。不能把平均收益写成尾延迟也改善，更不能把组合结果当作本PR单变量因果结论。性能数字仅用于说明证据归属/边界；卡片主体不宣传独立加速比。
+
+### p5 内容组织建议
+
+以“实际路由 → rank工作量/通信参与 → 同步与迁移成本 → 净服务收益”的因果链组织。#47574提供真实路由统计和跨设备迁移的具体工程证据；专家复制/重排的完整策略继续交叉引用MoE专题。来源没有测出的每rank等待变化应留为后续验证项，不能补造研究缺口或收益。

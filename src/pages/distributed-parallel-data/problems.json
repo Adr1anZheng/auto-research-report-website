@@ -8,11 +8,76 @@
     "priorityBadge": "配置权衡",
     "gap": {
       "background": "同一模型跨卡执行时，权重、KV 与临时工作区必须先满足容量约束。固定模型精度、输入输出长度分布、批量和设备总数，增大 TP 通常缩小每卡计算，但让更多 rank 参与层内同步，通信代价还取决于算法与拓扑；PP 减少层内跨节点通信，但引入阶段依赖。Prefill 的大块计算与 Decode 的小步迭代，可能需要不同配置。目标是降低指定口径的执行时间或提高吞吐，而非只让模型装得下。",
-      "existingLimitations": "vLLM 官方文档给出节点内 TP、节点间 PP 的配置起点，并指出无高速互连等例外；这不是最优性证明。通信压缩、重叠和长上下文分片分别改变通信量、暴露等待和 KV 布局；PP 研究补充阶段不均衡的影响。容量可行的组合仍须在实际链路、后端和负载上比较，不能用 GPU 结论直接推断 Ascend。",
-      "researchOpportunity": "专题综合判断：先在同一设备预算上比较可行的 TP/PP/CP 组合，再测各 rank 计算、集合通信和等待，形成可复查的配置选择依据。可验证的方向是：当输入长度与批量改变时，原先最优的拓扑映射是否仍成立。这里没有证据支持普适的最优并行度，也不把配置搜索本身宣称为未解决的研究缺口。",
+      "existingLimitations": "AlpaServe 将模型并行用于多模型统计复用：让多个模型共享一组设备，利用请求到达错峰提高容量利用率，同时需要权衡通信和阶段不均等开销；流水切分可能增加单请求执行时间。其非自回归模型实验不等同于大模型 Decode 服务结论。vLLM 文档给出节点内 TP、节点间 PP 的配置起点与例外；两者均不是任意场景的最优性证明。通信压缩、重叠、阶段平衡和上下文分片还会改变可选布局的成本。",
+      "researchOpportunity": "专题综合判断：先固定模型、精度、长度分布、设备预算与互连，比较可行的 DP 副本数及 TP/PP/CP 组合；MoE 模型另核查 EP 的专家分布和交换成本。测量各 rank 计算、通信和等待，并区分单请求延迟、整体吞吐与容量目标。可以验证输入长度、批量或突发性变化后原配置是否仍合适；不能把 GPU 结果外推 Ascend，也不把配置搜索本身宣称为新研究缺口。",
       "keyTakeaway": "容量、延迟、吞吐是不同约束；比较配置前，固定负载和测量边界。"
     },
-    "papers": [],
+    "papers": [
+      {
+        "id": "paper-alpaserve",
+        "kind": "paper",
+        "paperId": "alpaserve-statistical-multiplexing",
+        "arxivId": "2302.11665v2",
+        "title": "AlpaServe: Statistical Multiplexing with Model Parallelism for Deep Learning Serving",
+        "url": "https://arxiv.org/html/2302.11665v2",
+        "authors": [
+          "Zhuohan Li",
+          "Lianmin Zheng",
+          "Yinmin Zhong",
+          "Vincent Liu",
+          "Ying Sheng",
+          "Xin Jin",
+          "Yanping Huang",
+          "Zhifeng Chen",
+          "Hao Zhang",
+          "Joseph E. Gonzalez",
+          "Ion Stoica"
+        ],
+        "venueOrYear": "OSDI 2023 · arXiv v2（2023-07-19）",
+        "venueName": "OSDI 2023",
+        "venueTier": "peer_reviewed",
+        "publicationStatus": "accepted",
+        "readDepth": "sections",
+        "summaryLine": "并行切分使多个模型共享设备组；相对复制的收益取决于显存、突发负载与通信开销。",
+        "problem": {
+          "scenario": "多个模型流量不同步，独占设备可能同时出现排队与空闲。",
+          "existingGap": "仅按单模型延迟选择并行度，会遗漏模型组合的统计复用机会。",
+          "impact": "布局需要同时比较执行成本、排队时间和模型副本占用。"
+        },
+        "method": {
+          "keyIdea": "联合选择设备组、模型放置和并行配置，用统计复用吸收不同模型的负载波动。",
+          "designPoints": [
+            {
+              "title": "面向前向的并行搜索",
+              "challengeAddressed": "算子内切分（TP）有通信代价，算子间流水（PP）可能阶段不均。",
+              "mechanism": "改写 Alpa 的训练目标，仅对前向阶段耗时建模；生成多种配置供放置算法比较。"
+            },
+            {
+              "title": "模型组合与复制权衡",
+              "challengeAddressed": "单模型最优配置未必适合共享设备。",
+              "mechanism": "在显存约束下，用历史负载驱动模拟器评估设备分组、模型副本和并行度；按模型耗时分组以减轻相互阻塞。"
+            }
+          ]
+        },
+        "effectsAndLimits": {
+          "performanceSummary": "作者 §3.1：两个6.7B模型各独占一卡改为共享两阶段PP后，平均请求延迟从0.70 s降到0.55 s；该指标包含排队。",
+          "experimentalConditions": "2×V100 16GB；FP16权重每模型13.4 GB；各模型独立泊松到达1.5请求/s。§3.1未单列输入长度；单次前向不含自回归输出序列。",
+          "limitations": "研究面向非自回归单次前向模型。多数扩展实验采用模拟，Azure函数调用轨迹只是流量代理；显存充足或模型同时饱和时收益会减弱，不能外推Decode/TTFT。",
+          "engineeringApplicability": "用于模型组合与TP/PP/复制选择；运行时路由、准入和实例池机制回链相邻专题。没有本地或Ascend复验。"
+        },
+        "evidenceRefs": [
+          {
+            "refId": "alpaserve-v2",
+            "section": "2026-12-02 核查；v2（2023-07-19）§3.1–3.4、§4.1–4.3、§6.1–6.6、§8",
+            "quoteExcerpt": "核读摘记（意译）：并行开销与统计复用收益需一起比较；自回归模型列为后续工作。",
+            "metrics": [
+              "§3.1平均请求延迟含排队；§6多数为模拟，§6.3另有64卡集群实测。"
+            ],
+            "sourceUrl": "https://arxiv.org/html/2302.11665v2#S3.SS1"
+          }
+        ]
+      }
+    ],
     "prs": []
   },
   {
@@ -153,7 +218,7 @@
     "priorityBadge": "服务负载",
     "gap": {
       "background": "PP 把模型层放到不同阶段，微批须依次经过各阶段。层数相等不保证阶段耗时相等：首尾层、激活传输、KV 访问和 Prefill/Decode 混合会改变各阶段负载。慢阶段限制稳态推进速度，首尾填充排空气泡又影响有限请求的延迟；单请求无法凭空填满流水线。",
-      "existingLimitations": "Revisiting Pipeline Parallelism for LLM Serving 从在线推理场景重新考察 PP。其具体方案和评测条件见论文卡片；层划分、微批组织与运行时同步必须联合看待。增加微批可能改善利用率，也改变排队与单请求延迟，不能仅凭理想化吞吐公式推荐生产配置。",
+      "existingLimitations": "Revisiting Pipeline Parallelism for LLM Serving 通过反馈或延迟预测调整 Prefill chunk，并对 Decode 微批负载再平衡。在所测 Qwen2.5-32B / AzureConv、4×A100 单机条件下，预测式 chunk 相比调优静态 PP 降低了 P90 TPOT 和端到端延迟，具体幅度与配置见论文卡片。这不证明多节点优势，严格 SLO 下 PP 仍可能失效。层划分、微批组织与同步须联合看待，不能仅凭理想化吞吐公式推荐生产配置。",
       "researchOpportunity": "专题综合判断：可先测同一工作负载下各阶段的计算、传输和等待时间，再比较均匀层划分与按耗时划分。负载变化后重新检查最慢阶段是否迁移。具体执行重排与缓冲寿命由 #99 主讲，本题不重复提出其方案；没有额外证据时，不声称存在新的流水线调度算法缺口。",
       "keyTakeaway": "阶段平衡要以实际耗时衡量；吞吐提高不自动意味着单请求延迟降低。"
     },
@@ -441,6 +506,88 @@
               "来源 CI 状态；非本专题本地硬件验证"
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/23597#issuecomment-7277498813"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "p5",
+    "index": 5,
+    "slug": "expert-hotspots",
+    "title": "专家并行中，怎样识别真实热点并评估设备间的等待？",
+    "shortTitle": "专家热点",
+    "priorityBadge": "有效负载",
+    "gap": {
+      "background": "EP 把专家分到不同设备，token 路由后需要分派到专家并将结果按原顺序返回。即使每卡专家数相同，实际 token 数也可能偏斜；慢设备使其他设备等待。但路由批次可能带有图执行填充，接收缓冲大小不能直接代表有效计算负载。需先区分有效 token、填充 token、通信和专家计算，再判断瓶颈。",
+      "existingLimitations": "SGLang #47574 的 Ascend 动态 EPLB 路径只统计有效 token，避免图执行填充掩盖负载偏斜；同时维护权重迁移时的通信参与、原权重地址和临时内存回收顺序。两 rank 微测展示接收计数相同仍可能对应不同有效负载。该修复建立统计和迁移的正确性条件；组合版本的吞吐变化不能单独归因于本补丁，更不构成消除所有专家等待的证明。",
+      "researchOpportunity": "基于现有实现，可在相同模型、路由分布、EP 规模和互连下分别记录有效 token 数、专家计算、分派/返回通信及等待，再检查平衡收益能否覆盖权重迁移和同步成本。特别保留空有效负载、填充和跨 rank 一致性的回归条件。具体专家布局优化与完整 EPLB 算法由 MoE 专题展开，本题聚焦它们如何影响多设备协同的扩展效率。",
+      "keyTakeaway": "先测真实工作量，再解释等待；均衡计数、迁移正确性与端到端性能是三种不同证据。"
+    },
+    "papers": [],
+    "prs": [
+      {
+        "id": "pr-sglang-47574",
+        "kind": "pr",
+        "prId": "github:sgl-project/sglang#47574",
+        "repository": "sgl-project/sglang",
+        "number": 47574,
+        "title": "[Feat] [NPU] eplb: Enable dynamic expert load balancing on Ascend",
+        "displayTitle": "SGLang：先识别真实专家热点，再迁移权重",
+        "url": "https://github.com/sgl-project/sglang/pull/47574",
+        "state": "merged",
+        "mergedAt": "2026-11-02T08:15:53Z",
+        "vllmStatus": "merged_recent",
+        "ascendApplicability": "ascend_native",
+        "ascendEvidence": "这是 SGLang 的 Ascend EPLB 实现，来源公开了 910C 上的两 rank 路由计数、16 rank HCCL 迁移和全模型正确性记录；不表示 vLLM 或 vLLM-Ascend 已实现同一路径。",
+        "hardwareDependency": "补丁要求 TP=EP=WORLD；NPU DeepEP 的有效 TopK 统计、ND/NZ 权重格式转换、HCCL 迁移与 NPU completion event。记录中的全模型设备为 Ascend 910C，不能直接外推其他 NPU 代际或 GPU。",
+        "summaryLine": "图填充可能掩盖专家热点；SGLang 先统计有效路由，再通过保持权重地址的迁移接入已有 EPLB。",
+        "problem": "EP 中有效 token 路由集中到少数专家时，承载热点的 rank 可能拖慢后续归并；但 dispatch 接收计数未必等于有效负载。此 NPU 路径保留 graph-padding 行的 expert IDs，即使其路由权重为零，接收计数仍包含它们；planner 因而可能把实际偏斜误判为均衡。迁移专家时，还必须保证发送者参与通信、图捕获引用的权重地址不变，并控制临时存储。",
+        "optimization": "在 NPU DeepEP 的 normal、low_latency、auto 模式选择既有 TopK gatherer，用独立 recorder view 中被置为 −1 的 padding IDs 排除无效路由；原通信模式和共享 planner 不变。权重迁移先验证 TP=EP=WORLD，再将 NZ 或非连续权重暂存为连续 ND，复用单层重排/P2P 算法，按原格式写回原地址。本地布局未变但要发送专家的 rank 仍参与；复用接收缓冲，并以完成事件限制排队暂存，避免迁移积压内存。热点诊断和迁移正确性是本卡重点，不展开完整 EPLB 策略。",
+        "effectsAndLimits": {
+          "resultSummary": "来源受控两 rank 微测：各分配 8 行、各 4 行有效且刻意偏斜时，接收路由计数是 64/64，有效路由却是 64/0；新统计识别出被 padding 掩盖的热点。16 rank、5 层 ND/NZ/strided 权重迁移记录均通过精确值及原存储地址检查。GSM8K 单次 OFF/ON 正确性比较均为 1,285/1,319，最终答案逐题一致，ON 各 rank 完成 3 次重平衡；这些证据不等于设备等待时间已被量化降低。",
+          "experimentalConditions": "2026-12-02 核查；head 9f4ee2cc165b2072890fac5c90afa2a4550fefce，merge d74749b0b63ed3373a0a34205ec635437d05ffc5。计数微测在 950433a6，910C 两 rank、top-k=8、64 experts，统计直方图捕获/重放 NPU graph，真实 DeepEP low_latency dispatch/combine 以 eager 执行，未加载模型。全模型正确性在 2baffe85：DeepSeek-V4-Flash-0731 W8A8，单节点 TP16/EP16/attention-DP16，16 冗余专家，DSpark gamma5/verify6，并发16、temperature0、seed0、输出上限4096；ON 间隔/统计窗1000。已核读完整四文件补丁与公开逐 rank/逐题记录，本专题未运行 NPU 实验。",
+          "limitations": "有效路由数不等于实际 GEMM 耗时或网络等待；padding 本身仍可能占用通信/执行资源。权重重排也需要 P2P 等待、格式转换和暂存，必须测净收益。PR 中 +4.72% 输出吞吐来自另一组合提交 f6ad2f4f，额外包含 TP 通信组复用和 draft 统计隔离，而且仅一组 OFF/ON、部分 P99 指标变差；不能归因于本 PR。公开微测与 GSM8K 验证提交早于最终 head；未核验全部最终 CI 工件，不用合入状态替代验证。"
+        },
+        "evidenceRefs": [
+          {
+            "refId": "sglang-valid-routes",
+            "section": "head 9f4ee2cc · expert_distribution.py：init_new gatherer 工厂；完整补丁核读，2026-12-02",
+            "quoteExcerpt": "补丁摘要（意译）：NPU DeepEP 使用已屏蔽填充 ID 的 TopK 统计视图，通信模式不随统计来源改变。",
+            "metrics": [
+              "有效专家路由统计；不是按接收包数判断真实负载"
+            ],
+            "sourceUrl": "https://github.com/sgl-project/sglang/blob/9f4ee2cc165b2072890fac5c90afa2a4550fefce/python/sglang/srt/eplb/expert_distribution.py"
+          },
+          {
+            "refId": "sglang-migration",
+            "section": "hardware_backend/npu/eplb.py：update_expert_weights_with_staging / _select_expert_weight_updates / _ExpertWeightStaging",
+            "quoteExcerpt": "补丁摘要（意译）：保留发送者通信参与及权重原地址，以完成事件控制尚未完成的暂存分配。",
+            "metrics": [
+              "TP=EP=WORLD",
+              "新补丁复用共享单层迁移算法，未新增负载规划算法"
+            ],
+            "sourceUrl": "https://github.com/sgl-project/sglang/blob/9f4ee2cc165b2072890fac5c90afa2a4550fefce/python/sglang/srt/hardware_backend/npu/eplb.py"
+          },
+          {
+            "refId": "sglang-count-test",
+            "section": "2026-10-31 原始结构化记录 · head 950433a6 · runs.skew.summary",
+            "quoteExcerpt": "验证记录摘要：受控偏斜下接收计数看似均衡，有效路由计数显示热点；两 rank 的 combine 输出检查通过。",
+            "metrics": [
+              "每 rank 分配8行、有效4行；接收64/64 vs 有效64/0",
+              "统计图重放；DeepEP dispatch/combine eager；不是全模型吞吐实验"
+            ],
+            "sourceUrl": "https://github.com/AkiYangDev/sglang/blob/b091064f791ab77afd47b9ffb2e8f49b58dd4c67/eplb-micro-20261031/deepep_counts.json"
+          },
+          {
+            "refId": "sglang-accuracy",
+            "section": "2026-10-31 public_results.json · tested_commit 2baffe85；settings / results / paired_summary / migration",
+            "quoteExcerpt": "验证记录摘要：指定模型与配置下 OFF/ON 的最终答案逐题一致，ON 完成了实际专家迁移。",
+            "metrics": [
+              "GSM8K：各1285/1319；1319个最终答案相同",
+              "各rank三次重平衡；这是来源正确性记录，不是本地复现"
+            ],
+            "sourceUrl": "https://github.com/AkiYangDev/sglang/blob/91e56e8ada29d7af82ae55c949726f6ffe5492ed/eplb-gsm8k-20261031/public_results.json"
           }
         ]
       }

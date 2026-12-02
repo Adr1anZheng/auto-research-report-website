@@ -7,14 +7,14 @@ import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
-import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
+import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
 
 const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放，按核心问题拆解 Research Gap、论文方法与社区 PR。";
 const topicKeywords: Record<string, string> = {
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
-  "distributed-parallel-optimization": "distributed parallel optimization tensor parallelism pipeline parallelism context parallelism sequence parallelism TP PP CP PCP DCP AllReduce AllGather ReduceScatter 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
+  "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
 };
 
 const stageCatalog = [
@@ -76,7 +76,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
       {
         id: "distributed-parallel-optimization",
         title: "分布式并行计算优化",
-        description: "大模型推理跨卡、跨节点执行：并行切分、通信代价、流水线均衡与长上下文分片。",
+        description: "大模型推理多设备协同：并行配置、集合通信、流水线与专家负载、长上下文分片。",
       },
     ];
     for (const t of searchTopics) {
@@ -219,8 +219,9 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         if (needle && !JSON.stringify(card).toLowerCase().includes(needle)) continue;
         const params = new URLSearchParams({ view: "analysis", problem: problem.id, card: card.id });
         const isAscend = card.repository.endsWith("/vllm-ascend");
+        const isVllm = card.repository === "vllm-project/vllm";
         list.push({ id: `topic-pr-${card.prId}`, kind: "pr", title: card.displayTitle, subtitle: card.summaryLine,
-          badge: `${isAscend ? "Ascend" : "vLLM"} #${card.number}`, badgeTone: isAscend ? "ascend" : "vllm",
+          badge: `${isAscend ? "Ascend" : isVllm ? "vLLM" : formatRepositoryLabel(card.repository)} #${card.number}`, badgeTone: isAscend ? "ascend" : isVllm ? "vllm" : "topic",
           to: `${DISTRIBUTED_PARALLEL_PATH}?${params}` });
       }
     }
@@ -302,6 +303,11 @@ export default function CommandSearchModal({
     return uniquePRs(raw);
   }, [flowResult?.data]);
 
+  const knownPrCount = useMemo(() => new Set([
+    ...deduplicatedPRs.map(pr => pr.workId),
+    ...DISTRIBUTED_PARALLEL_PROBLEMS.flatMap(problem => problem.prs.map(pr => pr.prId)),
+  ]).size, [deduplicatedPRs]);
+
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topicResult?.data?.topics, days: resolvedDays, catalog: resolvedCatalog,
     deduplicatedPRs, mods: modIndex.data?.modSearchIndex || [], aclProblems: ACLGRAPH_PROBLEMS,
@@ -372,7 +378,7 @@ export default function CommandSearchModal({
           {(
             [
               ["all", "全部"],
-              ["pr", `工程 PR (${deduplicatedPRs.length || "…"})`],
+              ["pr", `工程 PR (${knownPrCount}${flowResult?.data ? "" : " 已知"})`],
               ["report", `日报期次 (${resolvedDays.length})`],
               ["topic", "专题与推理环节"],
               ["mod", "组内 MOD"],
@@ -392,10 +398,11 @@ export default function CommandSearchModal({
         </div>
 
         {category === "mod" && modIndex.error && <p className="cmd-empty" role="alert">{modIndex.error}；其他检索仍可使用。</p>}
+        {category === "pr" && !flowResult?.data && <p className="cmd-empty" role={flowResult?.error ? "alert" : "status"}>
+          {flowResult?.error ? "日报 PR 索引暂不可用；仍可检索已加载的专题 PR。" : "正在载入日报 PR 索引；专题 PR 可正常检索。"}
+        </p>}
         <div className="cmd-results" ref={listRef} role="listbox" aria-label="搜索结果">
-          {!flowResult?.data && category === "pr" ? (
-            <p className="cmd-empty">正在载入全量 PR 索引…</p>
-          ) : results.length === 0 ? (
+          {results.length === 0 ? (
             <div className="cmd-empty">
               <p>未找到与 “{query}” 匹配的条目</p>
               <small>可尝试搜索 PR 编号（如 66324）、算子名称（如 FlashAttn / MoE / KV）或日期。</small>

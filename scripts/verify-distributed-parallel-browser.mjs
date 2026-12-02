@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 // Optional browser smoke test: install Playwright locally without changing the lockfile.
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -8,11 +8,20 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const base = `${process.env.TOPIC_TEST_ORIGIN || 'http://127.0.0.1:5173/'}#/topics/distributed-parallel-optimization`;
 const checks = [];
+const problems = JSON.parse(await readFile(new URL('../src/pages/distributed-parallel-data/problems.json', import.meta.url), 'utf8'));
+const cards = problems.flatMap(problem => [...problem.papers, ...problem.prs]);
+const prCount = cards.filter(card => card.kind === 'pr').length;
 await mkdir('.qa/distributed-parallel', { recursive: true });
 try {
   await page.goto(base);
   await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
   await page.screenshot({ path: '.qa/distributed-parallel/desktop-guide.png', fullPage: true });
+  await page.getByRole('combobox', { name: '教学路由分布' }).focus();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  assert.match(await page.getByRole('img', { name: /忽略通信的专家计算时间线/ }).getAttribute('aria-label'), /卡B计算2单位并等待4单位；整组在6单位后齐备/);
+  await page.getByRole('combobox', { name: '教学路由分布' }).selectOption('balanced');
+  checks.push('DP and EP teaching diagrams; keyboard changes expert distribution with fixed workload and common time scale');
   await page.getByRole('button', { name: '03 · 多卡为何未必更快' }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), 'parallel-timeline');
   await page.getByRole('combobox', { name: '教学计算场景' }).selectOption('decode');
@@ -24,7 +33,7 @@ try {
   await page.goBack();
   await page.getByRole('heading', { name: '一份模型，为什么需要多张卡协作？' }).waitFor();
   await page.goForward();
-  await page.getByRole('button', { name: '仅看 PR (3)' }).click();
+  await page.getByRole('button', { name: `仅看 PR (${prCount})` }).click();
   await page.getByRole('searchbox', { name: '筛选论文或 PR 卡片' }).fill('VLLM_BATCH_INVARIANT');
   assert.equal(await page.locator('.acl-summary-card').count(), 1);
   await page.locator('.acl-summary-card').focus();
@@ -39,18 +48,18 @@ try {
   await page.getByRole('searchbox', { name: '筛选论文或 PR 卡片' }).fill('no-such-138-result');
   await page.getByText('当前筛选条件下没有匹配的论文或 PR 卡片').waitFor();
   await page.getByRole('button', { name: '重置筛选' }).click();
-  assert.equal(await page.locator('.acl-summary-card').count(), 7);
+  assert.equal(await page.locator('.acl-summary-card').count(), cards.length);
   checks.push('History back/forward, PR filtering, detail search, keyboard open/close and focus return, empty results');
-  for (const card of ['paper-compression','paper-flashoverlap','paper-serving-pp','paper-loongserve','pr-vllm-66027','pr-ascend-22983','pr-ascend-23597']) {
-    await page.goto(`${base}?view=analysis&card=${card}`);
+  for (const card of cards) {
+    await page.goto(`${base}?view=analysis&card=${card.id}`);
     await page.getByRole('dialog').waitFor();
     await page.reload();
     await page.getByRole('dialog').waitFor();
     const dialog = page.getByRole('dialog');
     assert.equal(await dialog.getByRole('heading', { name: '3. 效果与边界' }).count(), 1);
-    assert.ok(await dialog.getByRole('link', { name: /查看 GitHub PR|查看 arXiv/ }).getAttribute('href'));
+    assert.equal(await dialog.getByRole('link', { name: /查看 GitHub PR|查看 arXiv/ }).getAttribute('href'), card.url);
   }
-  checks.push('All seven direct card links and refresh, complete sections, original source hrefs');
+  checks.push(`All ${cards.length} direct card links and refresh, complete sections, original source hrefs`);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base);
   await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
@@ -79,12 +88,41 @@ try {
     assert.ok(await page.getByRole('dialog').evaluate(el => el.contains(document.activeElement)));
   }
   await page.keyboard.press('Escape');
+  for (const [query, id] of [['AlpaServe', 'paper-alpaserve'], ['47574', 'pr-sglang-47574']]) {
+    await page.keyboard.press('Control+k');
+    await page.getByRole('searchbox', { name: '全局搜索关键词' }).fill(query);
+    await page.getByRole('option').filter({ hasText: /论文详情|PR 详情/ }).first().click();
+    await page.getByRole('dialog').waitFor();
+    assert.ok(page.url().includes(`card=${id}`));
+    if (id.startsWith('pr-sglang')) assert.equal(await page.getByRole('link', { name: 'SGLang #47574' }).count(), 1);
+    await page.keyboard.press('Escape');
+  }
   await page.goto(base);
   await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
   await page.screenshot({ path: '.qa/distributed-parallel/dark-guide.png', fullPage: true });
-  checks.push('Global search opens stable card link; Tab remains in modal; dark theme screenshot');
+  checks.push('Global search opens vLLM, AlpaServe and SGLang stable card links; Tab remains in modal; dark theme screenshot');
+  const partialIndexPage = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  partialIndexPage.on('pageerror', error => errors.push(error.message));
+  try {
+    await partialIndexPage.route('**/flow-index.json*', route => route.fulfill({ status: 503, body: 'Unavailable for regression check' }));
+    await partialIndexPage.goto(base);
+    await partialIndexPage.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+    await partialIndexPage.keyboard.press('Control+k');
+    await partialIndexPage.getByRole('tab', { name: '工程 PR (4 已知)', exact: true }).click();
+    await partialIndexPage.getByRole('alert').filter({ hasText: '日报 PR 索引暂不可用' }).waitFor();
+    const input = partialIndexPage.getByRole('searchbox', { name: '全局搜索关键词' });
+    await input.fill('47574');
+    const option = partialIndexPage.getByRole('listbox', { name: '搜索结果' }).getByRole('option');
+    assert.equal(await option.count(), 1);
+    await option.waitFor({ state: 'visible' });
+    assert.match(await option.innerText(), /SGLang #47574/);
+    await input.press('Enter');
+    await partialIndexPage.getByRole('dialog').waitFor();
+    assert.ok(partialIndexPage.url().includes('card=pr-sglang-47574'));
+    checks.push('With daily PR index returning HTTP 503, the local SGLang result remains visible and Enter opens that result');
+  } finally { await partialIndexPage.close(); }
   assert.deepEqual(errors, []);
-  await writeFile('.qa/distributed-parallel/browser-results.json', JSON.stringify({ browser: await browser.version(), checks, errors }, null, 2));
+  await writeFile('.qa/distributed-parallel/browser-results.json', JSON.stringify({ browser: await browser.version(), origin: new URL(base).origin + new URL(base).pathname, checks, errors }, null, 2));
   console.log(JSON.stringify({ checks, errors }, null, 2));
 } finally { await browser.close(); }

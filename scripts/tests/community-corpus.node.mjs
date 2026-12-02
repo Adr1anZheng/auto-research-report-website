@@ -428,7 +428,7 @@ test("real current site corpus retains the known PR sources and prerequisite wit
       && row.href.includes("/topics/inference-diagnosis?view=analysis")
       && row.href.includes("card=pr-" + number)));
   }
-  for (const identity of ["github:vllm-project/vllm#66027", "github:vllm-project/vllm-ascend#22983", "github:vllm-project/vllm-ascend#23597"]) {
+  for (const identity of ["github:vllm-project/vllm#66027", "github:vllm-project/vllm-ascend#22983", "github:vllm-project/vllm-ascend#23597", "github:sgl-project/sglang#47574"]) {
     const observations = works.get(identity)?.observations.filter(row => row.topicId === "distributed-parallel-optimization");
     assert.equal(observations?.length, 1, "one assembled topic observation for " + identity);
     assert.match(observations[0].href, /^\/topics\/distributed-parallel-optimization\?view=analysis&problem=.+&card=.+/);

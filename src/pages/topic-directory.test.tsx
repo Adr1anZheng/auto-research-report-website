@@ -22,6 +22,9 @@ describe("technical topic directory", () => {
     const ids = index.topics.map(topic => topic.id);
     expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "distributed-parallel-optimization"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
+    expect(cards.at(-1)).toContain("SGLang <strong>1</strong>");
+    expect(cards.at(-1)).toContain("vLLM <strong>1</strong>");
+    expect(cards.at(-1)).toContain("vLLM Ascend <strong>2</strong>");
   });
   it("renders every published topic with the same evidence and section slots", () => {
     const cards = renderDirectory(index.topics);

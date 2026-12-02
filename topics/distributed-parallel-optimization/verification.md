@@ -1,5 +1,41 @@
 # Issue #138 验证记录
 
+## 最新 Issue 对齐检查（2026-12-02）
+
+用户要求提交前再次核对，复核结论见 [preflight-review.md](preflight-review.md)。下表已更新为这次修复后的最终本地结果。
+
+本轮依据 Issue 更新标记 `2026-12-02T12:15:28Z` 与用户提供的《技术专题开发指引 (1).md》补充。`git fetch origin main` 后 main 仍为 `09c1bb2624d8d374a3479198557dd6979b8e4e0b`；沿用独立开发分支 `codex/distributed-parallel-optimization`，保留此前本地成果。本轮没有新建提交、推送、创建 PR、合并或部署。按用户最新要求，远端写入等待明确同意；本地说明见 [PR_DESCRIPTION.md](PR_DESCRIPTION.md)。
+
+当前内容为 **5个问题、5篇论文、4个PR**：新增 AlpaServe 配置/统计复用卡、SGLang 专家热点卡，补 DP/EP 图与固定负载热点切换，共8个可访问图对象。保留已有稳定ID，新卡归属p1/p5。SGLang在目录、统计、搜索与社区索引中独立识别，不计入vLLM或vLLM-Ascend仓库数量。两名交叉审阅者核对了新卡、问题总结和来源边界，已修正将PP执行延迟泛化为所有模型并行代价的表述。
+
+| 本轮检查 | 结果 |
+| --- | --- |
+| `npm run check:topic-survey` | 通过，维护源与生成数据一致；在 `npm run build` 的 prebuild 中再次执行 |
+| Node22定向Vitest | **6文件、128/128通过**：新专题、ACL Graph共享分析/弹窗、推理瓶颈定位、目录、全局搜索及索引缺失时的交互；只统计当前源码 |
+| `node --test scripts/tests/community-corpus.node.mjs` | **19/19通过**；四个PR各有唯一专题观察，维护碎片不重复入库 |
+| `npm run build` | 按CI设置 `VITE_BASE_PATH=/auto-research-report-website/`、`VITE_WORKBENCH_MODE=public` 后通过TypeScript和Vite构建，prebuild专题与6个Group MOD快照检查通过；专题chunk775.58kB，保留500kB警告 |
+| `node scripts/verify-distributed-parallel-browser.mjs` | Chrome 145，在生产构建的仓库子路径预览通过：1440×1000遍历9张卡片直达/刷新和来源链接、筛选/空结果、历史导航、焦点/Tab及全局搜索；390×844检查导引、问题导航及空PCP查询卡片详情。未在窄屏遍历全部卡片；无页面异常或横向溢出 |
+| 日报索引故障回归 | 新浏览器上下文拦截 `flow-index.json` 返回503，本地SGLang结果仍可见且Enter打开对应详情；组件测试另覆盖加载未完成、失败、无匹配及身份去重计数 |
+| DP/EP补充浏览器检查 | 桌面键盘切换热点与窄屏切回均衡通过；相同8个token、共同0–6刻度，热点6/2时慢设备决定6单位、另一设备等待4单位 |
+| `git diff --check` | 通过 |
+
+本轮最终日志位于忽略目录 `.qa/distributed-parallel/preflight-{component-tests,corpus,build,browser}.log`，Vitest结构化结果为 `preflight-vitest.json`，浏览器结果为 `browser-results.json`。可复跑脚本保留在 `scripts/verify-distributed-parallel-browser.mjs`。截图更新在本目录 `verification/`；DP/EP局部截图也在 `.qa/distributed-parallel/dp-ep-{desktop,narrow}.png`。补充内容没有真实GPU/NPU复验；AlpaServe、SGLang报告的结果是来源证据。附件没有给出“七问法”完整定义，该格式细节仍按维护说明明确标为待对齐。
+
+**计数更正：** 前一轮报告的10文件/242项含 `.qa/pcheck` 临时补丁校验副本的5个旧测试文件，不能当作当前源码独立测试总数。本次通过 `vitest list --filesOnly` 发现后，使用 `--exclude ".qa/**"` 并核对JSON报告，仅当前6个文件128项。确认临时副本工作树干净且树哈希仍为原补丁演练结果后已清除该副本，保存的补丁和记录不受影响；随后无exclude的文件枚举也只剩当前6个文件。前一轮测试没有因此新增失败，但总数以128项为准。
+
+当前源码定向测试的完整命令（Node22，与CI同主版本）：
+
+```sh
+npx --yes --package=node@22 node node_modules/vitest/vitest.mjs run src/pages/distributed-parallel.test.tsx src/pages/aclgraph-analysis.test.tsx src/pages/topic-directory.test.tsx src/shell/CommandSearchModal.test.tsx src/shell/CommandSearchModal.interaction.test.tsx src/pages/inference-diagnosis.test.tsx --exclude ".qa/**"
+node --test scripts/tests/community-corpus.node.mjs
+```
+
+源码测试分布：ACL Graph 83、全局搜索16、索引部分可用交互5、专题目录6、新专题8、推理优化定位10。六项合计128；索引脚本另计19。
+
+本轮没有重复运行所有无关测试，下面保留首次实现时已执行的完整检查和环境限制。不能把上面的定向通过解读成最新main全套测试全绿。旧 `.qa/issue-138-delivery/` 补丁已标注为历史版本，不包含本轮补充。
+
+## 首次实现的历史验证记录
+
 日期：2026-12-02。开发分支：`codex/distributed-parallel-optimization`。开工时远端 main 为 `0feae139fe68598389da1b0ad446e284b5d8fe72`，工作树干净；提交前远端更新，已无冲突 rebase 到 `09c1bb2624d8d374a3479198557dd6979b8e4e0b`。本次只交付可评审分支，不合并或部署。
 
 ## 交付与证据范围

@@ -13,6 +13,42 @@ export function illustrativeStep(compute: number, devices: number, communication
   return { local, hidden, total: local + communication - hidden };
 }
 
+function ExpertParallelExample() {
+  const [distribution, setDistribution] = useState("balanced");
+  const counts = distribution === "balanced" ? [4, 4] : [6, 2];
+  const duration = Math.max(...counts);
+  return <figure className="parallel-ep-example">
+    <h3>EP · 把 token 送到对应专家</h3>
+    <p>专家权重分布在不同设备上。路由器为 token 选择专家，设备交换 token，专家计算后再将结果送回原位置；多专家路由还需按权重合并结果。</p>
+    <label className="parallel-ep-control">教学路由分布
+      <select value={distribution} onChange={event => setDistribution(event.target.value)}>
+        <option value="balanced">均衡 · 两个专家各接收 4 token</option>
+        <option value="hotspot">热点 · 专家 A 接收 6，专家 B 接收 2</option>
+      </select>
+    </label>
+    <div className="parallel-ep-flow" role="img" aria-label={`专家并行教学图：8个token经过路由分派到两张卡，卡A上的专家A处理${counts[0]}个，卡B上的专家B处理${counts[1]}个，然后结果返回原token位置。本例每个token只选一个专家。`}>
+      <div className="parallel-flow-step"><strong>① 路由与分派</strong><span>8 个 token · 每个只选 1 个专家</span><small>根据目的设备发送 token</small></div>
+      <b className="parallel-flow-arrow" aria-hidden="true">↓ dispatch</b>
+      <strong className="parallel-expert-stage">② 专家计算</strong>
+      <div className="parallel-expert-ranks">{counts.map((count, index) => <div key={index}>
+        <strong>卡 {index === 0 ? "A" : "B"} · 专家 {index === 0 ? "A" : "B"}</strong>
+        <span>{count} 个 token → 专家计算</span>
+      </div>)}</div>
+      <b className="parallel-flow-arrow" aria-hidden="true">↓ combine</b>
+      <div className="parallel-flow-step"><strong>③ 返回与还原</strong><span>恢复 token 原位置，进入后续计算</span><small>需要的专家结果齐备后才能继续</small></div>
+    </div>
+    <p className="parallel-expert-scale">共同刻度：0–6 个时间单位；条带之外的空白不计入本组耗时。</p>
+    <div className="parallel-expert-timing" role="img" aria-label={`忽略通信的专家计算时间线：卡A计算${counts[0]}单位并等待${duration-counts[0]}单位；卡B计算${counts[1]}单位并等待${duration-counts[1]}单位；整组在${duration}单位后齐备。`}>
+      {counts.map((count, index) => <div className="parallel-expert-time-row" key={index}>
+        <strong>卡 {index === 0 ? "A" : "B"}</strong>
+        <div className="parallel-expert-time-track"><span className="parallel-compute" style={{ flex: count }}>计算 {count}</span>{duration > count && <span className="parallel-expert-wait" style={{ flex: duration-count }}>等待 {duration-count}</span>}{duration < 6 && <i style={{ flex: 6-duration }} />}</div>
+      </div>)}
+    </div>
+    <p className="parallel-ep-result" aria-live="polite">本例专家结果在 {duration} 个时间单位后齐备；卡 B 等待 {duration - counts[1]} 个单位。</p>
+    <figcaption>原创教学假设：8 token、2 卡、每卡 1 专家、top-1 路由；每个 token 计算固定为 1 单位，两卡同时开始，忽略通信与启动开销。实际专家批处理并非线性耗时，多专家选择、共享专家和不同算子也会改变工作量。此图不能预测 EP 的实测加速比。</figcaption>
+  </figure>;
+}
+
 function Timeline() {
   const [phase, setPhase] = useState("prefill");
   const [network, setNetwork] = useState("fast");
@@ -40,16 +76,34 @@ function Timeline() {
 
 export default function DistributedParallelGuide() {
   return <article className="parallel-guide">
-    <div className="parallel-intro"><p className="parallel-kicker">ONE MODEL · MULTIPLE DEVICES</p><h2>一份模型，为什么需要多张卡协作？</h2><p>一张卡装不下，或者一次执行太慢时，我们会尝试把模型和状态分开。下一步的问题是：谁计算哪一部分、谁持有哪段 KV、结果又在哪里汇合？设备增加，数据交换与等待也随之出现。</p><p className="parallel-scope">首期聚焦大模型推理内部的跨卡、跨节点执行。先建立切分与通信的直觉，再按四个问题阅读论文与工程修复。</p></div>
+    <div className="parallel-intro"><p className="parallel-kicker">ONE MODEL · MULTIPLE DEVICES</p><h2>一份模型，为什么需要多张卡协作？</h2><p>一张卡装不下，或者一次执行太慢时，我们会尝试把模型和状态分开。下一步的问题是：谁计算哪一部分、谁持有哪段 KV、结果又在哪里汇合？设备增加，数据交换与等待也随之出现。</p><p className="parallel-scope">首期聚焦大模型推理的跨卡、跨节点执行。先理解 DP、TP、PP、EP、CP 各自划分什么、如何协作，再按具体问题阅读论文与工程修复。</p></div>
     <nav className="parallel-guide-nav" aria-label="导引章节">{sections.map(([id, label]) => <button key={id} type="button" onClick={() => { const target = document.getElementById(`parallel-${id}`); target?.focus({ preventScroll: true }); target?.scrollIntoView({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); }}>{label}</button>)}</nav>
 
-    <section aria-labelledby="parallel-split"><h2 id="parallel-split" tabIndex={-1}>01 · 先看切分对象</h2><p>用一个只有四层的假想 Transformer 看三种切法。图中每个格子代表工作或状态的归属，不代表真实张量形状与耗时。</p>
+    <section aria-labelledby="parallel-split"><h2 id="parallel-split" tabIndex={-1}>01 · 先看切分对象</h2><p>先用一个只有四层的假想 Transformer 看 TP、PP、CP 三种切法，再看 DP 如何分配请求、EP 如何分配专家工作。图中每个格子代表工作或状态的归属，不代表真实张量形状与耗时。</p>
       <div className="parallel-split-grid">
         <figure><h3>TP · 同层张量切分</h3><div className="parallel-matrix" role="img" aria-label="张量并行示意：四层各分为A卡和B卡两片，每层可能需要合并分片结果">{[1,2,3,4].map(layer => <div key={layer}><span>L{layer} · A 片</span><span>L{layer} · B 片</span></div>)}</div><figcaption>每张卡参与每一层。减少单卡权重和计算量，同时引入层内集合通信；具体通信由切分维度决定。</figcaption></figure>
         <figure><h3>PP · 按模型层切分</h3><div className="parallel-pipeline" role="img" aria-label="流水线并行示意：A卡处理第1至2层，再把激活传给处理第3至4层的B卡"><span>A 卡 · L1 → L2</span><b>↓ 激活传输</b><span>B 卡 · L3 → L4</span></div><figcaption>每张卡持有部分层。微批按序通过各阶段；不同微批可同时处在不同阶段。</figcaption></figure>
         <figure><h3>CP · 按上下文切分</h3><div className="parallel-context" role="img" aria-label="上下文并行示意：A卡持有token1至4，B卡持有token5至8，注意力跨分片依赖需要交换数据"><span>A 卡 · token 1–4</span><span>B 卡 · token 5–8</span><b>↔ 注意力跨分片依赖</b></div><figcaption>沿 token 维分担查询计算或 KV 状态。必须处理因果遮罩、跨片注意力和输出还原。</figcaption></figure>
       </div>
-      <p>DP 通常复制模型来处理不同请求；EP 把专家分布到设备，并通过路由交换 token。它们与 TP/PP/CP 可以组合，但 DP 不自动降低单请求模型容量，EP 的热点和 EPLB 由 MoE 专题讨论。</p>
+      <div className="parallel-cooperation-grid">
+        <figure className="parallel-dp-example"><h3>DP · 把请求分给模型副本</h3><p>用相同权重建立多个副本，不同副本处理不同请求。在这个最小示例中，每张卡都能容纳完整模型；副本之间无需为这两个独立请求合并逐层激活。</p>
+          <div className="parallel-dp-flow" role="img" aria-label="数据并行教学图：请求甲发给卡A的完整模型副本，请求乙发给卡B的相同模型副本；两张卡各自生成答案，分别返回对应请求。每个副本包含第1至4层。">
+            <div className="parallel-flow-step"><strong>独立请求分配</strong><span>请求甲、请求乙</span></div>
+            <b className="parallel-flow-arrow" aria-hidden="true">↓ 分到不同副本</b>
+            <div className="parallel-replica-lanes">{["甲", "乙"].map((request, index) => <div key={request}>
+              <strong>请求{request}</strong><span aria-hidden="true">↓</span><div><b>卡 {index === 0 ? "A" : "B"}</b><span>完整模型副本</span><small>L1 → L2 → L3 → L4</small></div><span aria-hidden="true">↓</span><strong>答案{request}</strong>
+            </div>)}</div>
+          </div>
+          <figcaption>DP 增加可同时处理请求的副本数，不会仅凭复制模型就降低单请求的模型容量需求或执行时间。请求分布、缓存与排队会影响总吞吐；每个副本内部仍可组合 TP、PP 或 CP。</figcaption>
+          <p><Link to="/topics/distributed-inference-control-plane">跨实例路由、KV 驻留与实例池管理</Link>由控制面专题展开，这里只说明 DP 的执行单位。</p>
+        </figure>
+        <ExpertParallelExample />
+      </div>
+      <div className="parallel-ep-boundary"><h3>专家热点：先分清在哪一段等待</h3><dl>
+        <div><dt>计算不均</dt><dd>选中某个专家的 token 更多，持有该专家的 rank 可能更晚完成。等待它的设备即使算力空闲，也不能提前使用缺失结果；相同专家数不等于相同负载。</dd></div>
+        <div><dt>数据交换</dt><dd>分派和返回需要跨设备交换 token，通常涉及 All-to-All 或专门通信路径。消息大小、目的分布和链路拥塞都会影响传输，不能从 token 数直接推断通信耗时。</dd></div>
+        <div><dt>结果依赖与同步</dt><dd>局部计算完成不等于下游所需结果已齐备。通信与计算可按条件重叠，但必须保持路由、合并与跨 rank 协议一致；测量时要区分计算、传输和依赖等待。</dd></div>
+      </dl><p>本专题解释专家工作如何映射到设备，以及热点怎样影响并行组推进。具体专家重排、复制与 EPLB 策略关联 <a href="https://github.com/intellistream/auto-research-report-website/issues/96" target="_blank" rel="noreferrer">MoE 专题 #96</a> / <a href="https://github.com/intellistream/auto-research-report-website/issues/120" target="_blank" rel="noreferrer">#120</a>；是否值得搬运专家，还需把权重迁移和同步成本计入。<Link to={`${path}?view=analysis&problem=p5`}>深入：专家热点与跨 rank 等待</Link>。</p></div>
       <p><strong>术语要落到实现。</strong>Megatron 训练论文的 sequence parallel 会把 LayerNorm、Dropout 等非 TP 区域的激活沿序列维切分；LoongServe 的 ESP 则面向服务中的注意力序列分片及动态并行度。不能仅凭 SP/CP 缩写判断通信和 KV 布局；本专题以各来源自己的定义为准。</p>
     </section>
 
@@ -69,6 +123,6 @@ export default function DistributedParallelGuide() {
       <div className="parallel-edge"><h3>一个小请求，暴露大并行度的边界</h3><p>假设 3 个有效查询被交给 4 个 rank，某个 rank 可能获得 0 个查询。它不能把“没有本地计算”误认为“不再参与必要通信”，即使张量保留 padding，也要依据实际有效查询数判断算子能否分派。尾块还要恢复原 token 顺序，并让遮罩、索引与缓冲预留一致。</p><p>这是正确性示意，不是 #23597 的完整实现。<Link to={`${path}?view=analysis&problem=p4`}>逐项核对 ShardQ、PCP 尾块与空查询修复</Link>。</p></div>
     </section>
 
-    <section className="parallel-reading"><h2>带着同一组条件比较结果</h2><p>记录模型与精度、硬件互连、TP/PP/CP、输入输出长度、批量/并发和基线；分别比较 TTFT、每 token 延迟与吞吐，并观察峰值显存及各 rank 等待。来源中的“最高加速”只对应其试验范围；本专题没有执行 GPU/NPU 复验。</p><nav aria-label="相邻专题"><Link to="/topics/inference-diagnosis">推理优化定位</Link><Link to="/topics/distributed-inference-control-plane">分布式推理控制面</Link><Link to="/topics/aclgraph?view=analysis&problem=p4">ACL Graph：图执行与多卡一致性</Link><a href="https://github.com/intellistream/auto-research-report-website/issues/99" target="_blank" rel="noreferrer">#99 流水线执行重排</a></nav><p>单卡算子、请求调度、KV 复用/量化、MoE EPLB 与 SLO 专项优化由相邻专题主讲。本页在执行内部分片与通信处与它们衔接。</p><Link className="parallel-next" to={`${path}?view=analysis`}>进入专题剖析 →</Link></section>
+    <section className="parallel-reading"><h2>带着同一组条件比较结果</h2><p>记录模型与精度、硬件互连、DP/TP/PP/EP/CP 组合、输入输出长度、批量/并发和基线；MoE 还需记录专家路由分布。分别比较 TTFT、每 token 延迟与吞吐，并观察峰值显存及各 rank 的计算、通信和等待。来源中的“最高加速”只对应其试验范围；本专题没有执行 GPU/NPU 复验。</p><nav aria-label="相邻专题"><Link to="/topics/inference-diagnosis">推理优化定位</Link><Link to="/topics/distributed-inference-control-plane">分布式推理控制面</Link><Link to="/topics/aclgraph?view=analysis&problem=p4">ACL Graph：图执行与多卡一致性</Link><a href="https://github.com/intellistream/auto-research-report-website/issues/99" target="_blank" rel="noreferrer">#99 流水线执行重排</a></nav><p>单卡算子、请求调度、KV 复用/量化、具体 MoE EPLB 策略与 SLO 专项优化由相邻专题主讲。本页在执行内部分片、专家热点与通信处与它们衔接。</p><Link className="parallel-next" to={`${path}?view=analysis`}>进入专题剖析 →</Link></section>
   </article>;
 }

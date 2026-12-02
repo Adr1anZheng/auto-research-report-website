@@ -23,6 +23,29 @@
 .parallel-matrix span, .parallel-pipeline span, .parallel-context span, .parallel-device-row span { background: #e0efe9; color: #174d40; padding: .4rem; text-align: center; border: 1px solid #9abeb1; border-radius: .3rem; }
 .parallel-matrix span + span, .parallel-context span:nth-child(2), .parallel-pipeline span:last-child { background: #f5e9d9; border-color: #d4b48e; color: #754319; }
 .parallel-pipeline b, .parallel-context b { text-align: center; font-size: .9rem; font-weight: 500; }
+.parallel-cooperation-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); gap: 1rem; margin: 1rem 0; align-items: start; }
+.parallel-cooperation-grid > figure { min-width: 0; padding: 1.2rem; border: 1px solid var(--border-default); border-radius: .6rem; }
+.parallel-cooperation-grid h3 { margin-top: 0; }
+.parallel-flow-step { display: flex; flex-direction: column; align-items: center; padding: .8rem; border: 1px solid var(--border-default); border-radius: .3rem; background: var(--bg-subtle); text-align: center; }
+.parallel-flow-step small { color: var(--ink-secondary); }
+.parallel-flow-arrow { display: block; margin: .5rem 0; text-align: center; color: var(--brand-primary); font-size: .9rem; font-weight: 600; }
+.parallel-replica-lanes, .parallel-expert-ranks { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+.parallel-replica-lanes > div { display: flex; flex-direction: column; align-items: stretch; text-align: center; }
+.parallel-replica-lanes > div > div, .parallel-expert-ranks > div { display: flex; flex-direction: column; justify-content: center; padding: .7rem .4rem; background: #e0efe9; color: #174d40; border: 1px solid #9abeb1; border-radius: .3rem; }
+.parallel-replica-lanes > div:last-child > div, .parallel-expert-ranks > div:last-child { background: #f5e9d9; color: #754319; border-color: #d4b48e; }
+.parallel-ep-control { display: block; margin: 1rem 0; font-weight: 600; }
+.parallel-ep-control select { display: block; width: 100%; max-width: 100%; min-height: 44px; margin-top: .4rem; padding: .4rem; border: 1px solid var(--border-default); border-radius: .3rem; background: var(--bg-surface); color: inherit; font: inherit; }
+.parallel-expert-stage { display: block; margin: .5rem 0; text-align: center; }
+.parallel-expert-scale { color: var(--ink-secondary); font-size: .85rem; }
+.parallel-expert-time-row { display: grid; grid-template-columns: 2.5rem minmax(0,1fr); align-items: center; gap: .5rem; margin: .4rem 0; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.parallel-expert-time-track { display: flex; min-height: 2rem; }
+.parallel-expert-time-track > span { display: grid; place-items: center; min-width: 0; text-align: center; }
+.parallel-expert-wait { color: var(--ink-secondary); border: 1px dashed var(--border-default); background: var(--bg-subtle); }
+.parallel-ep-result { font-weight: 600; }
+.parallel-ep-boundary { padding: 1rem 1.2rem; border-left: 3px solid var(--brand-primary); background: var(--bg-subtle); }
+.parallel-ep-boundary dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1rem; }
+.parallel-ep-boundary dt { font-weight: 700; }
+.parallel-ep-boundary dd { margin: .5rem 0; }
 .parallel-topology { padding: 1.5rem; background: var(--bg-subtle); border: 1px solid var(--border-default); border-radius: .7rem; }
 .parallel-nodes { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 1rem; align-items: center; }
 .parallel-nodes > div { padding: 1rem; background: var(--bg-surface); border: 1px dashed var(--brand-primary); border-radius: .5rem; text-align: center; }
@@ -57,5 +80,5 @@
 .parallel-reading nav a { padding: .4rem .7rem; border: 1px solid var(--border-default); border-radius: .3rem; }
 .parallel-next { display: inline-flex; padding: .6rem 0; font-weight: 700; }
 .parallel-related { line-height: 1.9; overflow-wrap: anywhere; }
-@media (max-width: 760px) { .parallel-split-grid, .parallel-controls, .parallel-collectives dl { grid-template-columns: 1fr; } .parallel-nodes { grid-template-columns: 1fr; } .parallel-node-link { transform: none; } .parallel-matrix, .parallel-pipeline, .parallel-context { min-height: 9rem; } }
+@media (max-width: 760px) { .parallel-split-grid, .parallel-cooperation-grid, .parallel-ep-boundary dl, .parallel-controls, .parallel-collectives dl { grid-template-columns: 1fr; } .parallel-nodes { grid-template-columns: 1fr; } .parallel-node-link { transform: none; } .parallel-matrix, .parallel-pipeline, .parallel-context { min-height: 9rem; } }
 @media (max-width: 480px) { .parallel-time-row { grid-template-columns: 4.5rem minmax(0,1fr); gap: .5rem; } .parallel-time-row strong { grid-column: 2; } .parallel-pp-row { grid-template-columns: 4rem repeat(4,minmax(0,1fr)); font-size: .85rem; } }
