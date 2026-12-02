@@ -16,8 +16,8 @@ function render(url: string) {
 
 describe("SLO execution topic", () => {
   it("registers the guide and analysis after the established topics", () => {
-    expect(index.topics.map(row => row.id).slice(0, 4)).toEqual([
-      "aclgraph", "speculative-decoding", "distributed-inference-control-plane", id,
+    expect(index.topics.map(row => row.id).slice(0, 5)).toEqual([
+      "aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", id,
     ]);
     const stats = getAclGraphAnalysisStats(loadProblems([material]));
     expect(index.topics.find(row => row.id === id)?.counts).toMatchObject({

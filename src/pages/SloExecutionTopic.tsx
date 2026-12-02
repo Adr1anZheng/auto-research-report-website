@@ -14,7 +14,7 @@ const problems = loadProblems([material]);
 const stats = getAclGraphAnalysisStats(problems);
 const sections = [{ label: "导引", search: "" }, { label: "专题剖析", search: "view=analysis" }];
 const editorial = {
-  heading: "执行中的哪一段时间，让请求错过了时限？",
+  title: "执行中的哪一段时间，让请求错过了时限？",
   background: "背景与场景", progress: "现有工作与进展", opportunity: "研究机会",
 };
 
@@ -42,7 +42,7 @@ export default function SloExecutionTopic({ topic }: { topic: Topic }) {
       label, to: { pathname: `/topics/${topic.id}`, search },
       current: Boolean(search) === (section === "analysis") ? "page" : undefined,
     }))}>
-    {section === "analysis" ? <AclGraphAnalysis problems={problems} editorial={editorial}
-      renderProblemDetail={problem => <SloProblemEvidence id={problem.id} />} /> : <SloExecutionGuide problems={problems} />}
+    {section === "analysis" ? <AclGraphAnalysis problems={problems} copy={editorial}
+      renderRelatedEvidence={problem => <SloProblemEvidence id={problem.id} />} /> : <SloExecutionGuide problems={problems} />}
   </TopicDetailLayout>;
 }

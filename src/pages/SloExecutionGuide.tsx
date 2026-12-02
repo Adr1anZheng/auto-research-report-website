@@ -103,7 +103,7 @@ export default function SloExecutionGuide({ problems }: { problems: readonly Acl
       </details>)}</div>
     </section>
     <section><h2>相邻专题</h2>
-      <p>批次形成之前，<a href={issue+"132"}>请求调度 #132</a>讨论选哪些请求。进入执行后，可用<a href={issue+"118"}>推理优化定位 #118</a>找到慢的一步，再到<a href={issue+"119"}>算子优化 #119</a>核查单个算子的实现。</p>
+      <p>批次形成之前，<a href={issue+"132"}>请求调度 #132</a>讨论选哪些请求。进入执行后，可用<Link to="/topics/inference-diagnosis">推理优化定位</Link>找到慢的一步，再到<a href={issue+"119"}>算子优化 #119</a>核查单个算子的实现。</p>
       <p>继续追查容量，可看<a href={issue+"128"}>KV 复用 #128</a>和<a href={issue+"130"}>KV 量化 #130</a>；需要区分填充热点和真实路由不均时，可看<a href={issue+"120"}>MoE 专家并行与负载均衡 #120</a>。</p>
       <p><Link to="/topics/aclgraph">ACL Graph</Link>解释如何捕获和重放固定形状。<Link to="/topics/distributed-inference-control-plane">分布式推理控制平面</Link>收录了 P/D 分离中的 KV 交接，也可读 <a href="https://docs.vllm.ai/en/v0.31.0/features/disagg_prefill/">vLLM 的 P/D 分离说明</a>。一次验证可产生多个 token 时，步时与输出间隔的关系见<Link to="/topics/speculative-decoding">投机解码</Link>。</p>
     </section>

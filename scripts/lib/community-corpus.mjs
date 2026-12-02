@@ -324,9 +324,9 @@ function topicProjector(documents, notes) {
   for (const doc of documents) {
     const start = records.length, data = doc.data, adapter = doc.source.adapter;
     const ignored = {};
-    if (adapter === "aclgraph_analysis" || adapter === "problem_cards") {
-      const topicId = adapter === "aclgraph_analysis" ? "aclgraph" : doc.source.topicId;
-      check(typeof topicId === "string" && /^[a-z0-9-]+$/.test(topicId), "Invalid analysis topic ID");
+    if (adapter === "aclgraph_analysis") {
+      const topicId = doc.source.topicId || "aclgraph";
+      check(/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(topicId), "Invalid analysis topic ID: " + topicId);
       check(Array.isArray(data), "Expected ACL Graph analysis problem array: " + doc.source.path);
       data.forEach((problem, pi) => {
         if (problem.papers?.length) ignored.paper = (ignored.paper || 0) + problem.papers.length;
