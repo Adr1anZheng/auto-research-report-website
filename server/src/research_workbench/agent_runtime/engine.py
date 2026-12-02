@@ -14,6 +14,7 @@ import hashlib
 import inspect
 import ipaddress
 import json
+import math
 import re
 import secrets
 from dataclasses import asdict, dataclass, field
@@ -44,6 +45,8 @@ from ..retrieval.tree_builder import (
     estimate_tokens,
 )
 from .ledger import AgentLedgerManager, integer
+from .reference_contract import ReferenceResolver, clean_string
+from .session_service import SessionService, session_payload
 from .sse import (
     CONTENT_EVENTS,
     DEFAULT_SETTINGS,
@@ -56,6 +59,7 @@ from .sse import (
     json_line,
     safe_error_payload,
     split_message_delta_chunks,
+    utc_iso,
 )
 
 _FORBIDDEN_ARGUMENTS = frozenset(
@@ -352,7 +356,26 @@ class SkillRuntime:
                 SkillSpec(
                     "report_section_reader",
                     self.report_section_reader,
-                    frozenset({"resourceId", "sectionId", "offset", "limit"}),
+                    frozenset({"resourceId", "sectionId", "jsonPointer", "offset", "limit"}),
+                ),
+                SkillSpec(
+                    "decompose_report",
+                    self.decompose_report,
+                    frozenset(
+                        {
+                            "reportId",
+                            "resourceId",
+                            "reportVersion",
+                            "jsonPointer",
+                            "offset",
+                            "limit",
+                        }
+                    ),
+                ),
+                SkillSpec(
+                    "compare_reports",
+                    self.compare_reports,
+                    frozenset({"reportIds", "resourceIds", "focus", "offset", "limit"}),
                 ),
                 SkillSpec("note_lookup", self.note_lookup, frozenset({"query", "noteId"})),
                 SkillSpec("public_daily_search", self.public_daily_search, frozenset({"query"})),
@@ -422,7 +445,12 @@ class SkillRuntime:
                     (json_line(output.data), json_line(sorted(refs)), context.call_id),
                 )
         self.service.track_sources(state, refs, output.retained_source_ids)
-        if draft:
+        project_required = draft and output.data.get("status") == "project_required"
+        if project_required:
+            await self.service.emit(
+                state, "tool.called", dict(callId=context.call_id, tool=name, status="started")
+            )
+        elif draft:
             await self.service.emit(
                 state,
                 "tool.called",
@@ -448,7 +476,7 @@ class SkillRuntime:
             "tool.result",
             dict(
                 callId=context.call_id,
-                status="pending_confirmation" if draft else "completed",
+                status="pending_confirmation" if draft and not project_required else "completed",
                 result=output.data,
                 sourceArchived=archived or output.source_archived,
             ),
@@ -458,7 +486,7 @@ class SkillRuntime:
         return output
 
     def settings(self, context):
-        session = self.service.session(context.owner_user_id, context.session_id)
+        session = self.service.live_session(context.owner_user_id, context.session_id)
         study = session["study_id"]
         if study:
             return self.service.project_settings(context.owner_user_id, study)
@@ -466,6 +494,11 @@ class SkillRuntime:
 
     def authorize_node(self, context, db, row):
         """One policy for every reader and citation, including linked identities."""
+        if db.execute(
+            "SELECT 1 FROM kb_tombstones WHERE source_id IN (?,?) AND permanently_blocked=1",
+            (row["node_id"], "node:" + row["node_id"]),
+        ).fetchone():
+            raise fail("stream_resume_unavailable")
         refs = {row["source_id"]} | {
             r[0]
             for r in db.execute(
@@ -532,7 +565,9 @@ class SkillRuntime:
                 if not accepted:
                     clipped = dict(item)
                     text_keys = [
-                        k for k in ("text", "note_markdown", "highlight_text") if k in clipped
+                        k
+                        for k in ("text", "excerpt", "note_markdown", "highlight_text")
+                        if k in clipped
                     ]
                     originals = {k: clipped[k] for k in text_keys}
                     low, high = 0, max((len(v) for v in originals.values()), default=0)
@@ -593,6 +628,25 @@ class SkillRuntime:
                     continue
                 authorized.add(key)
 
+                paths = {}
+                authorized_rows = {row["id"]: row for row, _, _ in eligible}
+                for row in db.execute(
+                    "SELECT * FROM kb_nodes WHERE source_id=? ORDER BY level,id", (key,)
+                ):
+                    try:
+                        self.authorize_node(context, db, row)
+                    except AgentRuntimeError:
+                        continue
+                    authorized_rows[row["id"]] = row
+                for row, _, _ in eligible:
+                    titles, ancestor, seen = [], row, set()
+                    while ancestor is not None and ancestor["id"] not in seen:
+                        seen.add(ancestor["id"])
+                        if ancestor["level"] > 0 and ancestor["title"]:
+                            titles.append(ancestor["title"])
+                        ancestor = authorized_rows.get(ancestor["parent_id"])
+                    paths[row["node_id"]] = " > ".join(reversed(titles)) or key
+
                 def node(
                     identity,
                     parent,
@@ -622,7 +676,15 @@ class SkillRuntime:
                         tuple(refs),
                         "",
                         estimate_tokens(body),
-                        metadata={"sourceArchived": archived},
+                        metadata={
+                            "sourceArchived": archived,
+                            "sourcePath": paths.get(identity, key),
+                            **(
+                                {"reportId": source["source_id"]}
+                                if source["source_type"] == "report"
+                                else {}
+                            ),
+                        },
                     )
 
                 route, page = f"route:{key}", f"page:{key}"
@@ -649,10 +711,45 @@ class SkillRuntime:
         if not isinstance(query, str) or not query.strip():
             raise fail("invalid_request")
         await context.checkpoint()
+        reports = [
+            chip for chip in context.state.references if chip["kind"] in {"report", "section"}
+        ]
+        if reports:
+            hits, refs, seen = [], set(), set()
+            for chip in reports:
+                resolved = self._reference_report(context, chip)
+                sections, own_refs = self._report_sections(context, resolved, selected=True)
+                refs.update(own_refs)
+                for item in sections:
+                    if not item["excerpt"] or item["nodeId"] in seen:
+                        continue
+                    seen.add(item["nodeId"])
+                    hits.append(
+                        dict(
+                            resourceId=item["nodeId"],
+                            text=item["excerpt"],
+                            sourceId=resolved["source"]["source_key"],
+                            sourceArchived=False,
+                            score=None,
+                            scoreKind="retrieval_relevance",
+                            modelId=None,
+                            sourcePath=item["jsonPointer"],
+                            title=item["title"],
+                            level=item["level"],
+                            reportId=item["reportId"],
+                            jsonPointer=item["jsonPointer"],
+                        )
+                    )
+            data = self.bounded_items("hits", hits, mode="reference")
+            return SkillOutput(
+                data,
+                tuple(sorted(refs)),
+                tuple(dict(resourceId=item["resourceId"]) for item in data["hits"]),
+            )
         tree, policy = self._tree(context)
         state = context.state
         notepad = ConversationalNotepad(clock=self.service.clock)
-        session = self.service.session(context.owner_user_id, context.session_id)
+        session = self.service.live_session(context.owner_user_id, context.session_id)
         try:
             pages = json.loads(session["notepad_json"]).get("pages", [])
             notepad._pages = [NotepadPage(**page) for page in pages[: notepad.max_size]]
@@ -693,15 +790,7 @@ class SkillRuntime:
             source_ids=tuple(page.source_key for page in safe_pages),
             now=self.service.clock(),
         )
-        hits = [
-            dict(
-                resourceId=hit.node_id,
-                text=hit.node.body,
-                sourceId=hit.source_key,
-                sourceArchived=bool(hit.node.metadata.get("sourceArchived")),
-            )
-            for hit in result.hits
-        ]
+        hits = [self._retrieval_hit(hit, tree, result.mode) for hit in result.hits]
         data = self.bounded_items("hits", hits, mode=result.mode)
         selected = {hit["resourceId"] for hit in data["hits"]}
         hit_nodes = [hit.node for hit in result.hits if hit.node_id in selected]
@@ -722,13 +811,292 @@ class SkillRuntime:
             tuple(sorted(hit_refs - hit_excerpts)),
         )
 
-    async def report_section_reader(self, context, resourceId, sectionId=None, offset=0, limit=50):
+    @staticmethod
+    def reference_arguments(tool, arguments, references):
+        arguments = dict(arguments)
+        reports = [chip for chip in references if chip["kind"] in {"report", "section"}]
+        if (
+            tool in {"decompose_report", "report_section_reader"}
+            and reports
+            and not any(key in arguments for key in ("reportId", "resourceId"))
+        ):
+            chip = reports[0]
+            if tool == "report_section_reader":
+                arguments.update(resourceId=chip["reportId"])
+                arguments.update(
+                    {"jsonPointer": chip["jsonPointer"]}
+                    if "jsonPointer" in chip
+                    else {"sectionId": chip["nodeId"]}
+                )
+            else:
+                arguments.update(
+                    resourceId=chip["reportId"] if "jsonPointer" in chip else chip["nodeId"],
+                    reportVersion=chip["reportVersion"],
+                )
+                if "jsonPointer" in chip:
+                    arguments["jsonPointer"] = chip["jsonPointer"]
+        elif tool == "compare_reports" and not any(
+            key in arguments for key in ("reportIds", "resourceIds")
+        ):
+            arguments["reportIds"] = list(dict.fromkeys(chip["reportId"] for chip in reports))
+        elif tool == "note_lookup" and "noteId" not in arguments:
+            notes = [chip for chip in references if chip["kind"] == "note"]
+            if notes:
+                arguments["noteId"] = notes[0]["noteId"]
+        return arguments
+
+    def _reference_report(self, context, chip):
+        return self.service.references.report(
+            context.owner_user_id,
+            report_id=chip["reportId"],
+            version=chip["reportVersion"],
+            json_pointer=chip.get("jsonPointer"),
+            node_id=chip["nodeId"] if "jsonPointer" not in chip else None,
+            context=context,
+        )
+
+    @staticmethod
+    def _page_arguments(offset, limit):
+        if (
+            type(offset) is not int
+            or not 0 <= offset <= 1_000_000
+            or type(limit) is not int
+            or not 1 <= limit <= 50
+        ):
+            raise fail("invalid_request")
+
+    def _report_sections(self, context, resolved, *, selected=False):
+        rows = resolved["nodes"]
+        if selected:
+            wanted = {row["id"] for row in resolved["selected"]}
+            for row in rows:
+                if row["parent_id"] in wanted:
+                    wanted.add(row["id"])
+            rows = [row for row in rows if row["id"] in wanted]
+        sections, refs = [], set()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            for row in rows:
+                row = db.execute(
+                    "SELECT * FROM kb_nodes WHERE node_id=? AND source_id=?",
+                    (row["node_id"], resolved["source"]["source_key"]),
+                ).fetchone()
+                if row is None:
+                    continue
+                try:
+                    own_refs, _ = self.authorize_node(context, db, row)
+                except AgentRuntimeError:
+                    continue
+                refs.update(own_refs)
+                node = resolved["metadata"].get(row["node_id"])
+                sections.append(
+                    dict(
+                        nodeId=row["node_id"],
+                        level=row["level"],
+                        kind=row["kind"],
+                        title=row["title"][:500],
+                        jsonPointer=node.source_path if node else None,
+                        excerpt=row["body"],
+                        reportId=resolved["report"]["report_id"],
+                    )
+                )
+        self.service.track_sources(context.state, refs)
+        self.service.verify_sources(context.state, refs)
+        return sections, refs
+
+    async def decompose_report(
+        self,
+        context,
+        reportId=None,
+        resourceId=None,
+        reportVersion=None,
+        jsonPointer=None,
+        offset=0,
+        limit=50,
+    ):
+        if not self.settings(context)["use_reports"]:
+            raise SkillNotAllowedError()
+        self._page_arguments(offset, limit)
+        await context.checkpoint()
+        resolved = self.service.references.report(
+            context.owner_user_id,
+            report_id=reportId,
+            resource_id=resourceId,
+            version=reportVersion,
+            json_pointer=jsonPointer,
+            context=context,
+        )
+        sections, refs = self._report_sections(context, resolved, selected=True)
+        data = self.bounded_items(
+            "sections",
+            sections,
+            offset=offset,
+            limit=limit,
+            reportId=resolved["report"]["report_id"],
+            title=resolved["nodes"][0]["title"][:500],
+        )
+        data["hasMore"] = data["nextOffset"] is not None
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=item["nodeId"]) for item in data["sections"]),
+        )
+
+    async def compare_reports(
+        self, context, reportIds=None, resourceIds=None, focus="", offset=0, limit=50
+    ):
+        if not self.settings(context)["use_reports"]:
+            raise SkillNotAllowedError()
+        self._page_arguments(offset, limit)
+        clean_string(focus, 2000, empty=True)
+        if reportIds is not None and resourceIds is not None:
+            raise fail("invalid_request")
+        identities = reportIds if reportIds is not None else resourceIds
+        if (
+            type(identities) is not list
+            or not 2 <= len(identities) <= 5
+            or any(not isinstance(x, str) for x in identities)
+            or len(set(identities)) != len(identities)
+        ):
+            raise fail("invalid_request")
+        await context.checkpoint()
+        reports, comparisons, refs, themes = [], [], set(), []
+        for identity in identities:
+            resolved = self.service.references.report(
+                context.owner_user_id,
+                context=context,
+                **({"report_id": identity} if reportIds is not None else {"resource_id": identity}),
+            )
+            report_id = resolved["report"]["report_id"]
+            if any(item["reportId"] == report_id for item in reports):
+                raise fail("invalid_request")
+            chips = [chip for chip in context.state.references if chip.get("reportId") == report_id]
+            if chips:
+                sections, own_refs, seen = [], set(), set()
+                for chip in chips:
+                    selected, selected_refs = self._report_sections(
+                        context, self._reference_report(context, chip), selected=True
+                    )
+                    own_refs.update(selected_refs)
+                    for item in selected:
+                        if item["nodeId"] not in seen:
+                            sections.append(item)
+                            seen.add(item["nodeId"])
+            else:
+                sections, own_refs = self._report_sections(context, resolved)
+            refs.update(own_refs)
+            reports.append(
+                dict(
+                    reportId=report_id,
+                    title=resolved["nodes"][0]["title"][:500],
+                    reportVersion=resolved["report"]["report_version"],
+                )
+            )
+            comparisons.extend(sections)
+            themes.append(
+                {item["title"][:80] for item in sections if item["level"] == 2 and item["title"]}
+            )
+        shared = set.intersection(*themes)
+        data = self.bounded_items(
+            "comparisons",
+            comparisons,
+            offset=offset,
+            limit=limit,
+            reports=reports,
+            focus=focus,
+            sharedThemes=sorted(shared)[:5],
+            uniqueThemes=[
+                dict(
+                    reportId=report["reportId"],
+                    themes=sorted(
+                        own
+                        - set.union(*(other for index, other in enumerate(themes) if index != i))
+                    )[:5],
+                )
+                for i, (report, own) in enumerate(zip(reports, themes, strict=True))
+            ],
+        )
+        data["hasMore"] = data["nextOffset"] is not None
+        self.service.verify_sources(context.state, refs)
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=item["nodeId"]) for item in data["comparisons"]),
+        )
+
+    def _retrieval_hit(self, hit, tree, mode):
+        score = next(
+            (
+                value
+                for value in (hit.choice_probability, hit.binary_score, hit.bm25_score)
+                if value is not None
+            ),
+            None,
+        )
+        try:
+            score = float(score) if score is not None and math.isfinite(float(score)) else None
+            if score is not None and hit.choice_probability is None and hit.binary_score is None:
+                score = round(score, 6)
+        except (ValueError, TypeError, OverflowError):
+            score = None
+        model = "fts5_local" if mode == "fts5_fallback" else None
+        if mode == "decision_rag":
+            client = self.service.systemone_client
+            for obj in (client, getattr(client, "config", None)):
+                for key in ("model", "noul_model", "choice_model"):
+                    candidate = getattr(obj, key, None)
+                    if isinstance(candidate, str) and 0 < len(candidate) <= 200:
+                        model = candidate
+                        break
+                if model:
+                    break
+        titles, node, seen = [], hit.node, set()
+        while node is not None and node.level > 0 and node.node_id not in seen:
+            seen.add(node.node_id)
+            if node.title:
+                titles.append(node.title)
+            node = tree.by_id.get(node.parent_id)
+        return dict(
+            resourceId=hit.node_id,
+            text=hit.node.body,
+            sourceId=hit.source_key,
+            sourceArchived=bool(hit.node.metadata.get("sourceArchived")),
+            score=score,
+            scoreKind="retrieval_relevance",
+            modelId=model,
+            sourcePath=hit.node.metadata.get("sourcePath")
+            or " > ".join(reversed(titles))
+            or hit.source_key,
+            title=hit.node.title,
+            level=hit.node.level,
+            **{
+                key: hit.node.metadata[key]
+                for key in ("reportId", "sectionId", "jsonPointer")
+                if key in hit.node.metadata
+            },
+        )
+
+    async def report_section_reader(
+        self, context, resourceId, sectionId=None, jsonPointer=None, offset=0, limit=50
+    ):
         if not self.settings(context)["use_reports"]:
             raise SkillNotAllowedError()
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 50:
             raise fail("invalid_request")
         kb, owner = self.service.kb_store, context.owner_user_id
         sections, provenance = [], {}
+        selected = None
+        if jsonPointer is not None:
+            resolved = self.service.references.report(
+                owner,
+                resource_id=resourceId,
+                json_pointer=jsonPointer,
+                node_id=sectionId,
+                context=context,
+            )
+            selected = {row["id"] for row in resolved["selected"]}
+            for row in resolved["nodes"]:
+                if row["parent_id"] in selected:
+                    selected.add(row["id"])
         with kb.connection(owner) as db:
             source = db.execute(
                 "SELECT * FROM kb_sources WHERE source_type='report' AND (source_key=? OR source_id=?)",
@@ -739,10 +1107,19 @@ class SkillRuntime:
             _, source_archived = self.service.journal.verify_sources(
                 owner, (source["source_key"],), excerpt=False, session_id=context.session_id, db=db
             )
+            # Section chips resolve to routing nodes; their paragraphs live below
+            # them. Restrict recursion to this report and authorize every row.
             for row in db.execute(
-                "SELECT * FROM kb_nodes WHERE source_id=? AND (? IS NULL OR node_id=?) ORDER BY id",
-                (source["source_key"], sectionId, sectionId),
+                "WITH RECURSIVE section_nodes(id) AS ("
+                "SELECT id FROM kb_nodes WHERE source_id=? AND (? IS NULL OR node_id=?) "
+                "UNION SELECT n.id FROM kb_nodes n JOIN section_nodes p ON n.parent_id=p.id WHERE n.source_id=?"
+                ") SELECT n.* FROM kb_nodes n JOIN section_nodes s ON n.id=s.id ORDER BY n.id",
+                (source["source_key"], sectionId, sectionId, source["source_key"]),
             ):
+                if selected is not None and row["id"] not in selected:
+                    continue
+                if not row["body"]:
+                    continue
                 try:
                     refs, archived = self.authorize_node(context, db, row)
                 except AgentRuntimeError:
@@ -882,7 +1259,24 @@ class SkillRuntime:
     async def research_query_draft(self, context, query, days, studyId=None, projectId=None):
         if studyId is not None and projectId is not None and studyId != projectId:
             raise fail("invalid_request")
-        project = projectId or studyId
+        project = projectId if projectId is not None else studyId
+        if project is None:
+            project = self.service.live_session(context.owner_user_id, context.session_id)[
+                "study_id"
+            ]
+        if project is None:
+            return SkillOutput(
+                dict(
+                    status="project_required",
+                    code="project_required",
+                    requiresProjectSelection=True,
+                    message="独立会话发起 @研究查询 时必须显式选择目标项目，不会静默归属到任意项目。",
+                    query=query.strip() if isinstance(query, str) else "",
+                    days=days if type(days) is int and days in {7, 30, 90, 180, 365} else 30,
+                )
+            )
+        if not isinstance(project, str):
+            raise fail("invalid_request")
         self.service.project_settings(context.owner_user_id, project)
         if (
             not isinstance(query, str)
@@ -1030,18 +1424,25 @@ class AgentRuntimeService:
             heartbeat_seconds=heartbeat_seconds,
             disconnect_grace_seconds=disconnect_grace_seconds,
         )
+        self.references = ReferenceResolver(self)
+        self.sessions = SessionService(self)
         self.skills = SkillRuntime(self, skill_registry)
         self._closed = False
 
-    def session(self, owner, session_id):
+    def session(self, owner, session_id, *, allow_pending_cleanup=True):
+        # The router uses this owner lookup before DELETE. An unfinished deletion
+        # must pass that preflight; every content/execution consumer uses live_session.
         with self.kb_store.connection(owner) as db:
             row = db.execute(
-                "SELECT * FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
-                (session_id,),
+                "SELECT * FROM agent_sessions WHERE session_id=? AND (deleted_at IS NULL OR (? AND EXISTS (SELECT 1 FROM note_sync_cursors WHERE source_app=?)))",
+                (session_id, allow_pending_cleanup, "@session-v1:delete:" + session_id),
             ).fetchone()
         if row is None:
             raise fail("not_found")
         return dict(row)
+
+    def live_session(self, owner, session_id):
+        return self.session(owner, session_id, allow_pending_cleanup=False)
 
     def project_settings(self, owner, study_id):
         with self.control_store.connection() as db:
@@ -1105,7 +1506,7 @@ class AgentRuntimeService:
 
     def verify_sources(self, state, source_ids, *, excerpt=True, retained_source_ids=None, db=None):
         self.authorize_state(state, write=True)
-        self.session(state.owner_user_id, state.session_id)
+        self.live_session(state.owner_user_id, state.session_id)
         return self.journal.verify_sources(
             state.owner_user_id,
             source_ids,
@@ -1143,7 +1544,7 @@ class AgentRuntimeService:
 
     def state(self, owner, turn_id):
         ledger = self.ledger.turn(turn_id, owner_user_id=owner)
-        session = self.session(owner, ledger["session_id"])
+        session = self.live_session(owner, ledger["session_id"])
         if session["archived_at"] is not None:
             raise fail("stream_resume_unavailable")
         with self.kb_store.connection(owner) as db:
@@ -1196,7 +1597,7 @@ class AgentRuntimeService:
 
     async def turn_status(self, owner, turn_id):
         row = self.ledger.turn(turn_id, owner_user_id=owner)
-        self.session(owner, row["session_id"])
+        self.live_session(owner, row["session_id"])
         with self.kb_store.connection(owner) as db:
             private = db.execute(
                 "SELECT state FROM agent_turns WHERE turn_id=?", (turn_id,)
@@ -1339,13 +1740,56 @@ class AgentRuntimeService:
             query = body["message"]
             tool = body.get("tool", "kb_decision_search")
             arguments = body.get("arguments", {"query": query})
-            if "tool" not in body and query.startswith("@研究查询"):
-                tool = "research_query"
-                arguments = dict(
-                    query=query.removeprefix("@研究查询").strip(),
-                    days=30,
-                    studyId=self.session(state.owner_user_id, state.session_id)["study_id"],
-                )
+            references = self.references.resolve(
+                state.owner_user_id,
+                body.get("references", []),
+                context=SkillContext(self.skills, state),
+                resolved=True,
+            )
+            state.references = references
+            if "tool" not in body:
+                for mention, name in (
+                    ("@研究查询", "research_query"),
+                    ("@拆解报告", "decompose_report"),
+                    ("@跨报告对比", "compare_reports"),
+                    ("@检索笔记", "note_lookup"),
+                ):
+                    if query.startswith(mention):
+                        tool = name
+                        tail = query.removeprefix(mention).strip()
+                        arguments = (
+                            {"query": tail, "days": 30}
+                            if name == "research_query"
+                            else {"query": tail}
+                            if name == "note_lookup"
+                            else {"focus": tail}
+                            if name == "compare_reports"
+                            else {}
+                        )
+                        break
+            arguments = self.skills.reference_arguments(tool, arguments, references)
+            if tool == "kb_decision_search":
+                # Attached private references enter the same lineage fence as retrieved evidence.
+                with self.kb_store.connection(state.owner_user_id) as db:
+                    refs = set()
+                    for chip in references:
+                        if chip["kind"] in {"report", "section", "note"}:
+                            if chip["kind"] == "note":
+                                refs.add("note:" + chip["noteId"])
+                            else:
+                                for node_id in chip["nodeIds"]:
+                                    row = db.execute(
+                                        "SELECT * FROM kb_nodes WHERE node_id=?", (node_id,)
+                                    ).fetchone()
+                                    if row is None:
+                                        raise fail("not_found")
+                                    refs.update(
+                                        self.skills.authorize_node(
+                                            SkillContext(self.skills, state), db, row
+                                        )[0]
+                                    )
+                    self.track_sources(state, refs)
+                    self.verify_sources(state, refs, db=db)
             evidence = await self.skills.call(state, tool, arguments)
             await self.emit(state, "thinking.delta", dict(phase="retrieving", status="completed"))
             context = SkillContext(self.skills, state)
@@ -1356,6 +1800,10 @@ class AgentRuntimeService:
                     if tool in {"research_query", "research_query_draft"}
                     else "No matching evidence was found in the enabled sources."
                 )
+                if evidence.data.get("status") == "project_required":
+                    text = evidence.data["message"]
+                elif tool in {"decompose_report", "compare_reports"}:
+                    text = json_line(evidence.data)
                 answer = dict(text=text, citations=list(evidence.citations))
             else:
                 await context.checkpoint()
@@ -1554,7 +2002,7 @@ class AgentRuntimeService:
                         source_refs=parents,
                         now=self.clock(),
                     )
-                session = self.session(owner, state.session_id)
+                session = self.live_session(owner, state.session_id)
                 identity = kb.propose_memory(
                     owner,
                     state.session_id,
@@ -1621,7 +2069,7 @@ class AgentRuntimeService:
                 # Keep the authoritative messages; do not turn retained summaries or
                 # identity-only evidence into ungraded derived excerpt nodes.
                 return
-            session = self.session(owner, state.session_id)
+            session = self.live_session(owner, state.session_id)
             tree = build_session_tree(
                 dict(
                     session_id=state.session_id,
@@ -1802,7 +2250,7 @@ class AgentRuntimeService:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def session_detail(self, owner, session_id):
-        session = self.session(owner, session_id)
+        session = self.live_session(owner, session_id)
         if session["archived_at"] is not None:
             records = load_cold_session(self.kb_store, owner, session_id, now=self.clock())
             messages = [record["row"] for record in records if record["table"] == "agent_messages"]
@@ -1844,10 +2292,17 @@ class AgentRuntimeService:
                     )
             except AgentRuntimeError:
                 message.update(body="", source_refs_json="[]", source_redacted=True)
-        return dict(
-            sessionId=session_id,
-            title=session["title"],
-            studyId=session["study_id"],
-            memoryMode=session["memory_mode"],
-            messages=messages,
-        )
+        normalized = [
+            dict(
+                messageId=message["message_id"],
+                turnId=message["turn_id"] or "",
+                sessionId=session_id,
+                role=message["role"] if message["role"] != "tool" else "system",
+                body=message["body"],
+                sourceRefs=json.loads(message["source_refs_json"]),
+                createdAt=utc_iso(message["created_at"]),
+                sourceRedacted=bool(message.get("source_redacted", False)),
+            )
+            for message in messages
+        ]
+        return dict(**session_payload(session, len(normalized)), messages=normalized)

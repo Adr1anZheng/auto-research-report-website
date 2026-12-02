@@ -181,9 +181,11 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         )
 
     def _journal_fact(self, conn, kind, object_id, owner, study_id, reason, *, at=None):
-        if conn.execute(
-            "SELECT 1 FROM wb_research_tombstones WHERE kind=? AND object_id=?", (kind, object_id)
-        ).fetchone():
+        existing = conn.execute(
+            "SELECT reason FROM wb_research_tombstones WHERE kind=? AND object_id=?",
+            (kind, object_id),
+        ).fetchone()
+        if existing and (existing["reason"] != "expired" or reason == "expired"):
             return
         if kind == "study":
             children = conn.execute(
@@ -260,9 +262,17 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
 
     def _apply_fact(self, conn, fact):
         validate_fact(fact)
+        prior = conn.execute(
+            "SELECT reason,deleted_at FROM wb_research_tombstones WHERE kind=? AND object_id=?",
+            (fact["kind"], fact["objectId"]),
+        ).fetchone()
+        if prior and prior["reason"] != "expired" and fact["reason"] == "expired":
+            fact = {**fact, "reason": prior["reason"], "at": prior["deleted_at"]}
         self._revoke_delivery(conn, fact)
         conn.execute(
-            "INSERT OR IGNORE INTO wb_research_tombstones VALUES (?,?,?,?,?,?)",
+            "INSERT INTO wb_research_tombstones VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(kind,object_id) DO UPDATE SET reason=excluded.reason,deleted_at=excluded.deleted_at "
+            "WHERE wb_research_tombstones.reason='expired' AND excluded.reason!='expired'",
             (
                 fact["kind"],
                 fact["objectId"],

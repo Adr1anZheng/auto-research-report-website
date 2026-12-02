@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from starlette.responses import JSONResponse
 
+from ..agent_storage.note_targets import sanitize_report_target
+
 MAX_BATCH_BYTES = 1_048_576
 MAX_EVENT_BYTES = 131_072
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
@@ -291,7 +293,7 @@ def validate_target(target):
                 fields(selector, ("type", "start", "end"), ("type", "start", "end"))
                 require(kind == "TextPositionSelector")
                 require(integer(selector["end"]) > integer(selector["start"], 0))
-    return target
+    return sanitize_report_target(target)
 
 
 def validate_note_event(event):
