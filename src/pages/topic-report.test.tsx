@@ -237,7 +237,7 @@ describe("frozen ACLGraph contract", () => {
     expect(spec.report?.sections).toHaveLength(8);
     const specHtml = renderTopic("/topics/speculative-decoding", spec);
     expect(specHtml).toContain("一次 Target 前向");
-    expect(specHtml).toContain("view=report");
+    expect(specHtml).toContain("view=evidence");
     const directory = renderTopic("/topics", { ...topic, report: undefined });
     expect(directory).toContain("ACL Graph");
   });
