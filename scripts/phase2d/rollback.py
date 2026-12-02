@@ -842,6 +842,29 @@ def prevalidate_replay(source, preserved, backup):
         verify_private_replay(candidate, preserved / "data")
 
 
+def completion_receipt(path, state):
+    """Accept only this verified rollback's already-published success receipt."""
+    receipt = c.read_json(path)
+    identity = receipt.get("rollback_id")
+    if identity is None:
+        # Receipts from before the completion-boundary fix stored it in Step 2.
+        identity = next(
+            (
+                step.get("details", {}).get("rollback_id")
+                for step in receipt.get("steps", [])
+                if step.get("name") == STEPS[1]
+            ),
+            None,
+        )
+    c.require(
+        state.get("phase") == "verified"
+        and receipt.get("operation") == "rollback"
+        and receipt.get("ok") is True
+        and identity == state["rollback_id"],
+        "receipt_already_exists",
+    )
+
+
 def run(args):
     with ExitStack() as cleanup:
         return _run(args, cleanup)
@@ -926,213 +949,242 @@ def _run(args, cleanup):
         cleanup.callback(os.close, lock_fd)
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state_file = data / STATE
-        with c.step(receipt, STEPS[0]) as details:
-            data.chmod(0o700)
-            fence(data, "rollback")
-            quiesced = True
-            details.update(c.service(args, "stop"))
-            # A retry may already be looking at an old/replaced DB. It has no
-            # authority to refresh the preservation snapshot, even on failure.
-            if state_file.exists():
-                state = c.read_json(state_file)
-                c.require(
-                    state.get("phase")
-                    in {"preserved", "replacing", "replaying", "verified"},
-                    "rollback_state_invalid",
-                )
-                c.require(
-                    state["backup_dir"] == str(backup)
-                    and state["backup_manifest_sha256"]
-                    == c.digest(backup / "manifest.json"),
-                    "rollback_target_changed",
-                )
-                c.require(
-                    state["roots"] == operation_roots,
-                    "rollback_roots_changed",
-                )
+        # Once verified is durable, writers may have committed newer facts.
+        # This phase is irreversible: retries can only finish publication/startup.
+        quiesced = True
+        if state_file.exists():
+            state = c.read_json(state_file)
+            c.require(
+                state.get("phase")
+                in {"preserved", "replacing", "replaying", "verified"},
+                "rollback_state_invalid",
+            )
+            c.require(
+                state["backup_dir"] == str(backup)
+                and state["backup_manifest_sha256"]
+                == c.digest(backup / "manifest.json"),
+                "rollback_target_changed",
+            )
+            c.require(
+                state["roots"] == operation_roots,
+                "rollback_roots_changed",
+            )
+            if state["phase"] != "verified":
                 preserved = validate_preservation(state)
-            else:
+        resumed = state is not None and state["phase"] == "verified"
+        if resumed:
+            receipt["rollback_id"] = state["rollback_id"]
+            receipt["preservation_directory"] = state["preservation_dir"]
+            receipt["steps"].extend(
+                dict(
+                    name=name,
+                    status="skipped_already_completed",
+                    elapsed_ms=0,
+                    details={"resumed_post_verification": True},
+                )
+                for name in STEPS[:7]
+            )
+        else:
+            with c.step(receipt, STEPS[0]) as details:
+                data.chmod(0o700)
+                fence(data, "rollback")
+                quiesced = True
+                details.update(c.service(args, "stop"))
+                if state is None:
+                    details.update(
+                        native_replay(data, revocations, backup, artifacts, args)
+                    )
+                    fence(data, "rollback")
+            with c.step(receipt, STEPS[1]) as details:
+                if state is None:
+                    preserved = snapshot_latest(
+                        data, revocations, artifacts, preservation_roots
+                    )
+                    # Validate framing before making this snapshot authoritative.
+                    for file in journals(preserved):
+                        journal_records(file)
+                    state = dict(
+                        rollback_id=str(uuid4()),
+                        preservation_dir=str(preserved),
+                        preservation_manifest_sha256=c.digest(
+                            preserved / "manifest.json"
+                        ),
+                        backup_dir=str(backup),
+                        backup_manifest_sha256=c.digest(backup / "manifest.json"),
+                        phase="preserved",
+                        started_at=time.time(),
+                        roots=operation_roots,
+                    )
+                    c.write_json(state_file, state, exclusive=True)
+                facts = [
+                    fact
+                    for file in journals(preserved)
+                    for _, fact in journal_records(file)
+                ]
+                details.update(
+                    journal_facts_preserved=len(facts),
+                    database_sha256=c.digest(preserved / "data/workbench.sqlite3"),
+                    rollback_id=state["rollback_id"],
+                )
+                receipt["rollback_id"] = state["rollback_id"]
+                receipt["preservation_directory"] = str(preserved)
+            with c.step(receipt, STEPS[2]) as details:
+                manifest = c.validate_backup(backup)
+                native_payload = c.native_backup_payload(backup, manifest)
+                # Validate backup journals too, before replacing anything.
+                for file in journals(backup):
+                    journal_records(file)
+                details.update(
+                    file_count=len(manifest["files"]),
+                    manifest_sha256=c.digest(backup / "manifest.json"),
+                )
+                restore_source = backup / "data"
+                if native_payload is not None:
+                    if not operations.supports("restore-v4"):
+                        raise c.Refused("native_restore_unavailable", 2)
+                    native, sha256 = native_payload
+                    # Native output is disposable and MUST NOT change the sealed snapshot.
+                    staging = Path(
+                        tempfile.mkdtemp(
+                            prefix="phase2d-native-restore-", dir=data.parent
+                        )
+                    )
+                    restore_source = staging / "data"
+                    command = [
+                        "--backup-dir",
+                        str(native),
+                        "--target-dir",
+                        str(restore_source),
+                        "--manifest-sha256",
+                        sha256,
+                        *c.root_arguments(revocations),
+                        "--current-data-dir",
+                        str(preserved / "data"),
+                    ]
+                    roots = [
+                        preserved / "external" / str(i)
+                        for i in range(len(preservation_roots))
+                    ]
+                    if revocations:
+                        roots.insert(0, preserved / "revocations")
+                    for root in roots:
+                        command += ["--preserve-revocations-from", str(root)]
+                    operations.run("restore-v4", command, require_ready=True)
+                    c.tree(restore_source)
+                    validate_preservation(state)
+                prevalidate_replay(restore_source, preserved, backup)
+                details["replay_compatibility"] = "verified"
+            with c.step(receipt, STEPS[3]) as details:
+                c.require(
+                    bool(args.previous_release) == bool(args.current_link),
+                    "release_pair_required",
+                )
+                if args.previous_release:
+                    previous = c.path(args.previous_release, exists=True)
+                    link = args.current_link
+                    c.path(link.parent, exists=True)
+                    c.require(
+                        previous.is_dir() and (not link.exists() or link.is_symlink()),
+                        "release_link_invalid",
+                    )
+                    if args.dry_run:
+                        link = data.parent / "current"
+                    temporary = link.with_name(link.name + ".phase2d-new")
+                    c.require(not os.path.lexists(temporary), "release_temp_exists")
+                    temporary.symlink_to(previous)
+                    os.replace(temporary, link)
+                    c.sync_dir(link.parent)
+                    details["release_status"] = "restored"
+                c.atomic(config, (backup / "config/site.json").read_bytes())
+                details["config_sha256"] = c.digest(config)
+            with c.step(receipt, STEPS[4]) as details:
+                # Harden destination directories before private temporary files are
+                # staged; Step 7 checks the complete final tree, including files.
+                for root in (
+                    [data]
+                    + ([revocations] if revocations else [])
+                    + ([artifacts] if artifacts else [])
+                ):
+                    for item in [root, *c.tree(root)]:
+                        if item.is_dir():
+                            item.chmod(0o700)
+                state["phase"] = "replacing"
+                c.write_json(state_file, state)
+                fence(data, "rollback")
+                restore_files(restore_source, data)
+                if artifacts and (backup / "artifacts").exists():
+                    restore_files(backup / "artifacts", artifacts)
+                if native_payload is not None:
+                    details["native_restore"] = "completed"
+                if revocations and (backup / "revocations").exists():
+                    # Never replace the latest journals; append the older backup facts.
+                    merge_journals(backup / "revocations", revocations)
+                details["restored_database_sha256"] = c.digest(
+                    data / "workbench.sqlite3"
+                )
+            with c.step(receipt, STEPS[5]) as details:
+                state["phase"] = "replaying"
+                c.write_json(state_file, state)
+                validate_preservation(state)
+                count = merge_journals(preserved / "data", data)
+                if revocations:
+                    count += merge_journals(preserved / "revocations", revocations)
+                    for index in range(len(preservation_roots)):
+                        count += merge_journals(
+                            preserved / "external" / str(index), revocations
+                        )
+                facts = [
+                    fact
+                    for file in journals(preserved)
+                    for _, fact in journal_records(file)
+                ]
+                for root in [data] + ([revocations] if revocations else []):
+                    for file in journals(root):
+                        facts.extend(fact for _, fact in journal_records(file))
                 details.update(
                     native_replay(data, revocations, backup, artifacts, args)
                 )
-                fence(data, "rollback")
-        with c.step(receipt, STEPS[1]) as details:
-            if state is None:
-                preserved = snapshot_latest(
-                    data, revocations, artifacts, preservation_roots
-                )
-                # Validate framing before making this snapshot authoritative.
-                for file in journals(preserved):
-                    journal_records(file)
-                state = dict(
-                    rollback_id=str(uuid4()),
-                    preservation_dir=str(preserved),
-                    preservation_manifest_sha256=c.digest(preserved / "manifest.json"),
-                    backup_dir=str(backup),
-                    backup_manifest_sha256=c.digest(backup / "manifest.json"),
-                    phase="preserved",
-                    started_at=time.time(),
-                    roots=operation_roots,
-                )
-                c.write_json(state_file, state, exclusive=True)
-            facts = [
-                fact
-                for file in journals(preserved)
-                for _, fact in journal_records(file)
-            ]
-            details.update(
-                journal_facts_preserved=len(facts),
-                database_sha256=c.digest(preserved / "data/workbench.sqlite3"),
-                rollback_id=state["rollback_id"],
-            )
-            receipt["preservation_directory"] = str(preserved)
-        with c.step(receipt, STEPS[2]) as details:
-            manifest = c.validate_backup(backup)
-            native_payload = c.native_backup_payload(backup, manifest)
-            # Validate backup journals too, before replacing anything.
-            for file in journals(backup):
-                journal_records(file)
-            details.update(
-                file_count=len(manifest["files"]),
-                manifest_sha256=c.digest(backup / "manifest.json"),
-            )
-            restore_source = backup / "data"
-            if native_payload is not None:
-                if not operations.supports("restore-v4"):
-                    raise c.Refused("native_restore_unavailable", 2)
-                native, sha256 = native_payload
-                # Native output is disposable and MUST NOT change the sealed snapshot.
-                staging = Path(
-                    tempfile.mkdtemp(prefix="phase2d-native-restore-", dir=data.parent)
-                )
-                restore_source = staging / "data"
-                command = [
-                    "--backup-dir",
-                    str(native),
-                    "--target-dir",
-                    str(restore_source),
-                    "--manifest-sha256",
-                    sha256,
-                    *c.root_arguments(revocations),
-                    "--current-data-dir",
-                    str(preserved / "data"),
-                ]
-                roots = [
-                    preserved / "external" / str(i)
-                    for i in range(len(preservation_roots))
-                ]
-                if revocations:
-                    roots.insert(0, preserved / "revocations")
-                for root in roots:
-                    command += ["--preserve-revocations-from", str(root)]
-                operations.run("restore-v4", command, require_ready=True)
-                c.tree(restore_source)
-                validate_preservation(state)
-            prevalidate_replay(restore_source, preserved, backup)
-            details["replay_compatibility"] = "verified"
-        with c.step(receipt, STEPS[3]) as details:
-            c.require(
-                bool(args.previous_release) == bool(args.current_link),
-                "release_pair_required",
-            )
-            if args.previous_release:
-                previous = c.path(args.previous_release, exists=True)
-                link = args.current_link
-                c.path(link.parent, exists=True)
-                c.require(
-                    previous.is_dir() and (not link.exists() or link.is_symlink()),
-                    "release_link_invalid",
-                )
-                if args.dry_run:
-                    link = data.parent / "current"
-                temporary = link.with_name(link.name + ".phase2d-new")
-                c.require(not os.path.lexists(temporary), "release_temp_exists")
-                temporary.symlink_to(previous)
-                os.replace(temporary, link)
-                c.sync_dir(link.parent)
-                details["release_status"] = "restored"
-            c.atomic(config, (backup / "config/site.json").read_bytes())
-            details["config_sha256"] = c.digest(config)
-        with c.step(receipt, STEPS[4]) as details:
-            # Harden destination directories before private temporary files are
-            # staged; Step 7 checks the complete final tree, including files.
-            for root in (
-                [data]
-                + ([revocations] if revocations else [])
-                + ([artifacts] if artifacts else [])
-            ):
-                for item in [root, *c.tree(root)]:
-                    if item.is_dir():
-                        item.chmod(0o700)
-            state["phase"] = "replacing"
-            c.write_json(state_file, state)
-            fence(data, "rollback")
-            restore_files(restore_source, data)
-            if artifacts and (backup / "artifacts").exists():
-                restore_files(backup / "artifacts", artifacts)
-            if native_payload is not None:
-                details["native_restore"] = "completed"
-            if revocations and (backup / "revocations").exists():
-                # Never replace the latest journals; append the older backup facts.
-                merge_journals(backup / "revocations", revocations)
-            details["restored_database_sha256"] = c.digest(data / "workbench.sqlite3")
-        with c.step(receipt, STEPS[5]) as details:
-            state["phase"] = "replaying"
-            c.write_json(state_file, state)
-            validate_preservation(state)
-            count = merge_journals(preserved / "data", data)
-            if revocations:
-                count += merge_journals(preserved / "revocations", revocations)
-                for index in range(len(preservation_roots)):
-                    count += merge_journals(
-                        preserved / "external" / str(index), revocations
-                    )
-            facts = [
-                fact
-                for file in journals(preserved)
-                for _, fact in journal_records(file)
-            ]
-            for root in [data] + ([revocations] if revocations else []):
-                for file in journals(root):
-                    facts.extend(fact for _, fact in journal_records(file))
-            details.update(native_replay(data, revocations, backup, artifacts, args))
-            details.update(replay(data, preserved / "data", facts))
-            details["journal_records_appended"] = count
-        with c.step(receipt, STEPS[6]) as details:
-            for root in (
-                [data]
-                + ([revocations] if revocations else [])
-                + ([artifacts] if artifacts else [])
-            ):
-                for item in [root, *c.tree(root)]:
-                    item.chmod(0o700 if item.is_dir() else 0o600)
-            config.chmod(0o600)
-            details.update(directory_mode="0700", file_mode="0600")
+                details.update(replay(data, preserved / "data", facts))
+                details["journal_records_appended"] = count
+            with c.step(receipt, STEPS[6]) as details:
+                for root in (
+                    [data]
+                    + ([revocations] if revocations else [])
+                    + ([artifacts] if artifacts else [])
+                ):
+                    for item in [root, *c.tree(root)]:
+                        item.chmod(0o700 if item.is_dir() else 0o600)
+                config.chmod(0o600)
+                details.update(directory_mode="0700", file_mode="0600")
         with c.step(receipt, STEPS[7]) as details:
-            if operations.supports("verify-v4"):
-                operations.run(
-                    "verify-v4",
-                    [
-                        "--data-dir",
-                        str(data),
-                        *c.root_arguments(revocations, artifacts),
-                        "--replay",
-                    ],
-                    require_ready=True,
+            if not resumed:
+                if operations.supports("verify-v4"):
+                    operations.run(
+                        "verify-v4",
+                        [
+                            "--data-dir",
+                            str(data),
+                            *c.root_arguments(revocations, artifacts),
+                            "--replay",
+                        ],
+                        require_ready=True,
+                    )
+                details.update(
+                    c.native_recovery(data, revocations, artifacts, args=args)
                 )
-            details.update(c.native_recovery(data, revocations, artifacts, args=args))
-            checkpoint(data)
-            verify_replay(data, preserved / "data")
-            verify_private_replay(data, preserved / "data")
-            details.update(
-                database_sha256=c.digest(data / "workbench.sqlite3"), integrity="ok"
-            )
-            # /readyz deliberately returns 503 under the generation block.
-            # Local integrity/replay verification has passed; ingress must still
-            # be operator-fenced while starting and probing. Re-block on failure.
-            validate_preservation(state)
-            state["phase"] = "verified"
-            c.write_json(state_file, state)
+                checkpoint(data)
+                verify_replay(data, preserved / "data")
+                verify_private_replay(data, preserved / "data")
+                details.update(
+                    database_sha256=c.digest(data / "workbench.sqlite3"), integrity="ok"
+                )
+                # /readyz deliberately returns 503 under the generation block.
+                # Local integrity/replay verification has passed; ingress must still
+                # be operator-fenced while starting and probing. Re-block on failure.
+                validate_preservation(state)
+                state["phase"] = "verified"
+                # write_json fsyncs the file and parent before enabling writers.
+                c.write_json(state_file, state)
             (data / RESTORE_PENDING).unlink(missing_ok=True)
             (data / c.BLOCK).unlink(missing_ok=True)
             c.sync_dir(data)
@@ -1160,7 +1212,10 @@ def _run(args, cleanup):
     # records in stdout even when a receipt destination cannot be written.
     try:
         if args.receipt:
-            c.write_json(args.receipt, receipt, exclusive=True)
+            if args.receipt.exists():
+                completion_receipt(args.receipt, state)
+            else:
+                c.write_json(args.receipt, receipt, exclusive=True)
     except Exception:
         receipt["ok"] = False
         receipt["steps"][-1]["status"] = "failed"
@@ -1212,7 +1267,10 @@ def main(argv=None):
                 args.artifact_root,
                 *args.preserve_revocations_from,
             )
-            c.require(not args.receipt.exists(), "receipt_already_exists")
+            if args.receipt.exists():
+                state_file = c.path(args.data_dir, exists=True) / STATE
+                c.require(state_file.exists(), "receipt_already_exists")
+                completion_receipt(args.receipt, c.read_json(state_file))
         return c.emit(run(args))
     except Exception as exc:
         receipt = {

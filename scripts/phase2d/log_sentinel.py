@@ -31,6 +31,30 @@ RULES = {
     "provider_key": r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16})\b",
     "private_key": r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
 }
+# Match decoded field names independently of the value's JSON type.
+KEY_RULES = {
+    "bearer_header": r"(?:proxy-)?authorization",
+    "cookie_header": r"(?:set-cookie|cookie)",
+    "notes_signature": r"x-notes-signature",
+    "notes_secrets": r"WORKBENCH_NOTES_(?:SECRETS_JSON|HMAC_SECRETS)",
+    "named_secret": r"(?:OPENCODE_GO_API_KEY|WORKBENCH_(?:SYSTEMONE_API_KEY|ANSWER_LLM_API_KEY|ENGINE_TOKEN|GITHUB_CLIENT_SECRET)|[A-Z_]*(?:API_KEY|ACCESS_TOKEN|HMAC_SECRETS?|CLIENT_SECRET|PASSWORD|SESSION_TOKEN))",
+}
+
+
+def has_secret_value(value):
+    if isinstance(value, dict):
+        return any(has_secret_value(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_secret_value(item) for item in value)
+    if isinstance(value, str):
+        return bool(value.strip()) and not re.fullmatch(
+            r"(?:<REDACTED>|\[REDACTED\]|<SET_IN_PRIVATE_SITE_JSON>|redacted|\*{3,})",
+            value.strip(),
+            re.I,
+        )
+    return value is not None
+
+
 # WORKBENCH_NOTES_SECRETS_FILE is a path; the file's secret values need canaries.
 # WORKBENCH_NOTES_PULL_ENABLED (default "0"), WORKBENCH_NOTES_PULL_PROVIDERS_JSON,
 # and WORKBENCH_NOTES_PULL_INTERVAL_SECONDS are configuration, not HMAC secrets.
@@ -67,6 +91,7 @@ def scan_text(text, canary_values=(), *, file="<memory>"):
     """Return only path, 1-based line, fixed rule, and SHA-256 of canary id."""
     offsets = [i for i, char in enumerate(text) if char == "\n"]
     findings = []
+    decoded_headers = []
     safe_file = file
     if any(v in file for _, value in canary_values for v in variants(value)) or any(
         re.search(pattern, file, re.I) for pattern in RULES.values()
@@ -89,9 +114,6 @@ def scan_text(text, canary_values=(), *, file="<memory>"):
             while (start := text.find(variant, start)) >= 0:
                 add(start, "canary", identity)
                 start += len(variant)
-    for rule, pattern in RULES.items():
-        for match in re.finditer(pattern, text, re.I):
-            add(match.start(), rule, rule)
 
     def decoded(document, offset):
         try:
@@ -110,15 +132,30 @@ def scan_text(text, canary_values=(), *, file="<memory>"):
             for rule, pattern in RULES.items():
                 if re.search(pattern, value, re.I):
                     add(offset + match.start(), rule, rule)
-        # Reconstruct key/value headers, whose separators are JSON syntax rather
-        # than part of either decoded string (e.g. Authorization: Bearer\\t...).
-        for match in re.finditer(
-            r"(" + token + r")\s*:\s*(" + token + r"|[\[{])", document
-        ):
-            key = json.loads(match[1])
-            value = json.loads(match[2]) if match[2].startswith('"') else match[2]
-            for rule, pattern in RULES.items():
-                if re.search(pattern, key + ": " + value, re.I):
+        # Decode each entry's complete value, including nested containers. The
+        # token walk visits every depth and preserves duplicate key positions.
+        # Source offsets, never decoded string newlines, determine line numbers.
+        # Preserve all values even when a logged object repeats a key.
+        decoder = json.JSONDecoder(
+            object_pairs_hook=lambda pairs: [value for _, value in pairs]
+        )
+        separator = re.compile(r"\s*:\s*")
+        for match in re.finditer(token, document):
+            colon = separator.match(document, match.end())
+            if colon is None:
+                continue
+            key = json.loads(match[0])
+            rules = [
+                rule
+                for rule, pattern in KEY_RULES.items()
+                if re.fullmatch(pattern, key, re.I)
+            ]
+            if not rules:
+                continue
+            value, _ = decoder.raw_decode(document, colon.end())
+            decoded_headers.append((offset + match.start(), offset + colon.end()))
+            if has_secret_value(value):
+                for rule in rules:
                     add(offset + match.start(), rule, rule)
 
     decoded(text, 0)
@@ -127,6 +164,15 @@ def scan_text(text, canary_values=(), *, file="<memory>"):
         if line.strip():
             decoded(line, offset)
         offset += len(line)
+    for rule, pattern in RULES.items():
+        for match in re.finditer(pattern, text, re.I):
+            # Structured fields use decoded value semantics, so empty containers
+            # and containers containing only redaction markers remain clean.
+            if rule in KEY_RULES and any(
+                start <= match.start() < end for start, end in decoded_headers
+            ):
+                continue
+            add(match.start(), rule, rule)
     unique = {tuple(item.values()): item for item in findings}
     return sorted(
         unique.values(),

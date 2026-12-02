@@ -618,3 +618,104 @@ def test_jsonl_escaped_bearer_canary_cli_never_echoes(tmp_path):
     assert findings[0]["rule"] == "canary"
     assert secret not in result.stdout + result.stderr
     assert json.dumps(secret) not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("refenced", [False, True])
+@pytest.mark.parametrize("after_receipt", [False, True])
+def test_verified_retry_preserves_post_restart_commits(
+    state, tmp_path, monkeypatch, capsys, refenced, after_receipt
+):
+    ready_rollback(state, tmp_path)
+    with sql(state["data"] / "workbench.sqlite3") as conn, conn:
+        conn.execute("UPDATE wb_research_jobs SET status='queued'")
+    receipt_path = tmp_path / "resumed-receipt.json"
+    argv = [
+        "--data-dir",
+        str(state["data"]),
+        "--config",
+        str(state["config"]),
+        "--backup-dir",
+        str(state["backup"]),
+        "--revocation-dir",
+        str(state["revocations"]),
+        "--receipt",
+        str(receipt_path),
+    ]
+    calls = []
+
+    class Interrupted(BaseException):
+        pass
+
+    def service(args, action):
+        calls.append(action)
+        if action == "start":
+            assert c.read_json(state["data"] / rollback.STATE)["phase"] == "verified"
+            assert not (state["data"] / c.BLOCK).exists()
+            assert not (state["data"] / rollback.RESTORE_PENDING).exists()
+            with sql(state["data"] / "workbench.sqlite3") as conn, conn:
+                assert conn.execute("SELECT status FROM wb_research_jobs").fetchone() == ("queued",)
+                conn.execute("UPDATE wb_research_jobs SET status='complete'")
+            if not after_receipt:
+                raise Interrupted()
+        return {"service": action}
+
+    unlink = Path.unlink
+
+    def interrupt_state_removal(path, *args, **kwargs):
+        if path == state["data"] / rollback.STATE:
+            raise Interrupted()
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(c, "service", service)
+    with monkeypatch.context() as patch:
+        if after_receipt:
+            patch.setattr(Path, "unlink", interrupt_state_removal)
+        with pytest.raises(Interrupted):
+            rollback.main(argv)
+    assert calls == ["stop", "start"]
+    assert receipt_path.exists() is after_receipt
+    published = receipt_path.read_bytes() if after_receipt else None
+    database = state["data"] / "workbench.sqlite3"
+    before = (database.stat().st_ino, c.digest(database))
+    config_before = state["config"].read_bytes()
+    if refenced:
+        rollback.fence(state["data"], "receipt_failed")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("a verified retry must never restore, checkpoint, or replay live databases")
+
+    for name in ("restore_files", "replay", "native_replay", "prevalidate_replay", "checkpoint"):
+        monkeypatch.setattr(rollback, name, forbidden)
+    monkeypatch.setattr(c, "service", lambda args, action: calls.append(action) or {})
+    assert rollback.main(argv) == 0
+    assert calls == ["stop", "start", "start"]
+    assert before == (database.stat().st_ino, c.digest(database))
+    assert state["config"].read_bytes() == config_before
+    with sql(database) as conn:
+        assert conn.execute("SELECT status FROM wb_research_jobs").fetchone() == ("complete",)
+    assert not (state["data"] / rollback.STATE).exists()
+    assert not (state["data"] / c.BLOCK).exists()
+    assert not (state["data"] / rollback.RESTORE_PENDING).exists()
+    assert c.read_json(receipt_path)["ok"]
+    if after_receipt:
+        assert receipt_path.read_bytes() == published
+    receipt = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert receipt["ok"] and len(receipt["steps"]) == 9
+    assert all(step["status"] == "skipped_already_completed" for step in receipt["steps"][:7])
+    assert all(step["status"] == "ok" for step in receipt["steps"][7:])
+
+
+@pytest.mark.parametrize("value", [{"ext": {"k1": "0123456789abcdef"}}, ["0123456789abcdef"]])
+def test_escaped_container_secret_jsonl_is_reported_without_echo(value):
+    document = '{"WORKBENCH_\\u004eOTES_SECRETS_JSON": ' + json.dumps(value) + "}"
+    findings = sentinel.scan_text('{"status":"ok"}\n' + document)
+    assert {(f["line"], f["rule"]) for f in findings} == {(2, "notes_secrets")}
+    assert "0123456789abcdef" not in json.dumps(findings)
+
+
+@pytest.mark.parametrize(
+    "value", [{}, [], "<REDACTED>", ["[REDACTED]"], {"k": "<SET_IN_PRIVATE_SITE_JSON>"}]
+)
+def test_escaped_container_placeholders_are_clean(value):
+    document = '{"WORKBENCH_\\u004eOTES_SECRETS_JSON": ' + json.dumps(value) + "}"
+    assert sentinel.scan_text('{"status":"ok"}\n' + document) == []

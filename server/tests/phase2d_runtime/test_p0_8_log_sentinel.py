@@ -206,3 +206,62 @@ def test_clean_health_selftest_bad_inputs_and_path_redaction(tmp_path):
     link.symlink_to(outside)
     with pytest.raises(c.Refused):
         sentinel.scan([link])
+
+
+@pytest.mark.parametrize(
+    "key,rule",
+    [
+        ("WORKBENCH_NOTES_SECRETS_JSON", "notes_secrets"),
+        ("WORKBENCH_NOTES_HMAC_SECRETS", "notes_secrets"),
+        ("OPENCODE_GO_API_KEY", "named_secret"),
+        ("WORKBENCH_SYSTEMONE_API_KEY", "named_secret"),
+        ("WORKBENCH_ANSWER_LLM_API_KEY", "named_secret"),
+        ("WORKBENCH_ENGINE_TOKEN", "named_secret"),
+        ("WORKBENCH_GITHUB_CLIENT_SECRET", "named_secret"),
+        ("Authorization", "bearer_header"),
+        ("Proxy-Authorization", "bearer_header"),
+        ("Cookie", "cookie_header"),
+        ("Set-Cookie", "cookie_header"),
+        ("X-Notes-Signature", "notes_signature"),
+    ],
+)
+@pytest.mark.parametrize("jsonl", [False, True])
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"ext": {"k1": "0123456789abcdef"}},
+        ["0123456789abcdef"],
+        {},
+        [],
+        "<REDACTED>",
+        "[REDACTED]",
+        {"key": "<REDACTED>"},
+        ["<SET_IN_PRIVATE_SITE_JSON>"],
+    ],
+)
+def test_decoded_secret_fields_preserve_lines_and_redactions(key, rule, jsonl, value):
+    escaped = "\\u%04x" % ord(key[0]) + key[1:]
+    entry = ' {"' + escaped + '": ' + json.dumps(value) + "}"
+    document = '{"ok":true}\n' + entry if jsonl else "[\n" + entry + "\n]"
+    findings = sentinel.scan_text(document)
+    if value in ({"ext": {"k1": "0123456789abcdef"}}, ["0123456789abcdef"]):
+        assert (2, rule) in {(row["line"], row["rule"]) for row in findings}
+        assert all(row["line"] == 2 for row in findings)
+        assert all(set(row) == {"file", "line", "rule", "canary_id_sha256"} for row in findings)
+        assert "0123456789abcdef" not in json.dumps(findings)
+    else:
+        assert findings == []
+
+
+def test_nested_container_keeps_duplicate_leaves_and_scans_canaries():
+    value = "0123456789abcdef"
+    payload = (
+        '{"ok":true}\n{"WORKBENCH_\\u004eOTES_SECRETS_JSON": '
+        '{"ext":"' + value + '","ext":"<REDACTED>"}}'
+    )
+    findings = sentinel.scan_text(payload, [("nested", value)])
+    assert {(row["line"], row["rule"]) for row in findings} == {
+        (2, "notes_secrets"),
+        (2, "canary"),
+    }
+    assert value not in json.dumps(findings)

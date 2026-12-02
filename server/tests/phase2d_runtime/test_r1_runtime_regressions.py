@@ -610,3 +610,111 @@ def test_exact_r1_594598_byte_probe_with_pinned_and_oversized_trees(tmp_path, mo
     finally:
         cache.close()
     assert not list(tmp_path.iterdir())
+
+
+def test_concurrent_two_mib_expansion_never_enters_small_tree_reservation(env, monkeypatch):
+    from research_workbench.agent_storage import UserKBStore
+
+    async def scenario():
+        service = runtime.service(env, tree_cache=tree_cache.KBTreeCache(max_bytes=512 * 1024))
+        context, _ = runtime.context_for(env, service)
+        writer = UserKBStore(env.kb.data_dir, clock=env.clock)
+        original_size = service.skills._tree_bytes
+        original_tree = service.skills._tree
+        builds, estimates = [], []
+        identity = str(uuid4())
+
+        def preflight(db):
+            size = original_size(db)
+            assert db.in_transaction
+            estimates.append(size)
+            if len(estimates) == 1:
+                # An independent pool commits in WAL while the reader holds the
+                # snapshot that produced the 256 KiB empty-tree estimate.
+                writer.upsert_kb_source(runtime.OWNER, identity, readable_until=env.clock() + 3600)
+                with writer.transaction(runtime.OWNER) as other:
+                    for n in range(128):
+                        body = "evidence " + "x" * 16384
+                        other.execute(
+                            "INSERT INTO kb_nodes(node_id,source_id,level,kind,retention_class,body,search_text,created_at,updated_at) VALUES(?,?,3,'chunk','source_excerpt',?,?,?,?)",
+                            (f"{identity}:{n}", identity, body, body, env.clock(), env.clock()),
+                        )
+            return size
+
+        def build(context, *, db, reserved_bytes):
+            assert db.in_transaction
+            assert db.execute("SELECT count(*) FROM kb_nodes").fetchone()[0] == 0
+            assert reserved_bytes == service.tree_cache.stats()["reserved_bytes"] == 262144
+            value = original_tree(context, db=db, reserved_bytes=reserved_bytes)
+            actual = tree_cache.estimate_tree_entry_bytes(value[0], include_fts_estimate=False)
+            builds.append(actual)
+            assert actual <= reserved_bytes
+            return value
+
+        monkeypatch.setattr(service.skills, "_tree_bytes", preflight)
+        monkeypatch.setattr(service.skills, "_tree", build)
+        try:
+            result = await service.skills.kb_decision_search(context, "evidence")
+            assert result.data["capacityFallback"] and result.data["hits"]
+            assert estimates == [262144] and builds
+            stats = service.tree_cache.stats()
+            assert stats["live_bytes"] <= stats["max_bytes"]
+            assert stats["peak_bytes"] <= stats["max_bytes"]
+            assert stats["reserved_bytes"] == 0
+            assert env.kb.pool.stats()["in_use_count"] == writer.pool.stats()["in_use_count"] == 0
+            with env.kb.connection(runtime.OWNER) as db:
+                assert not db.in_transaction
+                assert (
+                    db.execute("SELECT sum(length(body)) FROM kb_nodes").fetchone()[0]
+                    > 2 * 1024 * 1024
+                )
+            # A subsequent snapshot rejects the expansion before invoking _tree.
+            result = await service.skills.kb_decision_search(context, "evidence")
+            assert result.data["capacityFallback"] and result.data["hits"]
+            assert len(builds) == 1
+        finally:
+            writer.pool.close_all()
+            await service.aclose()
+        assert (
+            service.tree_cache.stats()["live_bytes"]
+            == service.tree_cache.stats()["reserved_bytes"]
+            == 0
+        )
+
+    asyncio.run(scenario())
+
+
+def test_pinned_snapshot_never_waits_for_another_tree_builder(env):
+    entered, release = Event(), Event()
+    cache = tree_cache.KBTreeCache(max_bytes=2 * 1024 * 1024)
+    service = runtime.service(env, tree_cache=cache)
+    runtime.add_report(env)
+    context, _ = runtime.context_for(env, service)
+
+    def builder():
+        entered.set()
+        assert release.wait(5)
+        return tree()
+
+    def occupied():
+        with cache.acquire("other", 1, "busy", builder, builder_bytes=262144):
+            pass
+
+    async def scenario():
+        try:
+            with ThreadPoolExecutor(max_workers=1) as workers:
+                pending = workers.submit(occupied)
+                assert entered.wait(2)
+                try:
+                    result = await service.skills.kb_decision_search(context, "evidence")
+                    assert result.data["capacityFallback"] and result.data["hits"]
+                    assert env.kb.pool.stats()["in_use_count"] == 0
+                finally:
+                    release.set()
+                pending.result(timeout=2)
+            assert cache.stats()["reserved_bytes"] == 0
+            assert cache.stats()["peak_bytes"] <= cache.max_bytes
+        finally:
+            await service.aclose()
+
+    asyncio.run(scenario())

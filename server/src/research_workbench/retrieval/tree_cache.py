@@ -168,8 +168,32 @@ class KBTreeCache:
             self._condition.wait(remaining)
 
     @contextmanager
+    def reserve(self, amount):
+        """Nonblocking scratch reservation; never acquire owner storage here."""
+        if type(amount) is not int or amount < 1:
+            raise ValueError("invalid tree construction bound")
+        with self._condition:
+            if not self._reserve(amount, wait=False):
+                self._oversized += int(amount > self.max_bytes)
+                self._capacity_rejections += 1
+                raise TreeCacheCapacityError()
+        try:
+            yield amount
+        finally:
+            with self._condition:
+                self._reserved -= amount
+                self._condition.notify_all()
+
+    @contextmanager
     def acquire(
-        self, owner_user_id, kb_generation, tree_fingerprint, builder, *, builder_bytes=None
+        self,
+        owner_user_id,
+        kb_generation,
+        tree_fingerprint,
+        builder,
+        *,
+        builder_bytes=None,
+        wait=True,
     ):
         """Lease a charged tree/index, or raise before an unbounded allocation.
 
@@ -187,7 +211,7 @@ class KBTreeCache:
         ):
             raise ValueError("invalid cache identity")
         key = (owner_user_id, kb_generation, tree_fingerprint)
-        entry, transient = self._checkout(key, builder, builder_bytes)
+        entry, transient = self._checkout(key, builder, builder_bytes, wait=wait)
         try:
             yield entry
         except BaseException:
@@ -216,14 +240,21 @@ class KBTreeCache:
             return entry
         return None
 
-    def _checkout(self, key, builder, builder_bytes):
+    def _checkout(self, key, builder, builder_bytes, *, wait=True):
         with self._lock:
             entry = self._cached(key)
             if entry is not None:
                 return entry, False
         # Owner DB reads never hold the cache mutex: deletion can invalidate
         # while a factory waits on owner storage without reversing lock order.
-        with self._construction_lock:
+        # A caller holding an owner read snapshot must not wait for a builder
+        # that could itself be waiting for that owner's connection. No builder
+        # or DB connection acquisition runs under _condition.
+        if not self._construction_lock.acquire(blocking=wait):
+            with self._lock:
+                self._capacity_rejections += 1
+            raise TreeCacheCapacityError()
+        try:
             reserved = 0
             index = None
             tree = None
@@ -241,7 +272,7 @@ class KBTreeCache:
                     )
                     if type(initial) is not int or initial < 1:
                         raise ValueError("invalid tree construction bound")
-                    if not self._reserve(initial):
+                    if not self._reserve(initial, wait=wait):
                         self._oversized += int(initial > self.max_bytes)
                         raise TreeCacheCapacityError()
                     reserved = initial
@@ -260,14 +291,14 @@ class KBTreeCache:
                     )
                     self._oversized += int(estimated > self.max_bytes)
                     if not disk:
-                        disk = not self._reserve(estimated, previous=reserved)
+                        disk = not self._reserve(estimated, previous=reserved, wait=wait)
                         if not disk:
                             reserved = estimated
                     if disk:
                         # Account retained Python nodes and per-node serialization
                         # too; an enormous tree cannot hide behind a disk filename.
                         size = 4 * tree_bytes + DISK_INDEX_BYTES
-                        if not self._reserve(size, previous=reserved):
+                        if not self._reserve(size, previous=reserved, wait=wait):
                             raise TreeCacheCapacityError()
                         reserved = size
                 if not disk:
@@ -289,7 +320,7 @@ class KBTreeCache:
                         page_size = index._connection.execute("PRAGMA page_size").fetchone()[0]
                         size = max(estimated, tree_bytes + actual * page_size + 128 * 1024)
                         with self._condition:
-                            if not self._reserve(size, previous=reserved):
+                            if not self._reserve(size, previous=reserved, wait=wait):
                                 index.close()
                                 index = None
                                 disk = True
@@ -298,7 +329,7 @@ class KBTreeCache:
                 if disk:
                     with self._condition:
                         size = 4 * tree_bytes + DISK_INDEX_BYTES
-                        if not self._reserve(size, previous=reserved):
+                        if not self._reserve(size, previous=reserved, wait=wait):
                             raise TreeCacheCapacityError()
                         reserved = size
                     index = _DiskIndex()
@@ -348,6 +379,9 @@ class KBTreeCache:
                     with self._condition:
                         self._reserved -= reserved
                         self._condition.notify_all()
+
+        finally:
+            self._construction_lock.release()
 
     def invalidate_owner(self, owner_user_id):
         with self._condition:
