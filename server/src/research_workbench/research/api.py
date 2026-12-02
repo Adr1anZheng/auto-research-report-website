@@ -283,6 +283,79 @@ class ResearchService:
         def report(study_id: str, job_id: str, fmt: str, request: Request, user=Depends(member)):
             return _report_response(store, user, job_id, fmt, request, study_id=study_id)
 
+        conversations = "/api/research/conversations"
+
+        @router.get(conversations)
+        def conversation_list(request: Request, user=Depends(member)):
+            return store.list_conversations(
+                user, **_paging(request), search=request.query_params.get("search", "")
+            )
+
+        @router.post(conversations)
+        async def conversation_create(request: Request, user=Depends(member)):
+            payload = await _body(request, {"name", "projectId"}, {"name"})
+            result, reused = await asyncio.to_thread(
+                store.create_conversation, user, **payload, idempotency_key=_key(request)
+            )
+            return JSONResponse({**result, "reused": reused}, status_code=200 if reused else 201)
+
+        @router.api_route(conversations + "/{conversation_id}", methods=["GET", "HEAD"])
+        def conversation_get(conversation_id: str, user=Depends(member)):
+            return store.get_conversation(user, conversation_id)
+
+        @router.patch(conversations + "/{conversation_id}")
+        async def conversation_update(conversation_id: str, request: Request, user=Depends(member)):
+            payload = await _body(request, {"name"}, {"name"})
+            return await asyncio.to_thread(
+                store.update_conversation, user, conversation_id, **payload
+            )
+
+        @router.delete(conversations + "/{conversation_id}", status_code=204)
+        def conversation_delete(conversation_id: str, user=Depends(member)):
+            store.delete_conversation(user, conversation_id)
+            return Response(status_code=204)
+
+        @router.get(conversations + "/{conversation_id}/jobs")
+        def conversation_jobs(conversation_id: str, request: Request, user=Depends(member)):
+            return store.list_conversation_jobs(user, conversation_id, **_paging(request))
+
+        @router.post(conversations + "/{conversation_id}/jobs")
+        async def conversation_submit(conversation_id: str, request: Request, user=Depends(member)):
+            payload = await _body(request, {"query", "days"}, {"query"})
+            return await asyncio.to_thread(
+                self._submit_conversation, user, conversation_id, payload, _key(request)
+            )
+
+        @router.api_route(
+            conversations + "/{conversation_id}/jobs/{job_id}", methods=["GET", "HEAD"]
+        )
+        def conversation_job(conversation_id: str, job_id: str, user=Depends(member)):
+            return store.get_conversation_job(user, conversation_id, job_id)
+
+        @router.delete(conversations + "/{conversation_id}/jobs/{job_id}", status_code=204)
+        def conversation_job_delete(conversation_id: str, job_id: str, user=Depends(member)):
+            store.delete_conversation_job(user, conversation_id, job_id)
+            return Response(status_code=204)
+
+        @router.post(conversations + "/{conversation_id}/jobs/{job_id}/retry")
+        async def conversation_retry(
+            conversation_id: str, job_id: str, request: Request, user=Depends(member)
+        ):
+            await _body(request, set())
+            return await asyncio.to_thread(
+                self._submit_conversation, user, conversation_id, {}, _key(request), retry_of=job_id
+            )
+
+        @router.get("/api/research/reports")
+        def owner_reports(request: Request, user=Depends(member)):
+            return store.list_owner_reports(
+                user, cursor=request.query_params.get("cursor"), limit=_limit(request)
+            )
+
+        @router.api_route("/api/research/reports/{report_id}", methods=["GET", "HEAD"])
+        def owner_report(report_id: str, user=Depends(member)):
+            return store.get_owner_report(user, report_id)
+
         @router.get(OWNER_ARCHIVES)
         def archives(request: Request, user=Depends(member)):
             return store.list_archives(
@@ -352,4 +425,24 @@ class ResearchService:
             {**result, "reused": reused},
             status_code=202,
             headers={"Location": f"{STUDIES}/{study_id}/jobs/{result['id']}"},
+        )
+
+    def _submit_conversation(self, user, conversation_id, payload, key, retry_of=None):
+        result, reused = self.store.enqueue_conversation(
+            user,
+            conversation_id,
+            **payload,
+            idempotency_key=key,
+            retry_of=retry_of,
+            model=self.model_identity() if self.model_identity else None,
+            ready=self.worker is not None and self.worker.ready(),
+        )
+        if self.worker is not None:
+            self.worker.notify()
+        return JSONResponse(
+            {**result, "reused": reused},
+            status_code=202,
+            headers={
+                "Location": f"/api/research/conversations/{conversation_id}/jobs/{result['id']}"
+            },
         )

@@ -1,9 +1,67 @@
 """Durable publish intent -> immutable files -> short catalog commit -> engine ACK."""
 
+from uuid import uuid4
+
 from ..archive_contract import ARCHIVE_POLICY_VERSION, ONLINE_REPORT_SECONDS
 from .common import _json
 from .engine_client import EngineError, validate_snapshot
 from .files import ArtifactCancelled, ArtifactFileError
+
+
+def _owner_kb_generation(conn, owner):
+    row = conn.execute(
+        "SELECT kb_generation FROM wb_agent_meta WHERE owner_user_id=?", (owner,)
+    ).fetchone()
+    return row[0] if row and type(row[0]) is int and row[0] >= 1 else 1
+
+
+def _outbox_source_version(version):
+    if type(version) is int and 1 <= version <= 2**63 - 1:
+        return version
+    if isinstance(version, str) and version.isascii() and version.isdecimal():
+        try:
+            number = int(version)
+            if 1 <= number <= 2**63 - 1:
+                return number
+        except ValueError:
+            pass
+    return 1
+
+
+def _enqueue_catalog_outbox(conn, owner, identity, version, now, *, kind, event_key):
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wb_agent_outbox'"
+    ).fetchone():
+        return
+    conn.execute(
+        """INSERT OR IGNORE INTO wb_agent_outbox
+        (event_id,event_key,owner_user_id,kind,source_type,source_id,source_version,
+         kb_generation,state,next_at,created_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)""",
+        (
+            str(uuid4()),
+            event_key,
+            owner,
+            kind,
+            "report",
+            identity,
+            _outbox_source_version(version),
+            _owner_kb_generation(conn, owner),
+            now,
+            now,
+        ),
+    )
+
+
+def _enqueue_report_ready_outbox(conn, owner, identity, version, now):
+    _enqueue_catalog_outbox(
+        conn,
+        owner,
+        identity,
+        version,
+        now,
+        kind="report_ready",
+        event_key=f"report_ready:{identity}:{version}",
+    )
 
 
 def install_catalog(
@@ -21,6 +79,7 @@ def install_catalog(
     if old is not None:
         if old["report_version"] != version or old["delete_requested_at"] is not None:
             raise EngineError("engine_artifact_invalid")
+        _enqueue_report_ready_outbox(conn, job["owner_user_id"], identity, version, now)
         return
     conn.execute(
         """INSERT INTO wb_research_reports
@@ -84,6 +143,8 @@ def install_catalog(
             identity,
         ),
     )
+
+    _enqueue_report_ready_outbox(conn, job["owner_user_id"], identity, version, now)
 
 
 def _current(store, conn, job_id, token, snapshot):

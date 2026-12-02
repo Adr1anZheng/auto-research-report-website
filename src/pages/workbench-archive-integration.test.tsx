@@ -29,6 +29,11 @@ beforeEach(()=>{
   fetcher=vi.fn(async(input:string,options:RequestInit={})=>{
     const path=String(input),url=new URL(path,"http://localhost"),method=options.method||"GET";const special=hook?.(path,options);if(special)return special;
     if(path==="/api/session")return json({authenticated:true,member:{...member,is_admin:isAdmin},csrf_token:"controlled-csrf",expires_at:"2099-01-01T00:00:00Z"});
+    const conversation = { ...study, id: "legacy-s1", projectId: study.id, storageStudyId: study.id, requestCount: 1, legacy: true, latestJob: job };
+    if(path.startsWith("/api/research/conversations?"))return json({conversations:[conversation],offset:0,limit:20,total:1});
+    if(path==="/api/research/conversations/legacy-s1")return json(conversation);
+    if(path.startsWith("/api/research/conversations/legacy-s1/jobs?"))return json({jobs:[job],offset:0,limit:20,total:1});
+    if(path==="/api/research/conversations/legacy-s1/jobs/r1")return json(job);
     if(path.startsWith("/api/research/studies?"))return json({studies:[study],offset:0,limit:20,total:1});
     if(path==="/api/research/studies/s1")return json(study);
     if(path.startsWith("/api/research/studies/s1/jobs?"))return json({jobs:[job],offset:0,limit:20,total:1});
@@ -53,7 +58,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllM
 describe("owner archive lifecycle views",()=>{
   it("uses directory quality, opens only HTML, and downloads full JSON only on request",async()=>{
     isAdmin=false;show("/research?study=s1&job=r1");await screen.findByTitle("当前报告预览");expect(screen.getByText("真实目录质量原因")).toBeTruthy();expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button",{name:"下载 JSON"}));await waitFor(()=>expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(1));
+    fireEvent.click(within(screen.getByRole("complementary",{name:"报告阅读"})).getByRole("button",{name:"下载 JSON"}));await waitFor(()=>expect(fetcher.mock.calls.filter(([path])=>path.endsWith("report.json"))).toHaveLength(1));
   });
   it("does not label an online item from the shared deletion directory as an archive", async () => {
     hook = path => new URL(path, "http://localhost").pathname === "/api/research/archives" ? Promise.resolve(json({ reports: [archive, { ...archive, reportId: "online", studyName: "在线报告不冒称归档", userReadableUntil: "2099-01-01T00:00:00Z" }], next_cursor: null })) : undefined;

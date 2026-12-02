@@ -1,5 +1,10 @@
 # Private workbench release artifact
 
+The main site is [workbench.sage.org.ai](https://workbench.sage.org.ai/).
+GitHub Pages remains the [public archive mirror](https://lab.sage.org.ai/auto-research-report-website/).
+Set its `VITE_WORKBENCH_ORIGIN` to `https://workbench.sage.org.ai`; keep the main-site
+root base and the Pages subpath builds separate. Existing deployment mechanisms remain unchanged.
+
 The website's default build remains the public Pages site. It never receives
 member databases, deletion logs, OAuth secrets or private reports. Set the
 public workflow variable `VITE_WORKBENCH_ORIGIN` to the reviewed fixed HTTPS

@@ -148,7 +148,14 @@ class DeliveryStoreMixin:
             if (
                 not isinstance(key, dict)
                 or set(key) != {"operation", "key_hash", "body_hash", "target_id", "study_id"}
-                or key["operation"] != ("study" if fact["kind"] == "study" else "job")
+                or key["operation"]
+                != (
+                    "study"
+                    if fact["kind"] == "study"
+                    else "conversation"
+                    if fact["kind"] == "conversation"
+                    else "job"
+                )
                 or key["target_id"] != fact["objectId"]
                 or key["study_id"] != fact["studyId"]
                 or any(

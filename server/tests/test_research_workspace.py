@@ -1,0 +1,235 @@
+"""Workspace hierarchy on isolated SQLite and controlled execution; no paid model."""
+
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from test_research import env as source_env
+from test_research import error, website
+
+from research_workbench.research import ResearchStore
+
+
+@pytest.fixture
+def env(tmp_path):
+    yield from source_env.__wrapped__(tmp_path)
+
+
+def conversation(env, project=None, name="报告对话", owner="A", key="conversation"):
+    return env.store.create_conversation(owner, name, project, idempotency_key=key)[0]
+
+
+def submit(env, item, query="相同的研究问题", key="request", **kwargs):
+    return env.store.enqueue_conversation("A", item["id"], query, idempotency_key=key, **kwargs)[0]
+
+
+def test_original_study_is_project_and_conversations_share_stable_project(env):
+    project = env.study()
+    first = conversation(env, project["id"], key="first")
+    second = conversation(env, project["id"], key="second")
+    a = submit(env, first, key="a")
+    b = submit(env, second, key="b")
+    assert a["id"] != b["id"]  # Equal questions in different conversations do not collapse.
+    assert a["studyId"] == b["studyId"] == project["id"]
+    assert [a["number"], b["number"]] == [1, 2]
+    assert env.store.list_studies("A")["total"] == 1
+    assert env.store.list_conversation_jobs("A", first["id"])["jobs"][0]["id"] == a["id"]
+    assert env.store.list_conversation_jobs("A", second["id"])["jobs"][0]["id"] == b["id"]
+    error("not_found", lambda: env.store.get_conversation_job("A", first["id"], b["id"]))
+    assert env.store.usage("A")["charged"] == 2
+
+
+def test_independent_conversations_are_persistent_without_creating_projects(env):
+    first = conversation(env, name="独立甲", key="first")
+    second = conversation(env, name="独立乙", key="second")
+    assert first["projectId"] is second["projectId"] is None
+    assert first["storageStudyId"] == second["storageStudyId"]
+    assert env.store.list_studies("A")["total"] == 0
+    assert env.store.usage("A")["charged"] == 0
+    reopened = ResearchStore(
+        env.store.path,
+        member_resolver=env.store.member_resolver,
+        config=env.store.config,
+        clock=env.store.clock,
+    )
+    assert {row["id"] for row in reopened.list_conversations("A")["conversations"]} == {
+        first["id"],
+        second["id"],
+    }
+    error(
+        "not_found",
+        lambda: env.store.create_conversation(
+            "A", "伪项目", first["storageStudyId"], idempotency_key="hidden-root"
+        ),
+    )
+
+
+def test_legacy_reports_are_virtual_conversation_without_rewriting_id_or_question(env):
+    project = env.study()
+    old = env.job(project)
+    item = env.store.list_conversations("A")["conversations"][0]
+    assert item["id"] == "legacy-" + project["id"] and item["projectId"] == project["id"]
+    assert item["name"] == "历史报告" and item["legacy"]
+    assert env.store.get_conversation_job("A", item["id"], old["id"])["query"] == old["query"]
+    with sqlite3.connect(env.store.path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM wb_research_conversation_jobs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("owner", ["B", "M"])
+def test_conversation_owner_boundary_including_admin(env, owner):
+    project = env.study()
+    item = conversation(env, project["id"])
+    job = submit(env, item)
+    error("not_found", lambda: env.store.get_conversation(owner, item["id"]))
+    error("not_found", lambda: env.store.list_conversation_jobs(owner, item["id"]))
+    error("not_found", lambda: env.store.get_conversation_job(owner, item["id"], job["id"]))
+    error(
+        "not_found",
+        lambda: env.store.create_conversation(
+            owner, "跨成员项目", project["id"], idempotency_key="foreign-project"
+        ),
+    )
+
+
+def test_lost_creation_and_submission_reuse_original_identity_and_charge(env):
+    item = conversation(env)
+    repeated, reused = env.store.create_conversation(
+        "A", "报告对话", idempotency_key="conversation"
+    )
+    assert reused and repeated["id"] == item["id"]
+
+    def same_request(_):
+        return env.store.enqueue_conversation("A", item["id"], "原问题", idempotency_key="same")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(same_request, range(2)))
+    assert receipts[0][0]["id"] == receipts[1][0]["id"]
+    assert env.store.usage("A")["charged"] == 1
+    sibling = conversation(env, key="sibling")
+    error(
+        "idempotency_conflict",
+        lambda: env.store.enqueue_conversation(
+            "A", sibling["id"], "原问题", idempotency_key="same"
+        ),
+    )
+
+
+def test_retry_remains_in_original_conversation_and_keeps_parameters(env):
+    project = env.study()
+    first = conversation(env, project["id"], key="first")
+    second = conversation(env, project["id"], key="second")
+    old = submit(env, first, query="历史问题", days=90)
+    with env.store._connection(write=True) as conn:
+        conn.execute(
+            "UPDATE wb_research_jobs SET status='failed',retryable=1 WHERE id=?", (old["id"],)
+        )
+    error(
+        "not_found",
+        lambda: env.store.enqueue_conversation(
+            "A", second["id"], retry_of=old["id"], idempotency_key="wrong"
+        ),
+    )
+    retry, _ = env.store.enqueue_conversation(
+        "A", first["id"], retry_of=old["id"], idempotency_key="retry"
+    )
+    assert retry["query"] == old["query"] and retry["days"] == 90 and retry["retryOf"] == old["id"]
+    assert env.store.list_conversation_jobs("A", second["id"])["total"] == 0
+
+
+def test_owner_report_directory_has_context_quality_and_exact_cutoff(env):
+    project = env.study()
+    item = conversation(env, project["id"], name="问题对话")
+    job = submit(env, item)
+    env.finish(job, pdf=None)
+    row = env.store.list_owner_reports("A")["reports"][0]
+    assert row["projectId"] == project["id"] and row["conversationId"] == item["id"]
+    assert row["conversationName"] == "问题对话" and row["query"] == job["query"]
+    assert row["createdAt"] == job["createdAt"] and row["createdAt"] != row["finishedAt"]
+    assert row["quality"]["reviewStatus"] == "needs_revision"
+    assert "pdf" not in row["report"]
+    assert env.store.list_owner_reports("B")["reports"] == []
+    assert env.store.list_owner_reports("M")["reports"] == []  # No admin elevation on owner path.
+    env.clock[0] = (
+        __import__("datetime")
+        .datetime.fromisoformat(row["userReadableUntil"].replace("Z", "+00:00"))
+        .timestamp()
+    )
+    assert env.store.list_owner_reports("A")["reports"] == []
+    error("not_found", lambda: env.store.get_owner_report("A", job["id"]))
+    assert env.store.list_archives("A")["reports"][0]["reportId"] == job["id"]
+
+
+def test_delete_one_conversation_preserves_project_and_siblings(env):
+    project = env.study()
+    first = conversation(env, project["id"], key="first")
+    second = conversation(env, project["id"], key="second")
+    job = submit(env, first)
+    error("active_jobs", lambda: env.store.delete_conversation("A", first["id"]))
+    env.finish(job)
+    env.store.delete_conversation("A", first["id"])
+    error("not_found", lambda: env.store.get_conversation("A", first["id"]))
+    assert env.store.get_conversation("A", second["id"])["projectId"] == project["id"]
+    assert env.store.get_study("A", project["id"])["id"] == project["id"]
+    assert env.store.list_owner_reports("A")["reports"] == []
+    assert env.store.usage("A")["charged"] == 1
+
+
+def test_http_routes_apply_csrf_owner_and_body_validation(env):
+    clients, _ = website(env)
+    client = clients()
+    project = env.study()
+    created = client.post(
+        "/api/research/conversations",
+        json={"name": "HTTP对话", "projectId": project["id"]},
+        headers={"Idempotency-Key": "create"},
+    )
+    assert created.status_code == 201
+    item = created.json()
+    path = "/api/research/conversations/" + item["id"]
+    result = client.post(
+        path + "/jobs",
+        json={"query": "HTTP报告问题", "days": 30},
+        headers={"Idempotency-Key": "submit"},
+    )
+    assert result.status_code == 202
+    assert clients("b").get(path).status_code == 404
+    assert clients("m").get(path).status_code == 404
+    assert clients("none").get("/api/research/conversations").status_code == 401
+    assert (
+        client.post(
+            path + "/jobs", json={"query": "短"}, headers={"Idempotency-Key": "invalid"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            path + "/jobs",
+            json={"query": "非法字段", "messages": []},
+            headers={"Idempotency-Key": "invalid-body"},
+        ).status_code
+        == 422
+    )
+    assert client.get("/api/research/reports").json()["reports"] == []
+
+
+def test_deleted_conversation_does_not_return_after_restoring_an_older_database(env, tmp_path):
+    item = conversation(env, name="删除后不恢复的私人标题")
+    old = tmp_path / "before-delete.sqlite3"
+    with sqlite3.connect(env.store.path) as source, sqlite3.connect(old) as target:
+        source.backup(target)
+    env.store.delete_conversation("A", item["id"])
+    with sqlite3.connect(old) as source, sqlite3.connect(env.store.path) as target:
+        source.backup(target)
+    reopened = ResearchStore(
+        env.store.path,
+        member_resolver=env.store.member_resolver,
+        config=env.store.config,
+        clock=env.store.clock,
+    )
+    error("not_found", lambda: reopened.get_conversation("A", item["id"]))
+    error(
+        "content_gone",
+        lambda: reopened.create_conversation(
+            "A", "删除后不恢复的私人标题", idempotency_key="conversation"
+        ),
+    )

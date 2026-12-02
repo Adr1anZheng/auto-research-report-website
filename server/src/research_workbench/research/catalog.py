@@ -12,7 +12,20 @@ from .common import _field, _hash, _iso, _json
 from .engine_client import EngineError
 from .errors import ResearchError, missing
 from .files import ArtifactFileError
+from .publication import _enqueue_catalog_outbox
 from .schema import JOB_COLUMNS
+
+
+def _enqueue_source_deleted_outbox(conn, owner, identity, now):
+    _enqueue_catalog_outbox(
+        conn,
+        owner,
+        identity,
+        1,
+        now,
+        kind="source_deleted",
+        event_key=f"source_deleted:report:{identity}",
+    )
 
 
 def _time(value):
@@ -121,7 +134,8 @@ class CatalogStoreMixin:
             return
         identity = fact["objectId"]
         row = conn.execute(
-            "SELECT owner_user_id,study_id FROM wb_research_reports WHERE report_id=?", (identity,)
+            "SELECT owner_user_id,study_id,report_version FROM wb_research_reports WHERE report_id=?",
+            (identity,),
         ).fetchone()
         if row and (
             row["owner_user_id"] != fact["ownerUserId"] or row["study_id"] != fact["studyId"]
@@ -142,6 +156,19 @@ class CatalogStoreMixin:
             "UPDATE wb_artifact_operations SET manifest_json='{}',report_version=NULL WHERE report_id=? AND kind='publish'",
             (identity,),
         )
+
+        if fact.get("reason") == "expired":
+            _enqueue_catalog_outbox(
+                conn,
+                fact["ownerUserId"],
+                identity,
+                row["report_version"] if row else 1,
+                self.clock(),
+                kind="source_expired",
+                event_key=f"source_expired:report:{identity}",
+            )
+        else:
+            _enqueue_source_deleted_outbox(conn, fact["ownerUserId"], identity, self.clock())
 
     def _revoked(self, conn, report_id, study_id):
         return (
@@ -269,6 +296,17 @@ class CatalogStoreMixin:
                     "SELECT * FROM wb_artifact_operations WHERE kind='purge' AND report_id=?",
                     (report_id,),
                 ).fetchone()
+            elif not conn.execute(
+                "SELECT 1 FROM wb_research_tombstones WHERE owner_user_id=? AND reason!='expired' AND ((kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?))",
+                (owner, operation["study_id"], report_id),
+            ).fetchone():
+                # An earlier expiry purge is not an explicit user deletion.
+                # Persist that stronger fact even if its file purge already finished.
+                self._journal_fact(conn, "job", report_id, owner, operation["study_id"], "deleted")
+                self._audit(
+                    conn, owner, "report.delete", operation["study_id"], report_id, target=owner
+                )
+            _enqueue_source_deleted_outbox(conn, owner, report_id, self.clock())
             return dict(
                 reportId=report_id,
                 deleteState="complete" if operation["state"] == "complete" else "pending",

@@ -7,7 +7,7 @@ import ResearchQuery from "./ResearchQuery";
 import SiteLayout from "../shell/SiteLayout";
 import { WorkbenchSessionProvider } from "./WorkbenchSession";
 import { generationWait } from "./workbench-ui";
-import type { Job, Study, Member } from "./workbench-api";
+import { WorkbenchApi, type Job, type Study, type Member } from "./workbench-api";
 const time = "2026-11-28T00:00:00Z";
 const makeStudy = (id: string, name: string): Study => ({ id, name, description: "受控测试资料", createdAt: time, updatedAt: time, expiresAt: "2027-05-28T00:00:00Z", reportCount: 0, activeJobCount: 0 });
 const makeJob = (id: string, studyId: string, query: string, number: number, status: Job["status"] = "complete"): Job => ({ id, studyId, query, number, status, days: 30, createdAt: new Date(Date.parse(time) + number * 60000).toISOString(), completedAt: time, reportExpiresAt: new Date(Date.parse(time) + 30 * 86400000).toISOString(), reviewStatus: "approved", synthesisStatus: "generated", ...(status === "complete" ? { reportId: id, userReadableUntil: new Date(Date.parse(time) + 30 * 86400000).toISOString(), report: { html: `/api/research/studies/${studyId}/jobs/${id}/report.html`, json: `/api/research/studies/${studyId}/jobs/${id}/report.json` } } : { error: "受控生成失败" }) });
@@ -89,14 +89,31 @@ beforeEach(() => {
     }
     throw new Error(`Unexpected test request: ${method} ${path}`);
   }); vi.stubGlobal("fetch", fetcher);
+  // Keep the established quota/session/download/race regressions on their controlled
+  // single-container fixtures. Real project/conversation HTTP contracts are exercised
+  // separately in workbench-workspace.test.tsx and server/tests/test_research_workspace.py.
+  const oldStudies = WorkbenchApi.prototype.studies;
+  const unwrap = (id: string) => id.startsWith("legacy-") ? id.slice(7) : id;
+  const asConversation = (study: Study) => ({ ...study, id: "legacy-" + study.id, projectId: null, storageStudyId: study.id, requestCount: jobs.filter(job => job.studyId === study.id).length, legacy: false, latestJob: [...jobs.filter(job => job.studyId === study.id)].sort((a,b) => b.number - a.number)[0] });
+  vi.spyOn(WorkbenchApi.prototype, "conversations").mockImplementation(async function(this: WorkbenchApi, offset = 0, search = "", signal) { const page = await oldStudies.call(this, offset, search, signal); return { ...page, items: page.items.map(asConversation) }; });
+  vi.spyOn(WorkbenchApi.prototype, "studies").mockResolvedValue({ items: [], total: 0, offset: 0, limit: 20 });
+  vi.spyOn(WorkbenchApi.prototype, "conversation").mockImplementation(async function(this: WorkbenchApi, id, signal) { return asConversation(await this.study(unwrap(id), signal)); });
+  vi.spyOn(WorkbenchApi.prototype, "conversationJobs").mockImplementation(async function(this: WorkbenchApi, id, offset, signal) { return this.jobs(unwrap(id), offset, signal); });
+  vi.spyOn(WorkbenchApi.prototype, "conversationJob").mockImplementation(async function(this: WorkbenchApi, id, job, signal) { return this.job(unwrap(id), job, signal); });
+  vi.spyOn(WorkbenchApi.prototype, "generateInConversation").mockImplementation(async function(this: WorkbenchApi, id, query, days, key) { return this.generate(unwrap(id), query, days, key); });
+  vi.spyOn(WorkbenchApi.prototype, "retryInConversation").mockImplementation(async function(this: WorkbenchApi, id, job, key) { return this.retry(unwrap(id), job, key); });
+  vi.spyOn(WorkbenchApi.prototype, "renameConversation").mockImplementation(async function(this: WorkbenchApi, id, name) { return asConversation(await this.renameStudy(unwrap(id), name)); });
+  vi.spyOn(WorkbenchApi.prototype, "deleteConversation").mockImplementation(async function(this: WorkbenchApi, id) { return this.deleteStudy(unwrap(id)); });
+  vi.spyOn(WorkbenchApi.prototype, "deleteConversationJob").mockImplementation(async function(this: WorkbenchApi, id, job) { return this.deleteJob(unwrap(id), job); });
+
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("member workbench interactions using controlled fixtures", () => {
   it("creates an empty study without generation or quota use, with an empty report prompt", async () => {
     studies = []; jobs = []; charged = 0; show("/research");
-    await screen.findByText("还没有研究"); fireEvent.change(screen.getByLabelText("研究名称"), { target: { value: "空研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建研究" }));
-    await screen.findByRole("heading", { name: "空研究" }); expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("");
+    await screen.findByText("还没有对话"); fireEvent.click(screen.getByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "空研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    await waitFor(() => expect(studies).toHaveLength(1)); expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("");
     expect((screen.getByLabelText("检索时间") as HTMLSelectElement).value).toBe("30"); expect(screen.getByText(generationWait)).toBeTruthy(); expect(charged).toBe(0); expect(jobs).toHaveLength(0);
   });
   it("confirms an uncertain study creation with its original parameters and operation key", async () => {
@@ -106,8 +123,8 @@ describe("member workbench interactions using controlled fixtures", () => {
       requests.push(options); attempts++;
       return attempts === 1 ? Promise.reject(new TypeError("controlled lost creation response")) : Promise.resolve(json(makeStudy("confirmed-study", "待确认研究")));
     };
-    show("/research"); await screen.findByText("还没有研究"); fireEvent.change(screen.getByLabelText("研究名称"), { target: { value: "待确认研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建研究" }));
-    await screen.findByRole("button", { name: "检查创建结果" }); expect(attempts).toBe(1); fireEvent.click(screen.getByRole("button", { name: "检查创建结果" }));
+    show("/research"); await screen.findByText("还没有对话"); fireEvent.click(screen.getByRole("button", { name: "选择项目" })); fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: "待确认研究" } }); fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    await screen.findByRole("button", { name: "检查项目创建结果" }); expect(attempts).toBe(1); fireEvent.click(screen.getByRole("button", { name: "检查项目创建结果" }));
     await waitFor(() => expect(attempts).toBe(2)); expect((requests[0].headers as Record<string,string>)["Idempotency-Key"]).toBe((requests[1].headers as Record<string,string>)["Idempotency-Key"]); expect(requests[0].body).toBe(requests[1].body);
   });
   it("adds a report in the same study and preserves both previous reports", async () => {
@@ -118,8 +135,8 @@ describe("member workbench interactions using controlled fixtures", () => {
   it("reads the chosen report, exposes only available formats and returns to its study", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "查看报告" }));
     await screen.findByRole("heading", { name: "第一份报告问题" }); await screen.findByTitle("当前报告预览");
-    expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy(); expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "下载 PDF" })).toBeNull();
-    expect(screen.getByText("PDF 暂不可用，HTML 仍可阅读和下载。")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "返回研究" }));
+    expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 HTML" })).toBeTruthy(); expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "下载 PDF" })).toBeNull();
+    expect(screen.getByText("PDF 暂不可用，HTML 仍可阅读和下载。")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "返回对话" }));
     await screen.findByText("第二份报告问题"); expect(screen.getByText("第一份报告问题")).toBeTruthy();
   });
   it.each(["html", "pdf", "json"] as const)("downloads only the chosen %s file from its own card without opening the report or clearing a draft", async format => {
@@ -187,8 +204,8 @@ describe("member workbench interactions using controlled fixtures", () => {
   });
   it("discards a late response after switching studies, including on the mobile selector", async () => {
     let resolve!: (response: Response) => void; hook = (path) => path.startsWith("/api/research/studies/s1/jobs?") ? new Promise((done) => { resolve = done; }) : undefined;
-    show(); await screen.findByRole("button", { name: /研究乙/ }); fireEvent.click(screen.getByRole("button", { name: "我的研究 · 选择研究" }));
-    expect(screen.getByRole("button", { name: "我的研究 · 选择研究" }).getAttribute("aria-expanded")).toBe("true"); fireEvent.click(screen.getByRole("button", { name: /研究乙/ }));
+    show(); await screen.findByRole("button", { name: /研究乙/ }); fireEvent.click(screen.getByRole("button", { name: "展开工作区" }));
+    expect(screen.getByRole("button", { name: "展开工作区" }).getAttribute("aria-expanded")).toBe("true"); fireEvent.click(screen.getByRole("button", { name: /研究乙/ }));
     await screen.findByRole("heading", { name: "研究乙" }); resolve(json({ jobs, offset: 0, limit: 20, total: jobs.length })); await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull());
     expect(screen.getByRole("heading", { name: "研究乙" })).toBeTruthy(); expect(fetcher.mock.calls.some(([, o]) => o.method === "POST")).toBe(false);
   });
@@ -200,7 +217,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     session.member.daily_generation_limit = 2; show(); await screen.findByText(/今日生成额度不足/); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "测试额度" } });
     expect((screen.getByRole("button", { name: "生成报告" }) as HTMLButtonElement).disabled).toBe(true); expect(screen.getAllByRole("button", { name: "查看报告" })).toHaveLength(2);
     expect(screen.getByText("今日已用 2/2 · 进行中 0/1")).toBeTruthy(); fireEvent.click(screen.getByRole("button", { name: "额度详情" }));
-    expect(within(screen.getByRole("region", { name: "生成额度详情" })).getByText(/额度跨本人所有研究合计/)).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "生成额度详情" })).getByText(/额度跨本人所有项目和独立对话合计/)).toBeTruthy();
   });
 
   it.each([401, 403])("clears reports and drafts on expired or disabled session (%i)", async (status) => {
@@ -254,15 +271,15 @@ describe("independent management navigation and header account", () => {
   it("reveals study actions and retention from its card without a separate overview", async () => {
     show(); await screen.findByText("第二份报告问题");
     expect(screen.queryByRole("region", { name: "当前研究概览" })).toBeNull(); expect(screen.queryByText("仅本人可见")).toBeNull();
-    const card = screen.getByRole("group", { name: "研究 研究甲" });
-    expect(within(card).queryByRole("button", { name: "删除研究" })).toBeNull();
-    fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" }));
+    const card = screen.getByRole("group", { name: "对话 研究甲" });
+    expect(within(card).queryByRole("button", { name: "删除对话" })).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" }));
     expect(within(card).getByRole("button", { name: "复制链接" })).toBeTruthy(); expect(within(card).getByRole("button", { name: "重命名" })).toBeTruthy();
-    fireEvent.click(within(card).getByText("研究信息"));
-    expect(within(card).getByText(/研究保留至/)).toBeTruthy(); expect(within(card).getByText("报告文件逐份到期")).toBeTruthy();
+    fireEvent.click(within(card).getByText("对话信息"));
+    expect(within(card).getByText(/对话保留至/)).toBeTruthy(); expect(within(card).getByText("报告文件逐份到期")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(within(card).queryByRole("button", { name: "删除研究" })).toBeNull();
-    expect(within(card).getByRole("button", { name: "更多研究操作" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(card).queryByRole("button", { name: "删除对话" })).toBeNull();
+    expect(within(card).getByRole("button", { name: "更多对话操作" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByPlaceholderText("请输入你想生成的报告内容")).toBeTruthy();
   });
   it("copies and renames another study without switching the selected study or clearing its draft", async () => {
@@ -270,42 +287,42 @@ describe("independent management navigation and header account", () => {
     vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
     show(); await screen.findByText("第二份报告问题");
     fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "当前研究的未提交草稿" } });
-    const card = screen.getByRole("group", { name: "研究 研究乙" });
-    fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "复制链接" }));
+    const card = screen.getByRole("group", { name: "对话 研究乙" });
+    fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "复制链接" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-    expect(new URL(writeText.mock.calls[0][0]).hash).toBe("#/research?study=s2");
-    fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "重命名" }));
-    fireEvent.change(within(card).getByLabelText("新的研究名称"), { target: { value: "研究乙新名称" } }); fireEvent.click(within(card).getByRole("button", { name: "保存名称" }));
-    await screen.findByRole("group", { name: "研究 研究乙新名称" });
+    expect(new URL(writeText.mock.calls[0][0]).hash).toBe("#/research?conversation=legacy-s2");
+    fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "重命名" }));
+    fireEvent.change(within(card).getByLabelText("新的对话名称"), { target: { value: "研究乙新名称" } }); fireEvent.click(within(card).getByRole("button", { name: "保存名称" }));
+    await screen.findByRole("group", { name: "对话 研究乙新名称" });
     expect(screen.getByRole("heading", { name: "研究甲" })).toBeTruthy(); expect(screen.getByDisplayValue("当前研究的未提交草稿")).toBeTruthy();
     expect(fetcher.mock.calls.filter(([path, options]) => options.method === "PATCH").map(([path]) => path)).toEqual(["/api/research/studies/s2"]);
     expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
   });
   it("confirms deletion of the menu's study while preserving another study and its draft", async () => {
     show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "保留当前草稿" } });
-    const card = screen.getByRole("group", { name: "研究 研究乙" });
-    fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除研究" }));
-    let dialog = screen.getByRole("dialog", { name: "删除整项研究" });
+    const card = screen.getByRole("group", { name: "对话 研究乙" });
+    fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
+    let dialog = screen.getByRole("dialog", { name: "删除整个对话" });
     expect(within(dialog).getByText("研究乙")).toBeTruthy(); expect(within(dialog).getByText(/在线和归档报告、全部格式和私有内容快照/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" })); expect(fetcher.mock.calls.some(([, options]) => options.method === "DELETE")).toBe(false);
-    fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除研究" }));
-    dialog = screen.getByRole("dialog", { name: "删除整项研究" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
-    await waitFor(() => expect(studies).toHaveLength(1)); await waitFor(() => expect(screen.queryByRole("group", { name: "研究 研究乙" })).toBeNull());
+    fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
+    dialog = screen.getByRole("dialog", { name: "删除整个对话" }); fireEvent.click(within(dialog).getByRole("button", { name: "确认" }));
+    await waitFor(() => expect(studies).toHaveLength(1)); await waitFor(() => expect(screen.queryByRole("group", { name: "对话 研究乙" })).toBeNull());
     expect(studies[0].id).toBe("s1"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(screen.getByDisplayValue("保留当前草稿")).toBeTruthy(); expect(charged).toBe(2);
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "DELETE").map(([path]) => path)).toEqual(["/api/research/studies/s2"]);
   });
   it("prevents deleting an active study from its card", async () => {
     jobs.push(makeJob("running-job", "s1", "仍在运行", 3, "running")); show(); await screen.findByText("仍在运行");
-    const card = screen.getByRole("group", { name: "研究 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" }));
-    expect((within(card).getByRole("button", { name: "删除研究" }) as HTMLButtonElement).disabled).toBe(true);
+    const card = screen.getByRole("group", { name: "对话 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" }));
+    expect((within(card).getByRole("button", { name: "删除对话" }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(card).getByText("有生成尚未结束，暂不能删除整项研究。")).toBeTruthy();
     expect(fetcher.mock.calls.some(([, options]) => options.method === "DELETE")).toBe(false);
   });
   it("returns to new study creation after confirming deletion of the selected study", async () => {
     show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
-    const card = screen.getByRole("group", { name: "研究 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除研究" }));
-    fireEvent.click(within(screen.getByRole("dialog", { name: "删除整项研究" })).getByRole("button", { name: "确认" }));
-    await screen.findByRole("heading", { name: "新建一项研究" }); expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.queryByRole("group", { name: "研究 研究甲" })).toBeNull();
+    const card = screen.getByRole("group", { name: "对话 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "删除整个对话" })).getByRole("button", { name: "确认" }));
+    await screen.findByRole("heading", { name: "新对话" }); expect(screen.queryByTitle("当前报告预览")).toBeNull(); expect(screen.queryByRole("group", { name: "对话 研究甲" })).toBeNull();
     expect(studies.map(study => study.id)).toEqual(["s2"]); expect(charged).toBe(2);
   });
   it("requires login for a direct management URL and returns login to that URL", async () => {
@@ -332,7 +349,7 @@ describe("independent management navigation and header account", () => {
   it("provides a safe research return when management is opened directly", async () => {
     session.member.is_admin = true; show("/research/admin"); await screen.findByLabelText("GitHub 用户名");
     expect(fetcher.mock.calls.some(([path]) => path.startsWith("/api/research/studies"))).toBe(false);
-    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "新建一项研究" });
+    fireEvent.click(screen.getByRole("link", { name: "返回我的研究" })); await screen.findByRole("heading", { name: "新对话" });
   });
   it("keeps independent member drafts when saving another row, refreshing or changing category", async () => {
     session.member.is_admin = true;
@@ -483,21 +500,21 @@ describe("automatic session checks and failure-only retry", () => {
 describe("compact generation and research tools", () => {
   it("keeps search and creation accessible without repeated sidebar headings", async () => {
     show(); await screen.findByText("第二份报告问题");
-    const sidebar = screen.getByRole("complementary", { name: "我的研究列表" });
-    expect(within(sidebar).queryByRole("heading")).toBeNull(); expect(within(sidebar).queryByText("搜索本人研究")).toBeNull();
-    const search = within(sidebar).getByRole("searchbox", { name: "搜索本人研究" });
-    expect(search.getAttribute("placeholder")).toBe("按研究名称搜索");
+    const sidebar = screen.getByRole("complementary", { name: "项目与对话" });
+    expect(within(sidebar).getByRole("heading", { name: "独立对话" })).toBeTruthy(); expect(within(sidebar).queryByText("搜索本人研究")).toBeNull();
+    const search = within(sidebar).getByRole("searchbox", { name: "搜索本人对话与项目" });
+    expect(search.getAttribute("placeholder")).toBe("搜索对话或项目");
     fireEvent.change(search, { target: { value: "研究乙" } });
-    await waitFor(() => expect(within(screen.getByRole("group", { name: "研究 研究甲" })).getByText("当前研究")).toBeTruthy());
+    await waitFor(() => expect(screen.queryByRole("group", { name: "对话 研究甲" })).toBeNull());
     expect(await within(sidebar).findByRole("button", { name: /研究乙/ })).toBeTruthy();
     expect(fetcher.mock.calls.some(([path]) => path.includes("search=%E7%A0%94%E7%A9%B6%E4%B9%99"))).toBe(true);
-    fireEvent.click(within(sidebar).getByRole("button", { name: "新建研究" })); await screen.findByRole("heading", { name: "新建一项研究" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "新建对话" })); await screen.findByRole("heading", { name: "新对话" });
     expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
-    expect(screen.getByRole("button", { name: "我的研究 · 选择研究" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "展开工作区" })).toBeTruthy();
   });
   it("opens quota details without submitting or changing the draft and preserves validation", async () => {
     show(); await screen.findByText("第二份报告问题");
-    const form = screen.getByRole("region", { name: "生成报告" });
+    const form = screen.getByLabelText("报告内容").closest<HTMLElement>(".wb-compose-area")!;
     expect(within(form).getByText("今日已用 2/5 · 进行中 0/1")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "生成额度详情" })).toBeNull();
     const field = within(form).getByRole("textbox", { name: "报告内容" });
@@ -507,18 +524,18 @@ describe("compact generation and research tools", () => {
     const toggle = within(form).getByRole("button", { name: "额度详情" }); fireEvent.click(toggle);
     expect(toggle.getAttribute("type")).toBe("button"); expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const details = screen.getByRole("region", { name: "生成额度详情" });
-    expect(within(details).getByText("额度跨本人所有研究合计，创建研究不计入。")).toBeTruthy(); expect(within(details).getByText(/恢复日额度/)).toBeTruthy();
+    expect(within(details).getByText("额度跨本人所有项目和独立对话合计，创建项目或对话不计入。")).toBeTruthy(); expect(within(details).getByText(/恢复日额度/)).toBeTruthy();
     fireEvent.click(toggle); expect(screen.queryByRole("region", { name: "生成额度详情" })).toBeNull();
     expect((field as HTMLTextAreaElement).value).toBe("保留的研究问题"); expect((within(form).getByLabelText("检索时间") as HTMLSelectElement).value).toBe("90");
     expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
-    expect(within(form).getByText("报告生成可能需要十几分钟，可关闭页面稍后在本研究查看。")).toBeTruthy();
+    expect(within(form).getByText("报告生成可能需要十几分钟，可关闭页面稍后回到本对话查看。")).toBeTruthy();
   });
   it("keeps pending generation disabled while quota details remain operable", async () => {
     let resolve!: (response: Response) => void;
     hook = (path, options) => path === "/api/research/studies/s1/jobs" && options.method === "POST" ? new Promise((done) => { resolve = done; }) : undefined;
     show(); await screen.findByText("第二份报告问题"); fireEvent.change(screen.getByPlaceholderText("请输入你想生成的报告内容"), { target: { value: "延迟返回的生成" } });
-    fireEvent.click(screen.getByRole("button", { name: "生成报告" })); await screen.findByRole("button", { name: "正在提交…" });
-    expect((screen.getByRole("button", { name: "正在提交…" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "生成报告" })); await screen.findByRole("button", { name: "生成报告" });
+    expect((screen.getByRole("button", { name: "生成报告" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText("检索时间") as HTMLSelectElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "额度详情" })); expect(screen.getByRole("region", { name: "生成额度详情" })).toBeTruthy();
     expect(fetcher.mock.calls.filter(([, options]) => options.method === "POST")).toHaveLength(1);
@@ -538,13 +555,13 @@ describe("compact generation and research tools", () => {
 describe("compact report cards and factual quality", () => {
   it("keeps stable generation numbers, concise dates and no search-range or generic quality warning in the list", async () => {
     jobs[0].number = 7; jobs[1].number = 42; show(); await screen.findByText("第二份报告问题");
-    const history = screen.getByRole("region", { name: "报告与生成记录" }), card = within(history).getByTestId("job-j1");
-    expect(within(card).getByText("#7")).toBeTruthy(); expect(within(history).getByText("#42")).toBeTruthy();
+    const history = screen.getByRole("list", { name: "报告请求与执行记录" }), card = within(history).getByTestId("job-j1");
+    expect(within(card).getByText("报告任务 #7")).toBeTruthy(); expect(within(history).getByText("报告任务 #42")).toBeTruthy();
     expect(within(card).queryByText(/生成记录 7/)).toBeNull(); expect(card.textContent).not.toContain("最近 30 天");
     expect(card.textContent).not.toMatch(/待核查|需进一步核查/); expect(within(card).getByText("已生成")).toBeTruthy();
     expect(within(card).getByText("2026/11/28 08:01")).toBeTruthy(); expect(within(card).getByText("2026/12/28")).toBeTruthy();
     expect(card.textContent).not.toContain("08:01:00"); expect(within(card).getByRole("button", { name: "删除这份报告" }).closest("details")?.open).toBe(false);
-    expect(within(history).getByRole("button", { name: "刷新状态" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "刷新状态" })).toBeTruthy();
   });
   it("scopes each more menu and confirmation to its own record after the list changes order", async () => {
     show(); await screen.findByText("第二份报告问题");
@@ -569,19 +586,19 @@ describe("compact report cards and factual quality", () => {
     fireEvent.click(within(card).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览");
     await screen.findByText("来源未提供相应测试条件"); expect(screen.getByText("资料检索范围")).toBeTruthy(); expect(screen.getByText(/本次选择：最近 30 天/)).toBeTruthy();
     expect(screen.getByText("2020-01-02")).toBeTruthy(); expect(screen.getByText("2020-02-01")).toBeTruthy(); expect(screen.getByText("来源编号：source-A")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy(); expect(screen.queryByText("需进一步核查")).toBeNull();
+    expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })).toBeTruthy(); expect(screen.queryByText("需进一步核查")).toBeNull();
   });
   it("does not present missing quality as approval or invent a reason", async () => {
     jobs[0].reviewStatus = undefined; jobs[0].synthesisStatus = undefined;
     show(); await screen.findByText("第二份报告问题"); const card = screen.getByTestId("job-j1"); expect(within(card).getByText("质量状态未提供")).toBeTruthy();
     fireEvent.click(within(card).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览");
-    await screen.findByText("目录未提供具体问题或依据。"); expect(screen.queryByText("审查通过")).toBeNull(); expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy();
+    await screen.findByText("目录未提供具体问题或依据。"); expect(screen.queryByText("审查通过")).toBeNull(); expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 HTML" })).toBeTruthy();
   });
   it("keeps HTML readable when an explicitly requested full JSON download fails, with no automatic metadata fetch", async () => {
     hook = (path) => path.endsWith("/report.json") ? Promise.reject(new TypeError("private raw transport")) : undefined;
     show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
     expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.json"))).toHaveLength(0); expect(screen.getByText("目录未提供实际起止日期。")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "下载 JSON" })); await screen.findByRole("button", { name: "重新读取报告" });
+    fireEvent.click(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })); await screen.findByRole("button", { name: "重新读取报告" });
     expect(screen.getByTitle("当前报告预览")).toBeTruthy(); expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.html"))).toHaveLength(1);
     expect(document.body.textContent).not.toContain("private raw transport");
   });
@@ -749,7 +766,7 @@ describe("website-owned submissions across a detached execution service", () => 
     page.unmount();
     const completed = makeJob("detached-job", "s1", "后台继续的研究", 3); jobs = jobs.map((job) => job.id === completed.id ? completed : job);
     show("/research?study=s1&job=detached-job"); await screen.findByTitle("当前报告预览"); expect(charged).toBe(3); expect(attempts).toBe(2);
-    fireEvent.click(screen.getByRole("button", { name: "返回研究" })); await screen.findByText("第一份报告问题"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(jobs).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "返回对话" })); await screen.findByText("第一份报告问题"); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(jobs).toHaveLength(3);
     expect(fetcher.mock.calls.every(([path]) => path.startsWith("/api/") && !path.startsWith("/internal/"))).toBe(true);
     expect(fetcher.mock.calls.some(([, options]) => Object.keys(options.headers ?? {}).some((key) => key.toLowerCase() === "authorization"))).toBe(false);
     expect(fetcher.mock.calls.some(([path]) => path.includes("cancel") || path.endsWith("/retry"))).toBe(false);
@@ -760,7 +777,7 @@ describe("website-owned submissions across a detached execution service", () => 
     fireEvent.click(screen.getByRole("button", { name: "刷新状态" })); await screen.findByRole("button", { name: "恢复读取" });
     const queued = within(screen.getByTestId("job-queued-detached")); expect(queued.getByText("排队中")).toBeTruthy(); expect(queued.getByText(/状态暂未更新.*等待开始/)).toBeTruthy(); expect(queued.queryByText("生成失败")).toBeNull();
     fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览");
-    expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy(); fireEvent(window, new Event("focus")); await screen.findByLabelText("账号菜单 @controlled-a");
+    expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 HTML" })).toBeTruthy(); fireEvent(window, new Event("focus")); await screen.findByLabelText("账号菜单 @controlled-a");
     expect(charged).toBe(3); expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
     expect(fetcher.mock.calls.every(([path]) => path.startsWith("/api/") && !path.includes("/internal/"))).toBe(true);
   });
@@ -774,7 +791,7 @@ it("keeps login, the draft and saved reports usable after a definite website rea
   fireEvent.click(screen.getByRole("button", { name: "生成报告" })); await screen.findByText("研究服务暂不可接收新的生成，请稍后重试。");
   expect(screen.queryByRole("button", { name: "检查本次提交结果" })).toBeNull(); expect((screen.getByRole("button", { name: "生成报告" }) as HTMLButtonElement).disabled).toBe(false);
   expect((screen.getByPlaceholderText("请输入你想生成的报告内容") as HTMLTextAreaElement).value).toBe("等待引擎恢复的草稿"); expect(jobs).toHaveLength(2); expect(charged).toBe(2);
-  fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览"); expect(screen.getByRole("button", { name: "下载 HTML" })).toBeTruthy();
+  fireEvent.click(within(screen.getByTestId("job-j1")).getByRole("button", { name: "查看报告" })); await screen.findByTitle("当前报告预览"); expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 HTML" })).toBeTruthy();
   fireEvent(window, new Event("focus")); await screen.findByLabelText("账号菜单 @controlled-a");
   expect(fetcher.mock.calls.filter(([path, options]) => path === "/api/research/studies/s1/jobs" && options.method === "POST")).toHaveLength(1);
 });
@@ -786,7 +803,7 @@ it("reads the detached engine's text quality reasons while keeping the original 
   show("/research?study=s1&job=j1"); await screen.findByText("Controlled evidence limitation");
   expect(within(screen.getByRole("region", { name: "报告质量说明" })).queryByText("报告未提供具体问题或依据。")).toBeNull();
   expect(screen.getByText("需修订", { selector: "dd" })).toBeTruthy(); await screen.findByTitle("当前报告预览");
-  expect(screen.getByRole("button", { name: "下载 JSON" })).toBeTruthy();
+  expect(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })).toBeTruthy();
   expect(fetcher.mock.calls.some(([, options]) => options.method === "POST")).toBe(false);
 });
 
@@ -823,11 +840,11 @@ describe("accepted receipt recovery and mutation races", () => {
       attempts++; if (attempts === 1) studies.push(created);
       return Promise.resolve(json(attempts === 1 ? { study: { id: created.id } } : created, 201));
     };
-    show("/research"); await screen.findByText("研究甲");
-    fireEvent.change(screen.getByLabelText("研究名称"), { target: { value: created.name } });
-    fireEvent.change(screen.getByLabelText("研究说明（选填）"), { target: { value: "保留的说明" } }); fireEvent.click(screen.getByRole("button", { name: "创建研究" }));
-    await screen.findByRole("button", { name: "检查创建结果" }); fireEvent.click(screen.getByRole("button", { name: "检查创建结果" }));
-    await screen.findByRole("heading", { name: created.name });
+    show("/research"); await screen.findByText("研究甲"); fireEvent.click(screen.getByRole("button", { name: "选择项目" }));
+    fireEvent.change(screen.getByLabelText("新项目名称"), { target: { value: created.name } });
+    fireEvent.click(screen.getByRole("button", { name: "创建项目" }));
+    await screen.findByRole("button", { name: "检查项目创建结果" }); fireEvent.click(screen.getByRole("button", { name: "检查项目创建结果" }));
+    await waitFor(() => expect(studies.filter(study => study.id === created.id)).toHaveLength(1));
     const writes = fetcher.mock.calls.filter(([path, options]) => path === "/api/research/studies" && options.method === "POST");
     expect(writes).toHaveLength(2); expect(writes[1][1].headers["Idempotency-Key"]).toBe(writes[0][1].headers["Idempotency-Key"]); expect(writes[1][1].body).toBe(writes[0][1].body);
     expect(studies.filter(study => study.id === created.id)).toHaveLength(1); expect(charged).toBe(2);
@@ -844,12 +861,12 @@ describe("accepted receipt recovery and mutation races", () => {
     let resolve!: (response: Response) => void;
     hook = (path, options) => path === "/api/research/studies/s1" && options.method === "DELETE" ? new Promise(done => { resolve = done; }) : undefined;
     show(); await screen.findByText("第二份报告问题");
-    const card = screen.getByRole("group", { name: "研究 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多研究操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除研究" }));
+    const card = screen.getByRole("group", { name: "对话 研究甲" }); fireEvent.click(within(card).getByRole("button", { name: "更多对话操作" })); fireEvent.click(within(card).getByRole("button", { name: "删除对话" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "确认" }));
     // A route can change while the network write is pending, e.g. browser history.
     fireEvent.click(screen.getByRole("button", { name: /研究乙/, hidden: true })); await screen.findByRole("heading", { name: "研究乙", hidden: true });
     await act(async () => { studies = studies.filter(study => study.id !== "s1"); resolve(new Response(null, { status: 204 })); });
-    await screen.findByRole("heading", { name: "研究乙" }); expect(screen.queryByRole("heading", { name: "新建一项研究" })).toBeNull();
+    await screen.findByRole("heading", { name: "研究乙" }); expect(screen.queryByRole("heading", { name: "新对话" })).toBeNull();
     expect(screen.getByRole("button", { name: /研究乙/ }).getAttribute("aria-current")).toBe("page");
   });
 });
@@ -899,14 +916,14 @@ describe("serial polling and retained pagination", () => {
   it("refreshes three loaded study pages on the 15s poll and resets the count on search", async () => {
     studies = Array.from({ length: 45 }, (_, i) => makeStudy(`paged-${i}`, `分页研究 ${i}`)); jobs = []; await showWithPollingClock("/research");
     expect(screen.getByText("分页研究 19")).toBeTruthy(); expect(screen.queryByText("分页研究 20")).toBeNull();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多研究" })); }); expect(screen.getByText("分页研究 39")).toBeTruthy();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多研究" })); }); expect(screen.getByText("分页研究 44")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多对话" })); }); expect(screen.getByText("分页研究 39")).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "加载更多对话" })); }); expect(screen.getByText("分页研究 44")).toBeTruthy();
     const before = listReads().length; await advance(15_000);
     expect(listReads().slice(before).map(([path]) => new URL(path, "http://localhost").searchParams.get("offset"))).toEqual(["0", "20", "40"]);
-    expect(screen.getByText("分页研究 44")).toBeTruthy(); expect(screen.getAllByRole("group", { name: /^研究 分页研究/ })).toHaveLength(45);
-    const count = listReads().length; fireEvent.change(screen.getByLabelText("搜索本人研究"), { target: { value: "分页研究 4" } });
+    expect(screen.getByText("分页研究 44")).toBeTruthy(); expect(screen.getAllByRole("group", { name: /^对话 分页研究/ })).toHaveLength(45);
+    const count = listReads().length; fireEvent.change(screen.getByLabelText("搜索本人对话与项目"), { target: { value: "分页研究 4" } });
     await act(async () => {}); expect(listReads().slice(count).map(([path]) => new URL(path, "http://localhost").searchParams.get("offset"))).toEqual(["0"]);
-    expect(screen.getAllByRole("group", { name: /^研究 分页研究/ })).toHaveLength(6);
+    expect(screen.getAllByRole("group", { name: /^对话 分页研究/ })).toHaveLength(6);
   });
   it("preserves three loaded job pages on a status refresh", async () => {
     jobs = Array.from({ length: 45 }, (_, i) => makeJob(`history-${i}`, "s1", `分页生成 ${i}`, i + 1)); show();
@@ -929,7 +946,7 @@ describe("serial polling and retained pagination", () => {
   it("suspends hidden polls and resumes both loops when the tab becomes visible", async () => {
     jobs = [makeJob("visible-job", "s1", "可见时轮询", 1, "queued")]; await showWithPollingClock(); expect(screen.getByTestId("job-visible-job")).toBeTruthy();
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    const before = fetcher.mock.calls.length; await advance(20_000); expect(fetcher.mock.calls).toHaveLength(before);
+    await act(async () => {}); const before = fetcher.mock.calls.map(([path]) => path); await advance(20_000); expect(fetcher.mock.calls.map(([path]) => path)).toEqual(before);
     hidden.mockReturnValue(false); fireEvent(document, new Event("visibilitychange")); const lists = listReads().length;
     await advance(5000); expect(fetcher.mock.calls.filter(([path]) => path.startsWith("/api/research/studies/s1/jobs?")).length).toBeGreaterThan(1);
     await advance(10_000); expect(listReads().length).toBe(lists + 1);
