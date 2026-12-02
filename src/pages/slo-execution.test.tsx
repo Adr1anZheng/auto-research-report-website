@@ -27,6 +27,19 @@ describe("SLO execution topic", () => {
     expect(render(path)).toContain("同一条请求的用户与设备时间线");
   });
 
+  it("gives every problem an evidence comparison and every paper a guide entry", () => {
+    const guide = render(path);
+    const analysis = render(path + "?view=analysis");
+    for (const topicProblem of material) {
+      expect(guide).toContain("problem=" + topicProblem.id);
+      for (const paper of topicProblem.papers) {
+        expect(guide).toContain("card=" + paper.id);
+      }
+    }
+    expect(analysis.match(/aria-label="机制与对照"/g)).toHaveLength(material.length);
+    expect(analysis).toContain("P99 相邻间隔");
+  });
+
   for (const problem of material) {
     for (const card of [...problem.papers, ...problem.prs]) {
       it("opens the evidence for " + card.id, () => {

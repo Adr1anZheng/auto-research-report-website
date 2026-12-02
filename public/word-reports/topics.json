@@ -5962,21 +5962,21 @@
     {
       "id": "slo-inference-execution",
       "title": "面向 SLO 的推理执行优化",
-      "description": "跟踪一条在线请求，观察长输入、混批和跨卡等待如何改变首 token、输出间隔与整答完成时间。",
+      "description": "从首 token 到整答完成，沿八个执行问题核对 Prefill 计算、Decode 访存、KV 恢复、跨卡通信和主机等待。",
       "labels": {},
       "entries": [],
       "counts": {
-        "total": 2,
+        "total": 6,
         "byRepository": {
-          "vllm": 1,
+          "vllm": 5,
           "vllm-ascend": 1
         }
       },
       "coverage": {
-        "firstDay": "2026-07-22",
+        "firstDay": "2024-04-11",
         "lastDay": "2026-11-13",
-        "days": 2,
-        "prs": 2
+        "days": 6,
+        "prs": 6
       }
     }
   ]

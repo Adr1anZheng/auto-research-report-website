@@ -7,6 +7,7 @@ import AclGraphAnalysis from "./AclGraphAnalysis";
 import { resolveAclGraphSearch } from "./AclGraphTopic";
 import { getAclGraphAnalysisStats, loadProblems } from "./aclgraph-analysis";
 import material from "../../topics/slo-inference-execution/problems.json";
+import SloProblemEvidence from "./SloProblemEvidence";
 import SloExecutionGuide from "./SloExecutionGuide";
 
 const problems = loadProblems([material]);
@@ -41,6 +42,7 @@ export default function SloExecutionTopic({ topic }: { topic: Topic }) {
       label, to: { pathname: `/topics/${topic.id}`, search },
       current: Boolean(search) === (section === "analysis") ? "page" : undefined,
     }))}>
-    {section === "analysis" ? <AclGraphAnalysis problems={problems} editorial={editorial} /> : <SloExecutionGuide />}
+    {section === "analysis" ? <AclGraphAnalysis problems={problems} editorial={editorial}
+      renderProblemDetail={problem => <SloProblemEvidence id={problem.id} />} /> : <SloExecutionGuide problems={problems} />}
   </TopicDetailLayout>;
 }

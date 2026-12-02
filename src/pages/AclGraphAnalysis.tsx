@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -83,7 +83,8 @@ const aclEditorial = {
   background: "背景（痛点与场景）", progress: "现有工作局限", opportunity: "研究机会（Research Gap）",
 };
 
-export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, editorial = aclEditorial }: {
+export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, editorial = aclEditorial, renderProblemDetail }: {
+  renderProblemDetail?: (problem: AclGraphProblem) => ReactNode;
   problems?: readonly AclGraphProblem[];
   editorial?: typeof aclEditorial;
 }) {
@@ -220,6 +221,8 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, editori
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}
         </div>
+
+        {renderProblemDetail?.(problem)}
 
         <div className="acl-cards-block">
           {papers.length > 0 && <div className="acl-card-group">
