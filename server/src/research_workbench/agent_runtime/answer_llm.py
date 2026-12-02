@@ -7,12 +7,10 @@ A local fallback never resends a paid request or invents a zero-cost settlement.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import socket
 import time
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
@@ -26,6 +24,7 @@ from ..retrieval.transport_security import (
     bounded_integer,
     no_cookie_jar,
     positive_seconds,
+    public_host,
     validate_endpoint,
     validate_proxy,
 )
@@ -156,98 +155,35 @@ class AnswerLLMResult:
     cost_nusd: int | None = None
 
 
-class _ProxyTLSStream:
-    """Keep certificate verification bound to the origin through a pinned CONNECT."""
-
-    def __init__(self, stream, target, *, proxy_tls=False):
-        self._stream = stream
-        self._target = target
-        self._proxy_tls = proxy_tls
-
-    async def read(self, max_bytes, timeout=None):
-        return await self._stream.read(max_bytes, timeout=timeout)
-
-    async def write(self, buffer, timeout=None):
-        return await self._stream.write(buffer, timeout=timeout)
-
-    async def aclose(self):
-        await self._stream.aclose()
-
-    def get_extra_info(self, info):
-        return self._stream.get_extra_info(info)
-
-    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
-        # The outer TLS connection verifies the HTTPS proxy, independently of
-        # the inner connection's origin certificate. Never substitute its name.
-        if self._proxy_tls:
-            self._proxy_tls = False
-        elif self._target and server_hostname == self._target[0]:
-            server_hostname = self._target[1]
-        stream = await self._stream.start_tls(
-            ssl_context=ssl_context, server_hostname=server_hostname, timeout=timeout
-        )
-        return _ProxyTLSStream(stream, self._target)
-
-
-class _ProxyTLSBackend:
-    def __init__(self, backend, target, *, proxy_tls):
-        self._backend = backend
-        self._target = target
-        self._proxy_tls = proxy_tls
-
-    async def connect_tcp(self, *args, **kwargs):
-        stream = await self._backend.connect_tcp(*args, **kwargs)
-        return _ProxyTLSStream(stream, self._target.get(), proxy_tls=self._proxy_tls)
-
-    async def connect_unix_socket(self, *args, **kwargs):
-        stream = await self._backend.connect_unix_socket(*args, **kwargs)
-        return _ProxyTLSStream(stream, self._target.get(), proxy_tls=self._proxy_tls)
-
-    async def sleep(self, seconds):
-        await self._backend.sleep(seconds)
-
-
 class _PublicTransport(httpx.AsyncHTTPTransport):
-    """Resolve, validate and pin each connection's destination; keep TLS SNI."""
+    """Pin direct destinations; delegate hostname resolution to a trusted proxy."""
 
     def __init__(self, *, allow_private_http=False, **kwargs):
         self.allow_private_http = allow_private_http
-        self._proxy = kwargs.get("proxy")
-        self._target = ContextVar("answer_llm_tls_target", default=None)
+        self._proxy = validate_proxy(kwargs.get("proxy"))
         super().__init__(**kwargs)
-        if self._proxy:
-            # httpcore's CONNECT tunnel does not honor sni_hostname. Adapt its
-            # network backend while retaining HTTPX's pooling/error handling.
-            self._pool._network_backend = _ProxyTLSBackend(
-                self._pool._network_backend,
-                self._target,
-                proxy_tls=httpx.URL(self._proxy).scheme == "https",
-            )
 
     async def handle_async_request(self, request):
+        try:
+            validate_endpoint(str(request.url), allow_private_http=self.allow_private_http)
+        except ValueError:
+            raise AnswerLLMError("endpoint_blocked", delivery_state="not_sent") from None
+        # The explicit gateway validates/resolves the destination. Replacing this
+        # hostname would bypass its hostname policy and break CONNECT allowlists.
+        if self._proxy:
+            return await super().handle_async_request(request)
         host = request.url.host
         loopback = self.allow_private_http and host in {"localhost", "127.0.0.1", "::1"}
-        target = None
         if not loopback:
             addresses = await asyncio.get_running_loop().getaddrinfo(
                 host, request.url.port or 443, type=socket.SOCK_STREAM
             )
-            if not addresses or any(
-                not ipaddress.ip_address(item[4][0]).is_global for item in addresses
-            ):
+            if not addresses or any(not public_host(item[4][0]) for item in addresses):
                 raise AnswerLLMError("endpoint_blocked", delivery_state="not_sent")
-            # DNS is not consulted again for the socket or proxy CONNECT destination.
-            target = (addresses[0][4][0], host)
-            request.url = request.url.copy_with(host=target[0])
-            if self._proxy:
-                request.extensions.pop("sni_hostname", None)
-            else:
-                request.extensions["sni_hostname"] = host
-        token = self._target.set(target)
-        try:
-            return await super().handle_async_request(request)
-        finally:
-            self._target.reset(token)
+            request.headers["Host"] = request.url.netloc.decode("ascii")
+            request.url = request.url.copy_with(host=addresses[0][4][0])
+            request.extensions["sni_hostname"] = host
+        return await super().handle_async_request(request)
 
 
 def _usage(value, *, require_go=False):
@@ -411,7 +347,7 @@ class OpenAICompatibleAnswerLLMClient:
             "Accept-Encoding": "identity",
             "User-Agent": "research-workbench/4.0",
         }
-        is_opencode = urlsplit(self.config.base_url).hostname == "opencode.ai"
+        is_opencode = urlsplit(self.config.base_url).hostname.rstrip(".") == "opencode.ai"
         if is_opencode:
             # A fresh opaque identifier never exposes a private runtime session ID.
             headers["x-opencode-session"] = uuid4().hex
@@ -478,9 +414,7 @@ class OpenAICompatibleAnswerLLMClient:
                         }:
                             raise ValueError
                         if value.get("usage") is not None:
-                            usage = _usage(
-                                value["usage"], require_go=self.config.strict_zdr and is_opencode
-                            )
+                            usage = _usage(value["usage"], require_go=is_opencode)
                         choices = value.get("choices", [])
                         if not isinstance(choices, list) or len(choices) > 1:
                             raise ValueError

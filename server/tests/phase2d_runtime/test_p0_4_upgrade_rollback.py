@@ -591,12 +591,17 @@ def test_deployment_bundle_has_valid_config_and_applicable_unified_patches(tmp_p
     for patch in bundle.glob("*.patch"):
         assert patch.read_text().startswith("--- a/")
         result = subprocess.run(
-            ["patch", "--dry-run", "-p1", "-i", str(patch)], cwd=tmp_path, capture_output=True
+            ["patch", "--dry-run", "--fuzz=0", "-p1", "-i", str(patch)],
+            cwd=tmp_path,
+            capture_output=True,
         )
         assert result.returncode == 0, result.stdout
     gateway_patch = bundle / "egress-and-supervisord.patch"
     subprocess.run(
-        ["patch", "-p1", "-i", str(gateway_patch)], cwd=tmp_path, capture_output=True, check=True
+        ["patch", "--fuzz=0", "-p1", "-i", str(gateway_patch)],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
     )
     spec = importlib.util.spec_from_file_location(
         "phase2d_test_gateway", tmp_path / "scripts/workbench_egress_gateway.py"
@@ -929,12 +934,15 @@ def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, 
     )
     preserved = Path(restored["preservation_directory"])
     recorded = [json.loads(line) for line in calls.read_text().splitlines()]
+    command = next(row for row in recorded if row[0] == "restore-v4")
+    target = Path(command[command.index("--target-dir") + 1])
+    assert target.is_dir() and not target.is_relative_to(preserved)
     assert [
         "restore-v4",
         "--backup-dir",
         str(native),
         "--target-dir",
-        str(preserved / "restored"),
+        str(target),
         "--manifest-sha256",
         digest,
         "--revocation-dir",
@@ -944,7 +952,7 @@ def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, 
         "--preserve-revocations-from",
         str(preserved / "revocations"),
         "--preserve-revocations-from",
-        str(extra),
+        str(preserved / "external/0"),
         "--execute",
     ] in recorded
     assert restored["steps"][4]["details"]["native_restore"] == "completed"

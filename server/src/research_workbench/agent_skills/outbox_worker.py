@@ -212,6 +212,20 @@ class AgentOutboxWorker:
             )
             return True
 
+    def _defer(self, event, cutoff):
+        # Claim increments attempts to fence crashes. A successfully scheduled
+        # expiry is not a failed execution: refund that claim atomically with
+        # releasing its lease, so even max_retries=1 can wait until the cutoff.
+        with self.control_store.transaction() as db:
+            changed = db.execute(
+                "UPDATE wb_agent_outbox SET state='pending',attempts=MAX(0,attempts-1),"
+                "lease_token=NULL,lease_until=NULL,next_at=?,error_code='source_archived' "
+                "WHERE event_id=? AND lease_token=? AND state='running'",
+                (cutoff, event["event_id"], event["lease_token"]),
+            ).rowcount
+        if changed:
+            self._mark(event, "pending", "source_archived")
+
     def _retry(self, event, error_code, *, next_at=None):
         if error_code not in SAFE_ERROR_CODES:
             error_code = "internal_error"
@@ -602,7 +616,7 @@ class AgentOutboxWorker:
                 cutoff = row["user_readable_until"] if row else private[0] if private else None
                 cutoff = self._shorten_cutoff(owner, identity, cutoff) if private else cutoff
                 if _valid_cutoff(cutoff) and self.clock() < cutoff:
-                    self._retry(event, "source_archived", next_at=cutoff)
+                    self._defer(event, cutoff)
                     return False
                 # A restored private cutoff must never extend the authoritative one.
                 self._shorten_cutoff(owner, identity, cutoff)

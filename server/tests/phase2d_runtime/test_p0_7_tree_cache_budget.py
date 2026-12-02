@@ -14,6 +14,7 @@ from research_workbench.retrieval.tree_builder import KBTree, build_report_tree
 from research_workbench.retrieval.tree_cache import (
     MAX_CACHE_BYTES,
     KBTreeCache,
+    TreeCacheCapacityError,
     estimate_tree_entry_bytes,
 )
 
@@ -97,13 +98,10 @@ def test_byte_lru_eviction_and_transient_oversized_cleanup():
     finally:
         cache.close()
     tiny = KBTreeCache(max_bytes=1024)
-    with tiny.acquire("a", 1, "1", lambda: value) as transient:
-        assert tiny.stats()["current_bytes"] == 0
-        assert transient.index.search("needle")
-        transient_index = transient.index
+    with pytest.raises(TreeCacheCapacityError), tiny.acquire("a", 1, "1", lambda: value):
+        pytest.fail("a 1 KiB cache cannot allocate a SQLite index")
+    assert tiny.stats()["live_bytes"] == 0
     assert tiny.stats()["oversized_bypasses"] == 1
-    with pytest.raises(sqlite3.ProgrammingError):
-        transient_index.search("needle")
     tiny.close()
 
 
@@ -114,9 +112,10 @@ def test_pinned_entry_remains_charged_and_usable_on_invalidation():
         cache.invalidate_owner("a")
         before = cache.stats()["current_bytes"]
         assert before > 0
-        with cache.acquire("b", 1, "1", lambda: value):
-            assert cache.stats()["current_bytes"] == before
-            assert leased.index.search("needle")
+        with pytest.raises(TreeCacheCapacityError), cache.acquire("b", 1, "1", lambda: value):
+            pytest.fail("a full pinned cache must reject an uncharged allocation")
+        assert cache.stats()["current_bytes"] == before
+        assert leased.index.search("needle")
         cache.close()
         assert leased.index.search("needle")
     assert cache.stats()["current_bytes"] == 0

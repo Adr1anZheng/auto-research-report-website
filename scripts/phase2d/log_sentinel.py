@@ -92,33 +92,41 @@ def scan_text(text, canary_values=(), *, file="<memory>"):
     for rule, pattern in RULES.items():
         for match in re.finditer(pattern, text, re.I):
             add(match.start(), rule, rule)
-    # Escaped JSON headers (e.g. Authorization:\\tBearer) are checked decoded too.
-    try:
-        payload = json.loads(text)
-    except (ValueError, RecursionError):
-        payload = None
-    if payload is not None:
 
-        def strings(obj):
-            if isinstance(obj, dict):
-                for key, value in obj.items():
-                    if isinstance(value, str):
-                        yield str(key) + ": " + value
-                    else:
-                        yield from strings(value)
-            elif isinstance(obj, list):
-                for value in obj:
-                    yield from strings(value)
-            elif isinstance(obj, str):
-                yield obj
-
-        for value in strings(payload):
+    def decoded(document, offset):
+        try:
+            json.loads(document)
+        except (ValueError, RecursionError):
+            return
+        # Enumerate string tokens at every nesting level, including object keys.
+        # Their source offsets remain accurate even for duplicate keys/values or
+        # decoded strings containing newlines. Never rescan decoded line numbers.
+        token = r'"(?:[^"\\]|\\.)*"'
+        for match in re.finditer(token, document):
+            value = json.loads(match[0])
+            for identity, canary in canary_values:
+                if any(variant in value for variant in variants(canary)):
+                    add(offset + match.start(), "canary", identity)
             for rule, pattern in RULES.items():
                 if re.search(pattern, value, re.I):
-                    # Serialized key location gives the exact line for structured payloads.
-                    key = value.split(": ", 1)[0]
-                    index = text.find(json.dumps(key))
-                    add(max(0, index), rule, rule)
+                    add(offset + match.start(), rule, rule)
+        # Reconstruct key/value headers, whose separators are JSON syntax rather
+        # than part of either decoded string (e.g. Authorization: Bearer\\t...).
+        for match in re.finditer(
+            r"(" + token + r")\s*:\s*(" + token + r"|[\[{])", document
+        ):
+            key = json.loads(match[1])
+            value = json.loads(match[2]) if match[2].startswith('"') else match[2]
+            for rule, pattern in RULES.items():
+                if re.search(pattern, key + ": " + value, re.I):
+                    add(offset + match.start(), rule, rule)
+
+    decoded(text, 0)
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if line.strip():
+            decoded(line, offset)
+        offset += len(line)
     unique = {tuple(item.values()): item for item in findings}
     return sorted(
         unique.values(),

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -116,50 +117,66 @@ class SystemOneSettings:
 
 def read_notes_secrets(path):
     try:
-        return parse_notes_secrets(read_private_file(path, max_bytes=8192).decode("utf-8"))
+        return parse_notes_secrets(read_private_file(path, max_bytes=262_144).decode("utf-8"))
     except (ValueError, UnicodeError):
         raise ValueError("invalid private notes secret file") from None
 
 
 def parse_notes_secrets(value):
-    # Normalize flat and Track 3 key-ring shapes without cross-integration fallback.
+    # Track 3 EnvOrFileIntegrationSecretResolver._parse contract, with a flat
+    # return shape for the pre-merge resolver. Never include credentials in errors.
+    def identifier(item):
+        return (
+            isinstance(item, str)
+            and 0 < len(item) <= 200
+            and not any(c.isspace() or unicodedata.category(c).startswith("C") for c in item)
+        )
+
+    def pairs(items):
+        result = {}
+        for key, child in items:
+            if key in result:
+                raise ValueError
+            result[key] = child
+        return result
+
+    def invalid_constant(_):
+        raise ValueError
+
     try:
-        if not isinstance(value, str) or len(value) > 8192:
+        if not isinstance(value, str):
             raise ValueError
-        data = json.loads(value)
-        if not isinstance(data, dict) or len(data) > 100:
+        data = json.loads(value, object_pairs_hook=pairs, parse_constant=invalid_constant)
+        if not isinstance(data, dict):
+            raise ValueError
+        if "integrations" in data:
+            if set(data) != {"integrations"}:
+                raise ValueError
+            data = data["integrations"]
+        if not isinstance(data, dict):
             raise ValueError
         normalized = {}
-        for integration, keys in data.items():
-            if (
-                not isinstance(integration, str)
-                or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", integration)
-                or not isinstance(keys, dict)
-                or not keys
+        for integration, entry in data.items():
+            if not identifier(integration) or not isinstance(entry, dict) or not entry:
+                raise ValueError
+            structured = "keys" in entry
+            if structured and (
+                not entry.keys() <= {"keys", "active_key_id"} or not isinstance(entry["keys"], dict)
             ):
                 raise ValueError
-            if isinstance(keys.get("keys"), dict):
-                if keys.keys() - {"keys", "active_key_id"}:
-                    raise ValueError
-                active = keys.get("active_key_id")
-                keys = keys["keys"]
-                if (
-                    not keys
-                    or active is not None
-                    and (not isinstance(active, str) or active not in keys)
-                ):
-                    raise ValueError
+            keys = entry["keys"] if structured else entry
             for key, secret in keys.items():
                 if (
-                    not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", key)
+                    not identifier(key)
                     or not isinstance(secret, str)
-                    or not 16 <= len(secret) <= 4096
-                    or any(not 33 <= ord(c) <= 126 for c in secret)
+                    or len(secret.encode("utf-8")) < 16
                 ):
                     raise ValueError
+            if structured and "active_key_id" in entry and not identifier(entry["active_key_id"]):
+                raise ValueError
             normalized[integration] = keys
         return normalized
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError, UnicodeError):
         raise ValueError("invalid notes secret configuration") from None
 
 
@@ -210,7 +227,9 @@ class NotesConfig:
                 raise ValueError("invalid notes pull identity")
         for name in ("pull_interval_seconds", "pull_timeout_seconds"):
             object.__setattr__(self, name, positive_seconds(getattr(self, name)))
-        object.__setattr__(self, "pull_batch_limit", bounded_integer(self.pull_batch_limit, 1, 500))
+        object.__setattr__(self, "pull_batch_limit", bounded_integer(self.pull_batch_limit, 1, 100))
+        if self.pull_timeout_seconds > 120.0:
+            raise ValueError("invalid notes pull timeout")
         if self.pull_enabled and not (
             self.configured
             and (

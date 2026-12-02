@@ -669,7 +669,7 @@ def test_transient_fallback_preserves_mention_selected_tool_output(env):
     "proxy",
     ["http://proxy.example:8080", "https://proxy.example:8443", "https://93.184.216.34:8443"],
 )
-def test_answer_proxy_pins_connect_and_verifies_both_tls_names(monkeypatch, proxy):
+def test_answer_proxy_preserves_connect_and_verifies_both_tls_names(monkeypatch, proxy):
     import ssl
 
     import httpcore
@@ -705,8 +705,7 @@ def test_answer_proxy_pins_connect_and_verifies_both_tls_names(monkeypatch, prox
             return stream
 
         async def resolve(host, port, **_kwargs):
-            assert host == "opencode.ai"
-            return [(2, 1, 6, "", ("93.184.216.34", port))]
+            raise AssertionError("trusted proxy must resolve the target hostname")
 
         monkeypatch.setattr(AutoBackend, "connect_tcp", connect)
         monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
@@ -720,7 +719,7 @@ def test_answer_proxy_pins_connect_and_verifies_both_tls_names(monkeypatch, prox
         assert tls_names == (
             [proxy_url.host, "opencode.ai"] if proxy_url.scheme == "https" else ["opencode.ai"]
         )
-        assert b"CONNECT 93.184.216.34:443 HTTP/1.1" in b"".join(writes)
+        assert b"CONNECT opencode.ai:443 HTTP/1.1" in b"".join(writes)
         assert b"Host: opencode.ai" in b"".join(writes)
         assert stream._closed
 

@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from ..agent_storage.cold_retention import load_cold_session
-from ..agent_storage.user_kb_store import _summary_chars
+from ..agent_storage.user_kb_store import _summary_chars, build_safe_fts_query
 from ..retrieval.decision_rag import (
     CircuitBreaker,
     ConversationalNotepad,
@@ -44,7 +44,7 @@ from ..retrieval.tree_builder import (
     build_session_tree,
     estimate_tokens,
 )
-from ..retrieval.tree_cache import KBTreeCache
+from ..retrieval.tree_cache import KBTreeCache, TreeCacheCapacityError
 from .answer_llm import deterministic_answer
 from .ledger import AgentLedgerManager, integer
 from .reference_contract import ReferenceResolver, clean_string
@@ -753,6 +753,15 @@ class SkillRuntime:
         # streaming SQLite scan, without rebuilding Python nodes or FTS postings.
         # Include policy scope and cutoff transitions, even when no writer runs.
         with self.service.kb_store.connection(context.owner_user_id) as db:
+            # Reserve the tree builder's working set before materializing rows,
+            # paths, immutable nodes, or tokenized strings. The path term also
+            # covers repeated ancestor titles; oversized work stays in owner FTS.
+            count, text_bytes, title_bytes = db.execute(
+                "SELECT COUNT(*),COALESCE(SUM(length(CAST(body AS BLOB)) + "
+                "length(CAST(title AS BLOB)) + length(CAST(search_text AS BLOB))),0),"
+                "COALESCE(SUM(length(CAST(title AS BLOB))),0) FROM kb_nodes"
+            ).fetchone()
+            builder_bytes = 256 * 1024 + count * 16384 + 64 * text_bytes + 8 * count * title_bytes
             generation = db.execute("SELECT kb_generation FROM agent_kb_meta").fetchone()[0]
             digest = hashlib.sha256()
             for table in (
@@ -792,29 +801,125 @@ class SkillRuntime:
                                 type(cutoff) not in (int, float) or self.service.clock() >= cutoff
                             ).encode()
                         )
-        with self.service.tree_cache.acquire(
-            context.owner_user_id, generation, digest.hexdigest(), lambda: self._tree(context)[0]
-        ) as entry:
-            # Reauthorize actual rows on every query; cache keys are never an ACL.
-            authorized = set()
-            with self.service.kb_store.connection(context.owner_user_id) as db:
-                for node in entry.tree.at_level(3):
-                    row = db.execute(
-                        "SELECT n.*,s.source_version FROM kb_nodes n JOIN kb_sources s ON s.source_key=n.source_id WHERE n.node_id=?",
-                        (node.node_id,),
-                    ).fetchone()
-                    if row is None or (row["body"], row["title"], row["source_version"]) != (
-                        node.body,
-                        node.title,
-                        node.source_version,
-                    ):
-                        raise fail("stream_resume_unavailable")
-                    self.authorize_node(context, db, row)
-                    authorized.add(node.source_key)
-            policy = SourceAccessPolicy(
-                authorized_source_keys=frozenset(authorized), clock=self.service.clock
-            )
-            return await self._search_tree(context, query, entry.tree, policy, entry.index)
+        try:
+            with self.service.tree_cache.acquire(
+                context.owner_user_id,
+                generation,
+                digest.hexdigest(),
+                lambda: self._tree(context)[0],
+                builder_bytes=builder_bytes,
+            ) as entry:
+                # Reauthorize actual rows on every query; cache keys are never an ACL.
+                authorized = set()
+                with self.service.kb_store.connection(context.owner_user_id) as db:
+                    for node in entry.tree.at_level(3):
+                        row = db.execute(
+                            "SELECT n.*,s.source_version FROM kb_nodes n JOIN kb_sources s ON s.source_key=n.source_id WHERE n.node_id=?",
+                            (node.node_id,),
+                        ).fetchone()
+                        if row is None or (row["body"], row["title"], row["source_version"]) != (
+                            node.body,
+                            node.title,
+                            node.source_version,
+                        ):
+                            raise fail("stream_resume_unavailable")
+                        self.authorize_node(context, db, row)
+                        authorized.add(node.source_key)
+                policy = SourceAccessPolicy(
+                    authorized_source_keys=frozenset(authorized), clock=self.service.clock
+                )
+                return await self._search_tree(context, query, entry.tree, policy, entry.index)
+        except TreeCacheCapacityError:
+            pass
+        return await self._search_owner_fts(context, query)
+
+    async def _search_owner_fts(self, context, query):
+        """Bounded lexical fallback using the owner's already maintained index.
+
+        No tree, transient in-memory index, or new SQLite connection is created.
+        Stream candidates and reauthorize before the result limit, exactly as on
+        the tree path. Existing owner-store connection memory belongs to that
+        store's budget, not an uncharged allocation owned by KBTreeCache.
+        """
+        hits, lineage = [], {}
+        expression = build_safe_fts_query(query)
+        self.service.tree_cache.record_owner_disk_fallback()
+        with self.service.kb_store.connection(context.owner_user_id) as db:
+            settings = {
+                name: db.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("cache_size", "temp_store", "mmap_size")
+            }
+            cursor = None
+            try:
+                db.execute("PRAGMA cache_size=-128")
+                db.execute("PRAGMA temp_store=FILE")
+                db.execute("PRAGMA mmap_size=0")
+                cursor = (
+                    db.execute(
+                        "SELECT n.*,s.source_type,s.source_id AS original_source_id "
+                        "FROM kb_nodes_fts JOIN kb_nodes n ON n.id=kb_nodes_fts.rowid "
+                        "JOIN kb_sources s ON s.source_key=n.source_id "
+                        "WHERE kb_nodes_fts MATCH ? ORDER BY rank,n.node_id",
+                        (expression,),
+                    )
+                    if expression
+                    else None
+                )
+                try:
+                    for row in cursor or ():
+                        try:
+                            refs, archived = self.authorize_node(context, db, row)
+                        except AgentRuntimeError:
+                            continue
+                        if not row["body"]:
+                            continue
+                        retained = refs if row["retention_class"] != "source_excerpt" else ()
+                        lineage[row["node_id"]] = (refs, retained)
+                        hits.append(
+                            dict(
+                                resourceId=row["node_id"],
+                                text=row["body"][:31000],
+                                textTruncated=len(row["body"]) > 31000,
+                                sourceId=row["source_id"],
+                                sourceArchived=archived,
+                                score=None,
+                                scoreKind="retrieval_relevance",
+                                modelId="fts5_local",
+                                sourcePath=row["title"] or row["source_id"],
+                                title=row["title"],
+                                level=3,
+                                **(
+                                    {"reportId": row["original_source_id"]}
+                                    if row["source_type"] == "report"
+                                    else {}
+                                ),
+                            )
+                        )
+                        if len(hits) == 20:
+                            break
+                finally:
+                    if cursor is not None:
+                        cursor.close()
+            finally:
+                for name, value in settings.items():
+                    db.execute(f"PRAGMA {name}={int(value)}")
+        data = self.bounded_items("hits", hits, mode="fts5_fallback", capacityFallback=True)
+        refs, retained = set(), set()
+        for hit in data["hits"]:
+            own, keep = lineage[hit["resourceId"]]
+            refs.update(own)
+            retained.update(keep)
+        self.service.track_sources(context.state, refs, retained)
+        await context.checkpoint()
+        self.service.verify_sources(context.state, refs)
+        data["sourceArchived"] = any(hit["sourceArchived"] for hit in data["hits"])
+        return SkillOutput(
+            data,
+            tuple(sorted(refs)),
+            tuple(dict(resourceId=hit["resourceId"]) for hit in data["hits"]),
+            data["sourceArchived"],
+            tuple(sorted(retained)),
+        )
 
     async def _search_tree(self, context, query, tree, policy, index):
         state = context.state

@@ -1,16 +1,23 @@
 """Nine-step offline rollback with durable latest-fact preservation and replay."""
 
+import fcntl
 import hashlib
 import json
 import math
 import os
+import tempfile
 import time
+from uuid import uuid4
+from contextlib import ExitStack
 from pathlib import Path
 
 if __package__:
     from . import _common as c
 else:
     import _common as c
+
+STATE = ".rollback-state.json"
+RESTORE_PENDING = "restore-pending.json"
 
 STEPS = (
     "quiesce_writes",
@@ -163,6 +170,21 @@ def merge_table(conn, source, table):
 
 def replay_auth(conn, latest):
     members = {r["user_id"]: r for r in rows(latest, "wb_auth_members")}
+    # Preserve complete parent identities before credentials, quotas or charges.
+    if members:
+        keys = list(next(iter(members.values())))
+        c.require(
+            set(keys) <= c.columns(conn, "wb_auth_members"),
+            "member_schema_incompatible",
+        )
+        conn.executemany(
+            f"INSERT OR IGNORE INTO wb_auth_members({','.join(map(c.ident, keys))}) VALUES({','.join('?' for _ in keys)})",
+            [tuple(row[key] for key in keys) for row in members.values()],
+        )
+        c.require(
+            set(members) <= {r["user_id"] for r in rows(conn, "wb_auth_members")},
+            "member_identity_conflict",
+        )
     changed = 0
     for old in rows(conn, "wb_auth_members"):
         new = members.get(old["user_id"])
@@ -214,7 +236,17 @@ def replay_auth(conn, latest):
                 "UPDATE wb_auth_local_credentials SET disabled_at=COALESCE(disabled_at,?) WHERE user_id=?",
                 (time.time(), old["user_id"]),
             )
+    disabled_credentials = {
+        row["user_id"]: row["disabled_at"]
+        for row in rows(conn, "wb_auth_local_credentials")
+        if row["disabled_at"] is not None
+    }
     merge_table(conn, latest, "wb_auth_local_credentials")
+    for user, at in disabled_credentials.items():
+        conn.execute(
+            "UPDATE wb_auth_local_credentials SET disabled_at=COALESCE(disabled_at,?) WHERE user_id=?",
+            (at, user),
+        )
     # Pending OAuth exchanges/invitations cannot safely cross rollback.
     for table in ("wb_auth_oauth", "wb_auth_invitations", "wb_auth_notices"):
         if table in c.tables(conn):
@@ -280,8 +312,13 @@ def private_delete(conn, kind, object_id, at):
     )
 
 
-def replay_private(data, preserved, facts):
-    from research_workbench.agent_storage import UserKBStore, purge_deleted_report
+def replay_private(data, preserved, facts, expired_reports=(), unavailable_reports=()):
+    from research_workbench.agent_storage import (
+        UserKBStore,
+        apply_report_cold_archive,
+        purge_deleted_report,
+        sweep_expired_reports,
+    )
 
     count = 0
     root = data / "private-agents"
@@ -372,6 +409,27 @@ def replay_private(data, preserved, facts):
                 c.atomic(
                     owner / archive.relative_to(latest_owner), archive.read_bytes()
                 )
+            for fact in expired_reports:
+                if fact["ownerUserId"] != owner.name:
+                    continue
+                identity, at = fact["objectId"], fact["at"]
+                with store.transaction(owner.name) as conn:
+                    conn.execute(
+                        "UPDATE kb_sources SET readable_until=MIN(COALESCE(readable_until,?),?) WHERE source_type='report' AND (source_key=? OR source_id=?)",
+                        (at, at, identity, identity),
+                    )
+                apply_report_cold_archive(
+                    store, owner.name, identity, now=max(time.time(), at)
+                )
+            sweep_expired_reports(store, owner.name)
+            # An absent catalog row is uncertain, never a permanent deletion.
+            with store.transaction(owner.name) as conn:
+                for fact in unavailable_reports:
+                    if fact["ownerUserId"] == owner.name:
+                        conn.execute(
+                            "UPDATE kb_sources SET state='blocked' WHERE source_type='report' AND (source_key=? OR source_id=?) AND state NOT IN ('deleted','summary_only')",
+                            (fact["objectId"], fact["objectId"]),
+                        )
             for (kind, identity), at in pending.items():
                 if kind == "report":
                     purge_deleted_report(
@@ -393,6 +451,7 @@ def native_replay(data, revocations, backup, artifacts=None, args=None):
 
 
 def replay(data, preserved, facts):
+    facts = list(facts)
     database = data / "workbench.sqlite3"
     with c.db(preserved / "workbench.sqlite3") as latest:
         if "wb_agent_meta" in c.tables(latest):
@@ -405,6 +464,51 @@ def replay(data, preserved, facts):
 
                 migrate_control_plane_to_v4(database)
         with c.db(database, readonly=False) as conn, conn:
+            for source in (conn, latest):
+                for row in rows(source, "wb_research_tombstones"):
+                    facts.append(
+                        dict(
+                            kind=row["kind"],
+                            objectId=row["object_id"],
+                            ownerUserId=row["owner_user_id"],
+                            at=row["deleted_at"],
+                            studyId=row["study_id"],
+                            reason=row["reason"],
+                        )
+                    )
+            expired_reports = {
+                (f["ownerUserId"], f["objectId"]): f
+                for f in facts
+                if f.get("reason") == "expired" and f["kind"] in {"report", "job"}
+            }
+            facts = [f for f in facts if f.get("reason") != "expired"]
+            for row in rows(latest, "wb_research_reports"):
+                key = row["owner_user_id"], row["report_id"]
+                fact = dict(
+                    kind="report",
+                    objectId=key[1],
+                    ownerUserId=key[0],
+                    at=row["delete_requested_at"] or row["user_readable_until"],
+                    studyId=row["study_id"],
+                )
+                if (
+                    row["delete_requested_at"] is not None
+                    and key not in expired_reports
+                ):
+                    facts.append(fact)
+                elif (
+                    row["archive_state"] == "archived"
+                    or row["user_readable_until"] <= time.time()
+                ):
+                    expired_reports.setdefault(key, {**fact, "reason": "expired"})
+            latest_reports = {
+                r["report_id"] for r in rows(latest, "wb_research_reports")
+            }
+            unavailable_reports = [
+                dict(objectId=r["report_id"], ownerUserId=r["owner_user_id"])
+                for r in rows(conn, "wb_research_reports")
+                if r["report_id"] not in latest_reports
+            ]
             auth_count = replay_auth(conn, latest)
             accounting = 0
             # Parent rows precede children. Latest job/usage/delivery state prevents reruns/refunds.
@@ -416,7 +520,6 @@ def replay(data, preserved, facts):
                 "wb_agent_meta",
                 "wb_agent_usage_ledger",
                 "wb_agent_calls",
-                "wb_research_tombstones",
             ):
                 accounting += merge_table(conn, latest, table)
             for fact in facts:
@@ -478,9 +581,10 @@ def replay(data, preserved, facts):
                         )
                         facts.append(
                             {**fact, "kind": "report", "objectId": report}
-                        ) if kind in {"study", "conversation"} else None
+                        ) if kind in {"study", "conversation", "job"} else None
                     conn.execute(
-                        "INSERT OR IGNORE INTO wb_research_tombstones(kind,object_id,owner_user_id,study_id,deleted_at,reason) VALUES(?,?,?,?,?,'deleted')",
+                        "INSERT INTO wb_research_tombstones(kind,object_id,owner_user_id,study_id,deleted_at,reason) VALUES(?,?,?,?,?,'deleted') "
+                        "ON CONFLICT(kind,object_id) DO UPDATE SET reason='deleted',deleted_at=excluded.deleted_at",
                         (
                             kind,
                             identity,
@@ -489,55 +593,54 @@ def replay(data, preserved, facts):
                             at,
                         ),
                     )
-            latest_reports = {
-                r["report_id"] for r in rows(latest, "wb_research_reports")
+            deleted_reports = {
+                (f["ownerUserId"], f["objectId"])
+                for f in facts
+                if f["kind"] in {"report", "job"}
             }
-            for row in rows(conn, "wb_research_reports"):
-                if row["report_id"] not in latest_reports:
-                    at = time.time()
-                    conn.execute(
-                        "UPDATE wb_research_reports SET delete_requested_at=COALESCE(delete_requested_at,?),content_state='deleting' WHERE report_id=?",
-                        (at, row["report_id"]),
-                    )
-                    facts.append(
-                        {
-                            "kind": "report",
-                            "objectId": row["report_id"],
-                            "ownerUserId": row["owner_user_id"],
-                            "at": at,
-                        }
-                    )
-            # A report revoked in latest DB is a fact even if a journal is absent.
-            for row in rows(latest, "wb_research_reports"):
-                if row["delete_requested_at"] is not None:
-                    conn.execute(
-                        "UPDATE wb_research_reports SET delete_requested_at=?,content_state='deleting' WHERE report_id=?",
-                        (row["delete_requested_at"], row["report_id"]),
-                    )
-                    facts.append(
-                        {
-                            "kind": "report",
-                            "objectId": row["report_id"],
-                            "ownerUserId": row["owner_user_id"],
-                            "at": row["delete_requested_at"],
-                        }
-                    )
-            for row in rows(latest, "wb_research_tombstones"):
-                if row["kind"] in {"report", "job"}:
-                    conn.execute(
-                        "UPDATE wb_research_reports SET delete_requested_at=?,content_state='deleting' WHERE report_id=?",
-                        (row["deleted_at"], row["object_id"]),
-                    )
-                    facts.append(
-                        {
-                            "kind": "report",
-                            "objectId": row["object_id"],
-                            "ownerUserId": row["owner_user_id"],
-                            "at": row["deleted_at"],
-                        }
-                    )
+            expired_reports = {
+                key: fact
+                for key, fact in expired_reports.items()
+                if key not in deleted_reports
+            }
+            for fact in expired_reports.values():
+                identity, at = fact["objectId"], fact["at"]
+                # This schema spells cold as archived/unavailable; deleting is
+                # reserved for explicit permanent revocations, including journals.
+                conn.execute(
+                    "UPDATE wb_research_reports SET archive_state='archived',archived_at=COALESCE(archived_at,?),user_readable_until=MIN(user_readable_until,?),content_state='unavailable',delete_requested_at=NULL WHERE report_id=?",
+                    (at, at, identity),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO wb_research_tombstones(kind,object_id,owner_user_id,study_id,deleted_at,reason) VALUES(?,?,?,?,?,'expired')",
+                    (
+                        fact["kind"],
+                        identity,
+                        fact["ownerUserId"],
+                        fact.get("studyId", identity),
+                        at,
+                    ),
+                )
+            for fact in [*expired_reports.values(), *unavailable_reports]:
+                identity = fact["objectId"]
+                if (fact["ownerUserId"], identity) in deleted_reports:
+                    continue
+                conn.execute(
+                    "UPDATE wb_research_reports SET content_state='unavailable' WHERE report_id=?",
+                    (identity,),
+                )
+                conn.execute(
+                    "UPDATE wb_research_artifacts SET state='unavailable' WHERE report_id=?",
+                    (identity,),
+                )
+                conn.execute(
+                    "UPDATE wb_research_jobs SET report_json=NULL,html=NULL,pdf=NULL WHERE id=? OR report_id=?",
+                    (identity, identity),
+                )
             c.integrity(conn)
-    private_count = replay_private(data, preserved, facts)
+    private_count = replay_private(
+        data, preserved, facts, expired_reports.values(), unavailable_reports
+    )
     return {
         "auth_facts_replayed": auth_count,
         "accounting_rows_replayed": accounting,
@@ -551,7 +654,7 @@ def restore_files(source, target):
         dest = target / item.relative_to(source)
         if item.is_dir():
             c.private_dir(dest)
-        elif item.name != c.BLOCK:
+        elif item.name not in {c.BLOCK, RESTORE_PENDING, STATE}:
             if item.suffix == ".sqlite3":
                 for suffix in ("-wal", "-shm", "-journal"):
                     c.path(Path(str(dest) + suffix)).unlink(missing_ok=True)
@@ -577,6 +680,7 @@ def verify_replay(data, preserved):
         c.integrity(conn)
         old = {r["user_id"]: r for r in rows(conn, "wb_auth_members")}
         for row in rows(latest, "wb_auth_members"):
+            c.require(row["user_id"] in old, "member_parent_missing")
             if row["user_id"] in old:
                 restored = old[row["user_id"]]
                 for key in ("authz_version", "role_epoch"):
@@ -586,6 +690,21 @@ def verify_replay(data, preserved):
                     row["status"] != "disabled" or restored["status"] == "disabled",
                     "member_resurrected",
                 )
+        for table, key in (
+            ("wb_auth_local_credentials", "user_id"),
+            ("wb_research_usage", "job_id"),
+            ("wb_agent_usage_ledger", "turn_id"),
+            ("wb_agent_calls", "call_id"),
+        ):
+            restored = {r[key]: r for r in rows(conn, table)}
+            for row in rows(latest, table):
+                c.require(row[key] in restored, "preserved_row_missing")
+                for column, value in row.items():
+                    if column == "disabled_at" and value is None:
+                        continue  # An older disable also remains authoritative.
+                    c.require(
+                        restored[row[key]][column] == value, "preserved_row_changed"
+                    )
         for table, key in (
             ("wb_notes_tokens", "token_id"),
             ("wb_auth_sessions", "token_hash"),
@@ -650,7 +769,85 @@ def verify_private_replay(data, preserved):
                     c.require(match is not None and match[0] == 1, "tombstone_lost")
 
 
+def fence(data, status):
+    c.write_json(
+        data / c.BLOCK, {"requiresEngineReconciliation": True, "status": status}
+    )
+    c.write_json(data / RESTORE_PENDING, {"status": status})
+
+
+def preservation_manifest(preserved):
+    return {
+        p.relative_to(preserved).as_posix(): c.digest(p)
+        for p in c.tree(preserved)
+        if p.is_file() and p != preserved / "manifest.json"
+    }
+
+
+def validate_preservation(state):
+    preserved = c.path(state["preservation_dir"], exists=True)
+    c.mode(preserved, 0o700)
+    c.require(
+        c.digest(preserved / "manifest.json") == state["preservation_manifest_sha256"],
+        "preservation_manifest_digest",
+    )
+    c.require(
+        c.read_json(preserved / "manifest.json") == preservation_manifest(preserved),
+        "preservation_snapshot_digest",
+    )
+    c.require(
+        (preserved / "data/workbench.sqlite3").is_file(),
+        "preservation_database_missing",
+    )
+    return preserved
+
+
+def snapshot_latest(data, revocations, artifacts, roots):
+    preserved = Path(tempfile.mkdtemp(prefix="phase2d-preserved-", dir=data.parent))
+    c.copy_tree(data, preserved / "data")
+    if revocations:
+        c.copy_tree(revocations, preserved / "revocations")
+    if artifacts:
+        c.copy_tree(artifacts, preserved / "artifacts")
+    for index, root in enumerate(roots):
+        c.copy_tree(root, preserved / "external" / str(index))
+    c.write_json(preserved / "manifest.json", preservation_manifest(preserved))
+    # SQLite backup fsyncs its files; persist every directory entry before the
+    # authoritative pointer can be published or a single live DB replaced.
+    for directory in reversed(
+        [preserved, *[p for p in c.tree(preserved) if p.is_dir()]]
+    ):
+        c.sync_dir(directory)
+    c.sync_dir(preserved.parent)
+    return preserved
+
+
+def prevalidate_replay(source, preserved, backup):
+    """Exercise the same replay and FK checks against disposable databases."""
+    with tempfile.TemporaryDirectory(
+        prefix="phase2d-replay-check-", dir=preserved.parent
+    ) as name:
+        candidate = Path(name) / "data"
+        c.copy_tree(preserved / "data", candidate)
+        restore_files(source, candidate)
+        facts = [
+            fact
+            for root in (backup, preserved)
+            for file in journals(root)
+            for _, fact in journal_records(file)
+        ]
+        replay(candidate, preserved / "data", facts)
+        checkpoint(candidate)
+        verify_replay(candidate, preserved / "data")
+        verify_private_replay(candidate, preserved / "data")
+
+
 def run(args):
+    with ExitStack() as cleanup:
+        return _run(args, cleanup)
+
+
+def _run(args, cleanup):
     receipt = {
         "operation": "rollback",
         "ok": False,
@@ -660,6 +857,8 @@ def run(args):
     }
     data = None
     quiesced = False
+    lock_fd = None
+    state = None
     operations = c.Operations(args)
     try:
         data, config, backup = (
@@ -711,38 +910,80 @@ def run(args):
             c.tree(artifacts)
         for root in preservation_roots:
             c.tree(root)
+        operation_roots = dict(
+            config=str(config),
+            revocations=str(revocations) if revocations else None,
+            artifacts=str(artifacts) if artifacts else None,
+            external=list(map(str, preservation_roots)),
+        )
         if args.dry_run:
             stage, data, config, revocations = c.isolated(data, config, revocations)
             if artifacts:
                 c.copy_tree(artifacts, stage / "artifacts", physical=True)
                 artifacts = stage / "artifacts"
             receipt["staging_directory"] = str(stage)
+        lock_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        cleanup.callback(os.close, lock_fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state_file = data / STATE
         with c.step(receipt, STEPS[0]) as details:
             data.chmod(0o700)
-            c.write_json(
-                data / c.BLOCK,
-                {"requiresEngineReconciliation": True, "status": "rollback"},
-            )
+            fence(data, "rollback")
             quiesced = True
             details.update(c.service(args, "stop"))
-            details.update(native_replay(data, revocations, backup, artifacts, args))
+            # A retry may already be looking at an old/replaced DB. It has no
+            # authority to refresh the preservation snapshot, even on failure.
+            if state_file.exists():
+                state = c.read_json(state_file)
+                c.require(
+                    state.get("phase")
+                    in {"preserved", "replacing", "replaying", "verified"},
+                    "rollback_state_invalid",
+                )
+                c.require(
+                    state["backup_dir"] == str(backup)
+                    and state["backup_manifest_sha256"]
+                    == c.digest(backup / "manifest.json"),
+                    "rollback_target_changed",
+                )
+                c.require(
+                    state["roots"] == operation_roots,
+                    "rollback_roots_changed",
+                )
+                preserved = validate_preservation(state)
+            else:
+                details.update(
+                    native_replay(data, revocations, backup, artifacts, args)
+                )
+                fence(data, "rollback")
         with c.step(receipt, STEPS[1]) as details:
-            import tempfile
-
-            preserved = Path(
-                tempfile.mkdtemp(prefix="phase2d-preserved-", dir=data.parent)
-            )
-            c.copy_tree(data, preserved / "data")
-            if revocations:
-                c.copy_tree(revocations, preserved / "revocations")
-            if artifacts:
-                c.copy_tree(artifacts, preserved / "artifacts")
-            facts = []
-            for file in journals(preserved):
-                facts.extend(fact for _, fact in journal_records(file))
+            if state is None:
+                preserved = snapshot_latest(
+                    data, revocations, artifacts, preservation_roots
+                )
+                # Validate framing before making this snapshot authoritative.
+                for file in journals(preserved):
+                    journal_records(file)
+                state = dict(
+                    rollback_id=str(uuid4()),
+                    preservation_dir=str(preserved),
+                    preservation_manifest_sha256=c.digest(preserved / "manifest.json"),
+                    backup_dir=str(backup),
+                    backup_manifest_sha256=c.digest(backup / "manifest.json"),
+                    phase="preserved",
+                    started_at=time.time(),
+                    roots=operation_roots,
+                )
+                c.write_json(state_file, state, exclusive=True)
+            facts = [
+                fact
+                for file in journals(preserved)
+                for _, fact in journal_records(file)
+            ]
             details.update(
                 journal_facts_preserved=len(facts),
                 database_sha256=c.digest(preserved / "data/workbench.sqlite3"),
+                rollback_id=state["rollback_id"],
             )
             receipt["preservation_directory"] = str(preserved)
         with c.step(receipt, STEPS[2]) as details:
@@ -755,6 +996,40 @@ def run(args):
                 file_count=len(manifest["files"]),
                 manifest_sha256=c.digest(backup / "manifest.json"),
             )
+            restore_source = backup / "data"
+            if native_payload is not None:
+                if not operations.supports("restore-v4"):
+                    raise c.Refused("native_restore_unavailable", 2)
+                native, sha256 = native_payload
+                # Native output is disposable and MUST NOT change the sealed snapshot.
+                staging = Path(
+                    tempfile.mkdtemp(prefix="phase2d-native-restore-", dir=data.parent)
+                )
+                restore_source = staging / "data"
+                command = [
+                    "--backup-dir",
+                    str(native),
+                    "--target-dir",
+                    str(restore_source),
+                    "--manifest-sha256",
+                    sha256,
+                    *c.root_arguments(revocations),
+                    "--current-data-dir",
+                    str(preserved / "data"),
+                ]
+                roots = [
+                    preserved / "external" / str(i)
+                    for i in range(len(preservation_roots))
+                ]
+                if revocations:
+                    roots.insert(0, preserved / "revocations")
+                for root in roots:
+                    command += ["--preserve-revocations-from", str(root)]
+                operations.run("restore-v4", command, require_ready=True)
+                c.tree(restore_source)
+                validate_preservation(state)
+            prevalidate_replay(restore_source, preserved, backup)
+            details["replay_compatibility"] = "verified"
         with c.step(receipt, STEPS[3]) as details:
             c.require(
                 bool(args.previous_release) == bool(args.current_link),
@@ -789,46 +1064,34 @@ def run(args):
                 for item in [root, *c.tree(root)]:
                     if item.is_dir():
                         item.chmod(0o700)
+            state["phase"] = "replacing"
+            c.write_json(state_file, state)
+            fence(data, "rollback")
+            restore_files(restore_source, data)
+            if artifacts and (backup / "artifacts").exists():
+                restore_files(backup / "artifacts", artifacts)
             if native_payload is not None:
-                if not operations.supports("restore-v4"):
-                    raise c.Refused("native_restore_unavailable", 2)
-                native, sha256 = native_payload
-                restored = preserved / "restored"
-                command = [
-                    "--backup-dir",
-                    str(native),
-                    "--target-dir",
-                    str(restored),
-                    "--manifest-sha256",
-                    sha256,
-                    *c.root_arguments(revocations),
-                    "--current-data-dir",
-                    str(preserved / "data"),
-                ]
-                roots = [*preservation_roots]
-                if revocations:
-                    roots.insert(0, preserved / "revocations")
-                for root in roots:
-                    command += ["--preserve-revocations-from", str(root)]
-                operations.run("restore-v4", command, require_ready=True)
-                c.tree(restored)
-                restore_files(restored, data)
                 details["native_restore"] = "completed"
-            else:
-                restore_files(backup / "data", data)
-                if artifacts and (backup / "artifacts").exists():
-                    restore_files(backup / "artifacts", artifacts)
             if revocations and (backup / "revocations").exists():
                 # Never replace the latest journals; append the older backup facts.
                 merge_journals(backup / "revocations", revocations)
             details["restored_database_sha256"] = c.digest(data / "workbench.sqlite3")
         with c.step(receipt, STEPS[5]) as details:
+            state["phase"] = "replaying"
+            c.write_json(state_file, state)
+            validate_preservation(state)
             count = merge_journals(preserved / "data", data)
             if revocations:
                 count += merge_journals(preserved / "revocations", revocations)
-                for root in preservation_roots:
-                    count += merge_journals(root, revocations)
-            facts = []
+                for index in range(len(preservation_roots)):
+                    count += merge_journals(
+                        preserved / "external" / str(index), revocations
+                    )
+            facts = [
+                fact
+                for file in journals(preserved)
+                for _, fact in journal_records(file)
+            ]
             for root in [data] + ([revocations] if revocations else []):
                 for file in journals(root):
                     facts.extend(fact for _, fact in journal_records(file))
@@ -867,7 +1130,11 @@ def run(args):
             # /readyz deliberately returns 503 under the generation block.
             # Local integrity/replay verification has passed; ingress must still
             # be operator-fenced while starting and probing. Re-block on failure.
-            (data / c.BLOCK).unlink()
+            validate_preservation(state)
+            state["phase"] = "verified"
+            c.write_json(state_file, state)
+            (data / RESTORE_PENDING).unlink(missing_ok=True)
+            (data / c.BLOCK).unlink(missing_ok=True)
             c.sync_dir(data)
             details.update(c.service(args, "start"))
             if args.check_http_url and not args.dry_run:
@@ -876,10 +1143,7 @@ def run(args):
     except Exception as exc:
         c.failed(receipt, exc)
         if quiesced:
-            c.write_json(
-                data / c.BLOCK,
-                {"requiresEngineReconciliation": True, "status": "rollback_failed"},
-            )
+            fence(data, "rollback_failed")
             try:
                 c.service(args, "stop")
             except Exception:
@@ -902,14 +1166,14 @@ def run(args):
         receipt["steps"][-1]["status"] = "failed"
         receipt["errors"].append("receipt_publication_failed")
         if quiesced:
-            c.write_json(
-                data / c.BLOCK,
-                {"requiresEngineReconciliation": True, "status": "receipt_failed"},
-            )
+            fence(data, "receipt_failed")
             try:
                 c.service(args, "stop")
             except Exception:
                 receipt["errors"].append("service_stop_failed")
+    if receipt["ok"]:
+        state_file.unlink()
+        c.sync_dir(data)
     return receipt
 
 

@@ -175,7 +175,7 @@ def test_notes_flat_and_nested_secrets_validate_and_resolve(tmp_path, nested, so
     assert SECRET not in repr(notes) + repr(resolver)
 
 
-@pytest.mark.parametrize("active", ["missing", 42])
+@pytest.mark.parametrize("active", ["", 42, "bad key"])
 def test_nested_notes_reject_invalid_active_key(active):
     with pytest.raises(ValueError, match="^invalid notes secret configuration$"):
         config.parse_notes_secrets(

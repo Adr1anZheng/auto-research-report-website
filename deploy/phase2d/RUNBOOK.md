@@ -2,7 +2,7 @@
 
 This bundle is a reviewable patch set against the sanitized production snapshot
 `p2d-runtime-prod-ref.txt`. It does not apply patches or operate production services.
-Apply from `/root/workbench` with `patch --dry-run -p1` first, then `patch -p1` during
+Apply from `/root/workbench` with `patch --dry-run --fuzz=0 -p1` first, then `patch --fuzz=0 -p1` during
 an offline maintenance window. Preserve the previous release, config and bundle.
 Never paste site.json, environment dumps, HTTP headers, request bodies or exception
 tracebacks into tickets or terminal transcripts.
@@ -74,17 +74,26 @@ tracebacks into tickets or terminal transcripts.
    needed. `run_workbench_network.py.patch` checks the inherited mount flags and
    creates/removes a private probe under both paths **as workbenchapi after chroot**.
    Existing read-only code and host isolation checks remain in place.
-3. The network patch blocks non-loopback IP traffic from workbenchapi. The baseline
+3. The network patch permits API loopback connections to the engine (8768),
+   bridge (18081), and connection replies before rejecting other API IP traffic. The baseline
    firewall allowed general public web access; a CONNECT allowlist alone did not
    prevent bypass. API HTTPS now must use `http://127.0.0.1:18081`, the existing
    bridge to `/root/workbench/run/egress/github-oauth.sock`. Engine/tunnel rules are
-   unchanged. The rootfs check expects direct API GitHub access to fail; test proxy
+   unchanged. The API needs no DNS: the host-side gateway runs as workbenchegress
+   outside this namespace and resolves destinations there. The namespace DNS
+   allowance explicitly excludes the API UID. All UID-specific accept rules
+   precede that UID's reject rule. The rootfs check expects direct API GitHub access to fail; test proxy
    connectivity separately after the bridge starts.
 4. `egress-and-supervisord.patch` keeps only GitHub authorities by default. Add
    `--enable-answer-llm-egress` and/or `--enable-decisionrag-egress` to the **outer**
    gateway command when enabling a provider. Both providers use `opencode.ai:443`.
    The complete allowlist is exactly `github.com:443,api.github.com:443,opencode.ai:443`
    when either provider is enabled. No wildcard, raw IP or alternate port is accepted.
+   The gateway rejects numeric client authorities, resolves each allowed hostname
+   once, rejects any non-public/multicast answer (including mixed DNS answers),
+   then sends a pinned numeric CONNECT authority to its trusted upstream proxy.
+   TLS still uses the original hostname end to end. The upstream at 18080 must
+   support numeric CONNECT authorities; validate this during the offline canary.
    The inner bridge remains transport-only. Reload/restart
    the outer gateway for flag changes. Never add a fallback direct connection.
 5. Outer isolation shutdown remains 660 seconds, inner API/engine 270, gateway
@@ -232,22 +241,39 @@ only deliberate symlink exception; its parent and target are validated. Restore
 writes use explicit roots, atomic per-file replacement and the generation block;
 there is no claim of cross-filesystem atomicity.
 
-1. Quiesce writes and persist the actual recovery-generation block.
+1. Quiesce writes and persist both `recovery-block-generations.json` and
+   `restore-pending.json`; the latter also prevents application startup. A
+   directory lock prevents concurrent rollback invocations.
 2. Snapshot latest control/private DBs, cold files and every deletion/revocation
    journal into a retained private preservation directory **before restore**.
    Validate complete journal framing/checksums; a damaged tail stops the rollback.
+   Fsync the snapshot files, directory entries, and SHA-256 manifest. Atomically
+   publish `data/.rollback-state.json` (0600) with the rollback ID, absolute 0700
+   preservation path, snapshot manifest hash, backup path/hash, target roots,
+   phase, and start time. Keep this authoritative pointer throughout replacement.
+   On retry, validate it and resume from that original snapshot without taking a
+   new one. Missing, corrupted, linked, or hash-mismatched evidence, or a different
+   target, causes refusal with both fences retained. Do not delete the journal.
 3. Validate the complete backup manifest: every file digest, required DB/config,
    no unlisted files, traversal, links, duplicate entries or WAL/SHM artifacts.
+   Exercise full replay on disposable copies and verify integrity/FKs before
+   changing the release, config, or any live DB; incompatible dependencies fail here.
 4. Atomically switch the explicitly supplied prior-release link and restore site.json.
 5. Restore the consistent multi-DB/files set, removing newer WAL/SHM/journal files
    before replacing each database. The recovery block remains throughout.
 6. Union journals without deleting or reordering existing facts. Replay current
+   member parent rows first (including post-backup accounts), then current
    roles, disabled members, monotonic authz epochs, credential revocations and
    latest accounting/job/delivery records. Missing current auth sessions/PATs are
    revoked, OAuth state is discarded, rotated local credentials stay current.
-   Replay private tombstones and report deletion cascades using the existing
-   `purge_deleted_report` primitive, scrub notes/memory/session/node content and
-   rebuild FTS. Cold files follow the latest preserved snapshot, never stale backup
+   Replay explicit permanent deletions with `purge_deleted_report` and rebuild
+   FTS. Retention expiries remain separate: `reason='expired'` invokes
+   `apply_report_cold_archive` / `sweep_expired_reports`, removes raw excerpts,
+   and preserves permitted user notes, memories and summaries. In this schema,
+   cold report state is `archive_state='archived', content_state='unavailable'`
+   and private source state is `summary_only`; expiry never becomes `deleting`.
+   An absent catalog row alone blocks content access without inventing a
+   permanent deletion or purging retained notes. Cold files follow the latest preserved snapshot, never stale backup
    payloads. Unknown journal kinds/schema differences fail closed for operator review.
    Native restore receives `--current-data-dir` pointing to the latest preserved
    data and repeatable `--preserve-revocations-from` roots, including the preserved
@@ -257,15 +283,20 @@ there is no claim of cross-filesystem atomicity.
    `revocation_log.replay_revocations()` and `recovery_ready()` gate completion.
 7. Enforce data/revocation/private directory 0700 and file/config/journal/archive 0600.
 8. Check every DB integrity/FK, checkpoint and close SQLite, verify no WAL/SHM remains,
-   verify authorization floors and revocations. Remove the block after these
+   verify authorization floors and revocations. Mark the journal `verified`.
+   Remove both fences after these
    checks, then optionally start/probe services (/readyz intentionally rejects
    requests while blocked). A start/probe failure reinstates the block and stops
    the service. Ingress remains operator-fenced until external reconciliation completes.
 9. Publish the 0600 write-once JSON receipt. A publication failure reinstates
    the generation block and stops the service. All nine steps are present; failure marks subsequent steps skipped.
-   Preserve both source backup and latest-fact snapshots until retention permits cleanup.
+   Remove the active rollback journal only after successful verification and receipt
+   publication; preserve both source backup and latest-fact snapshots until retention
+   permits cleanup. Failed receipt publication retains the journal and both fences.
 
 A failed rollback never automatically resumes writes. Its receipt uses fixed error
 codes, not exception messages. Inspect metadata and the retained evidence privately,
-repair the cause, and repeat with a new receipt path. Do not mix individual databases
+repair the cause, and repeat the same target with a new receipt path. The original
+preservation snapshot remains authoritative across retries, including interruptions
+after database replacement. Do not mix individual databases
 from different backups or discard newer revocation facts to force a successful run.

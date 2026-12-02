@@ -104,10 +104,23 @@ def validate_proxy(value):
 def public_host(host):
     host = host.lower().rstrip(".")
     try:
-        return ipaddress.ip_address(host).is_global
+        address = ipaddress.ip_address(host)
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+            address = address.ipv4_mapped
+        return address.is_global and not (
+            address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_private
+        )
     except ValueError:
         return (
             "." in host
+            and all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", p) for p in host.split(".")
+            )
             and not host.endswith((".localhost", ".local", ".internal", ".home", ".lan"))
             and not all(p.isdigit() or p.startswith("0x") for p in host.split("."))
             and host not in {"localhost", "localhost.localdomain", "metadata.google.internal"}
