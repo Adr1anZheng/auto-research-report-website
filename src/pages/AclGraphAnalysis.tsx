@@ -78,7 +78,15 @@ function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void 
   </button>;
 }
 
-export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { problems?: readonly AclGraphProblem[] }) {
+const aclEditorial = {
+  heading: "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR",
+  background: "背景（痛点与场景）", progress: "现有工作局限", opportunity: "研究机会（Research Gap）",
+};
+
+export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, editorial = aclEditorial }: {
+  problems?: readonly AclGraphProblem[];
+  editorial?: typeof aclEditorial;
+}) {
   const [query, setQuery] = useSearchParams();
   const [kindFilter, setKindFilter] = useState<AclGraphCardFilter>("all");
   const [keyword, setKeyword] = useState("");
@@ -149,7 +157,7 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
   return <div className="acl-analysis" data-testid="aclgraph-analysis">
     <header className="acl-analysis-overview">
       <p className="acl-analysis-eyebrow">PROBLEM-DRIVEN RESEARCH GAP ANALYSIS</p>
-      <h2>以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR</h2>
+      <h2>{editorial.heading}</h2>
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> 大核心问题</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
@@ -201,13 +209,13 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
-              <span className="acl-gap-step-tag">01</span><h3>背景（痛点与场景）</h3><p>{problem.gap.background}</p>
+              <span className="acl-gap-step-tag">01</span><h3>{editorial.background}</h3><p>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
-              <span className="acl-gap-step-tag">02</span><h3>现有工作局限</h3><p>{problem.gap.existingLimitations}</p>
+              <span className="acl-gap-step-tag">02</span><h3>{editorial.progress}</h3><p>{problem.gap.existingLimitations}</p>
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
-              <span className="acl-gap-step-tag">03</span><h3>研究机会（Research Gap）</h3><p>{problem.gap.researchOpportunity}</p>
+              <span className="acl-gap-step-tag">03</span><h3>{editorial.opportunity}</h3><p>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}

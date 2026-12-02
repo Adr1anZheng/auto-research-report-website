@@ -272,11 +272,11 @@ export function validateAclGraphProblems(problems: unknown): string[] {
   return errors;
 }
 
-function loadProblems(chunks: readonly unknown[]): readonly AclGraphProblem[] {
-  if (!chunks.every(Array.isArray)) throw new Error("ACL Graph analysis chunks must be arrays");
+export function loadProblems(chunks: readonly unknown[]): readonly AclGraphProblem[] {
+  if (!chunks.every(Array.isArray)) throw new Error("Topic analysis chunks must be arrays");
   const problems: unknown[] = chunks.flat();
   const errors = validateAclGraphProblems(problems);
-  if (errors.length) throw new Error(`Invalid ACL Graph analysis data:\n${errors.join("\n")}`);
+  if (errors.length) throw new Error(`Invalid topic analysis data:\n${errors.join("\n")}`);
   // This is the sole JSON-to-domain cast, after complete structural validation.
   return Object.freeze((problems as AclGraphProblem[]).sort((a, b) => a.index - b.index));
 }

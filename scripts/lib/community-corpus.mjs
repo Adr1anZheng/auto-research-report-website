@@ -324,7 +324,9 @@ function topicProjector(documents, notes) {
   for (const doc of documents) {
     const start = records.length, data = doc.data, adapter = doc.source.adapter;
     const ignored = {};
-    if (adapter === "aclgraph_analysis") {
+    if (adapter === "aclgraph_analysis" || adapter === "problem_cards") {
+      const topicId = adapter === "aclgraph_analysis" ? "aclgraph" : doc.source.topicId;
+      check(typeof topicId === "string" && /^[a-z0-9-]+$/.test(topicId), "Invalid analysis topic ID");
       check(Array.isArray(data), "Expected ACL Graph analysis problem array: " + doc.source.path);
       data.forEach((problem, pi) => {
         if (problem.papers?.length) ignored.paper = (ignored.paper || 0) + problem.papers.length;
@@ -342,9 +344,9 @@ function topicProjector(documents, notes) {
           check(identities.every(item => item.workId === identity.workId), "Conflicting ACL Graph PR identities at " + locator);
           check(repoNumberId && normalizePrIdentity(repoNumberId)?.workId === identity.workId,
             "ACL Graph PR repository/number mismatch at " + locator);
-          const href = "/topics/aclgraph?" + new URLSearchParams({ view: "analysis",
+          const href = "/topics/" + topicId + "?" + new URLSearchParams({ view: "analysis",
             problem: String(problem.id), card: String(card.id) }).toString();
-          emit(doc, identity, pointer, { ...card, problemContext }, href, { primary: card, topicId: "aclgraph" });
+          emit(doc, identity, pointer, { ...card, problemContext }, href, { primary: card, topicId });
         });
       });
     } else if (adapter === "specdec_weekly") {
