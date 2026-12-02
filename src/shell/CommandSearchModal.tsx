@@ -13,7 +13,7 @@ const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放�
 const topicKeywords: Record<string, string> = {
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
-  rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 SEIS RSInfer Herschel EngineTailor",
+  rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 SEIS RSInfer Herschel EngineTailor 算子优化 kernel optimization AlphaEvolve KernelFoundry CUDA Agent KernelSeek Kernel-Smith Atrex SOL-ExecBench FlashInfer-Bench GEAK AscendOptimizer EvoKernel",
 };
 
 const stageCatalog = [

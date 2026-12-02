@@ -1,4 +1,5 @@
 import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
+import { rsiKernelProblems } from "./rsi-kernel-analysis";
 
 export const rsiPath = "/topics/rsi";
 export const rsinferRepository = "https://github.com/open-agent-infra/RSInfer";
@@ -435,6 +436,7 @@ export const rsiProblems: readonly AclGraphProblem[] = [
     ],
     prs: [],
   },
+  ...rsiKernelProblems,
 ];
 
 export const rsiStats = getAclGraphAnalysisStats(rsiProblems);

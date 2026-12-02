@@ -50,4 +50,21 @@ describe("RSI technical topic", () => {
     const papers = filterAclGraphProblems(rsiProblems, "paper", "prompt lookup", true).flatMap(row => row.papers);
     expect(papers.map(card => card.id)).toEqual(["seis"]);
   });
+
+  it("links the guide to each kernel problem and resolves native-device and merged-PR evidence", () => {
+    const guide = renderRoute(rsiPath);
+    for (const [problem, card] of [
+      ["kernel-search", "kernelfoundry"], ["kernel-evaluation", "atrex"],
+      ["kernel-integration", "kernel-smith"], ["kernel-portability", "ascendoptimizer"],
+    ]) {
+      expect(guide).toContain(`problem=${problem}&amp;card=${card}`);
+    }
+    const ascend = renderRoute(rsiAnalysisPath("kernel-portability", "ascendoptimizer"));
+    expect(ascend).toContain("Ascend 910B2");
+    expect(ascend).toContain("101 个算子");
+    const kernelPr = renderRoute(rsiAnalysisPath("kernel-integration", "sglang-20778"));
+    expect(kernelPr).toContain("已合入 2026-03-22");
+    expect(kernelPr).toContain("4.78×");
+    expect(kernelPr).toContain("1.75%");
+  });
 });

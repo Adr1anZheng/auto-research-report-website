@@ -14,6 +14,8 @@ type Props = {
   sections?: readonly { label: string; search?: string }[];
 };
 
+const repositoryColors = ["topic-directory-vllm", "topic-directory-ascend", "topic-directory-paper", "topic-directory-blue"];
+
 export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
@@ -22,7 +24,7 @@ export default function TopicDirectoryCard({
     id,
     label,
     count: repositories[id] ?? 0,
-    color: index % 2 === 0 ? "topic-directory-vllm" : "topic-directory-ascend",
+    color: repositoryColors[index % repositoryColors.length],
   }));
   return (
     <li className="topic-directory-card">

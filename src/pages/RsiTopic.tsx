@@ -15,6 +15,8 @@ const sections = [
 
 const problemReferences: Readonly<Record<string, readonly [label: string, href: string][]>> = {
   diagnosis: [
+    ["从热点找到候选内核", rsiAnalysisPath("kernel-search")],
+    ["Atrex 如何从生产轨迹选取形状", rsiAnalysisPath("kernel-evaluation", "atrex")],
     ["SEIS 的跨层改动", rsiAnalysisPath("inheritance", "seis")],
   ],
   "live-state": [
@@ -33,11 +35,28 @@ const problemReferences: Readonly<Record<string, readonly [label: string, href: 
   inheritance: [
     ["RSInfer 的目标分支策略", `${rsinferSource}/README.md#develop--evolve-a-tree-of-rsi-branches`],
   ],
+  "kernel-search": [
+    ["KernelBench 任务与参考实现", rsiAnalysisPath("diagnosis", "kernelbench")],
+    ["Kevin 多轮强化学习", "https://arxiv.org/abs/2507.11948"],
+    ["KernelAgent 的硬件剖析反馈", "https://pytorch.org/blog/kernelagent-hardware-guided-gpu-kernel-optimization-via-multi-agent-orchestration/"],
+  ],
+  "kernel-evaluation": [
+    ["AI CUDA Engineer 初版的候选与评测档案", "https://huggingface.co/datasets/SakanaAI/AI-CUDA-Engineer-Archive"],
+    ["引擎级独立验收", rsiAnalysisPath("acceptance")],
+  ],
+  "kernel-integration": [
+    ["RSInfer 如何委托并集成 AKA 候选", `${rsinferSource}/.claude/skills/optimize-kernels-with-aka/SKILL.md`],
+    ["SWE-GPU-Bench 的仓库级补丁验证", "https://arxiv.org/abs/2611.41278"],
+  ],
+  "kernel-portability": [
+    ["Kernel-Smith 的 NVIDIA 与 MetaX 评测", rsiAnalysisPath("kernel-integration", "kernel-smith")],
+    ["GEAK 当前的单算子和整引擎工作流", "https://rocm.docs.amd.com/projects/geak/en/latest/what-is-geak.html"],
+  ],
 };
 
 const overview = {
   title: "推理引擎怎样形成可持续优化的闭环",
-  scope: "以大模型推理服务的代码、配置与执行状态为范围，跟踪从定位瓶颈、修改内核或调度、验证和部署，到跨轮继承与迁移的过程。",
+  scope: "专题从线上瓶颈、状态更新、服务验收与继承讲到算子生成、独立评测、引擎回接及跨 GPU 和 NPU 的优化。证据保留各自的版本、设备和测量口径。",
   problemReferences(problem: AclGraphProblem) {
     return <div className="rsi-problem-references">
       {(problemReferences[problem.id] ?? []).map(([label, href]) => href.startsWith(rsiPath)
@@ -55,7 +74,12 @@ export function RsiTopicCard({ topic }: { topic: Topic }) {
     summary={`${rsiStats.problems} 个问题 · ${rsiStats.prs} 条工程 PR`}
     detail={`${rsiStats.papers} 篇论文 · ${rsiStats.fulltextPapers} 篇全文精读`}
     repositories={rsiRepositoryCounts}
-    repositoryLabels={{ "open-agent-infra/RSInfer": "RSInfer", "sgl-project/sglang": "SGLang" }}
+    repositoryLabels={{
+      "open-agent-infra/RSInfer": "RSInfer",
+      "sgl-project/sglang": "SGLang",
+      "InternLM/lmdeploy": "LMDeploy",
+      "flashinfer-ai/flashinfer": "FlashInfer",
+    }}
     sections={sections}
   />;
 }

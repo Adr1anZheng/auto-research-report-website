@@ -16,6 +16,33 @@ const changeBench = [
   { engine: "vLLM 0.26.0 重启", seconds: 96.85 },
 ];
 
+const kernelReading = [
+  {
+    problem: "kernel-search",
+    label: "用反馈继续搜索",
+    detail: "每轮保存可执行实现，记录编译、数值和设备计时，再选择该调参数、改访存还是换计算方法。",
+    works: [["AlphaEvolve", "alphaevolve"], ["KernelFoundry", "kernelfoundry"], ["CUDA Agent", "cuda-agent"], ["KernelSeek", "kernelseek"]],
+  },
+  {
+    problem: "kernel-evaluation",
+    label: "验证真实工作与收益",
+    detail: "复测未见过的形状和布局，确认实际执行的是候选内核，再对照设备能力和生产后端。",
+    works: [["robust-kbench", "robust-kbench"], ["SOL-ExecBench", "sol-execbench"], ["Atrex-Bench / AKA", "atrex"]],
+  },
+  {
+    problem: "kernel-integration",
+    label: "接回引擎做服务对照",
+    detail: "给形状与精度设置分派条件，检查状态和执行图，并测不同并发下的请求性能。",
+    works: [["FlashInfer-Bench", "flashinfer-bench"], ["Kernel-Smith", "kernel-smith"], ["Gated DeltaNet", "gdn-blackwell"]],
+  },
+  {
+    problem: "kernel-portability",
+    label: "到目标设备复用经验",
+    detail: "保留计算合同和失败记录，在新设备实测分块、搬运与并行策略。昇腾还要联调 host tiling 和设备核。",
+    works: [["KernelEvolve", "kernelevolve"], ["GEAK", "geak"], ["AscendOptimizer", "ascendoptimizer"], ["EvoKernel", "evokernel"]],
+  },
+] as const;
+
 export default function RsiGuide() {
   return <article className="rsi-guide" aria-label="推理引擎自进化导引">
     <section className="rsi-guide-section" aria-labelledby="rsi-cycle-heading">
@@ -32,6 +59,28 @@ export default function RsiGuide() {
         <div className="rsi-loop-return"><RotateCcw size={16} aria-hidden="true" /> 带着新基线和试验记录，重新定位当前瓶颈</div>
         <figcaption>例如，更快的 Decode 算子可能让 CPU 调度成为耗时最大的环节。下一轮需要重新测量请求的关键路径。</figcaption>
       </figure>
+    </section>
+
+    <section className="rsi-guide-section" aria-labelledby="rsi-kernels-heading">
+      <h2 id="rsi-kernels-heading">算子怎样从第一版迭代到可部署</h2>
+      <p>以解码注意力为例，先用服务轨迹确定常见的批大小、上下文长度、KV 布局和精度。Agent 可以从参考实现开始改写。每轮编译后核对输出，再用真实设备剖析区分启动开销、显存访问和计算瓶颈。通过的方案及其适用形状逐轮积累，最终在引擎里按请求重测。</p>
+      <div className="rsi-notes rsi-kernel-reading">
+        {kernelReading.map(({ problem, label, detail, works }) => <div key={problem}>
+          <h3><Link to={rsiAnalysisPath(problem)}>{label} <ArrowUpRight size={15} aria-hidden="true" /></Link></h3>
+          <p>{detail}</p>
+          <ul aria-label={`${label}的代表工作`}>
+            {works.map(([name, card]) => <li key={card}><Link to={rsiAnalysisPath(problem, card)}>{name}</Link></li>)}
+          </ul>
+        </div>)}
+      </div>
+      <figure className="rsi-figure">
+        <div className="rsi-unit-pair rsi-kernel-results">
+          <div><strong>4.78×</strong><span>SGLang 解码元数据算子在指定形状的加速</span></div>
+          <div><strong>−0.35% 至 +1.75%</strong><span>同一合入改动在 24 个服务测点的延迟改善幅度</span></div>
+        </div>
+        <figcaption>两个数字来自 Kernel-Smith 的 H200 对照，覆盖元数据微基准和 Llama-3.1-8B-Instruct 服务。统计时保留了回退测点。 <Link to={rsiAnalysisPath("kernel-integration", "sglang-20778")}>查看合入 PR 与实验条件 <ArrowUpRight size={14} aria-hidden="true" /></Link></figcaption>
+      </figure>
+      <p>RSInfer 把这条路径接到了在线引擎。它用 AKA 异步搜索单算子，并在 <code>optimized-deepinfer</code> 分支接入为 SM100 发现的 Prefill 实现。<a href={`${rsinferSource}/.claude/skills/optimize-kernels-with-aka/SKILL.md`} target="_blank" rel="noreferrer">RSInfer 的 AKA 集成说明 ↗</a> · <a href="https://github.com/open-agent-infra/RSInfer/blob/87567b2e2960b3017bbcb5f5cbed9b9778a318ee/tests/gpu/ds1017_bench/README_zh.md" target="_blank" rel="noreferrer">Prefill 评测口径 ↗</a></p>
     </section>
 
     <section className="rsi-guide-section" aria-labelledby="rsi-rsinfer-heading">

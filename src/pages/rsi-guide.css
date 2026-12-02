@@ -171,6 +171,22 @@
   margin: 0;
 }
 
+.rsi-kernel-reading ul {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  font-size: 0.83rem;
+}
+
+.rsi-kernel-results strong {
+  color: var(--brand-primary);
+  font-size: clamp(1.1rem, 2.6vw, 1.55rem);
+  font-variant-numeric: tabular-nums;
+}
+
 .rsi-benchmark-label {
   font-weight: 700;
 }
@@ -287,7 +303,8 @@
 }
 
 @media (max-width: 36rem) {
-  .rsi-notes {
+  .rsi-notes,
+  .rsi-kernel-results {
     grid-template-columns: minmax(0, 1fr);
   }
 
