@@ -1393,6 +1393,9 @@ class UserKBStore:
         return memory_id
 
     def _undo_memory(self, db, memory_id, now):
+        db.execute(
+            "DELETE FROM note_sync_cursors WHERE source_app=?", (f"@memory-v1:meta:{memory_id}",)
+        )
         self._delete_nodes(
             db,
             [

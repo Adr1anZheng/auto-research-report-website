@@ -202,8 +202,16 @@ jobs:
           node-version: "22"
           cache: npm
       - run: python3 -m unittest discover -s scripts
+      - name: Install website backend for full-stack workbench E2E tests
+        run: |
+          python3 -c "import sys; assert sys.version_info >= (3, 11)"
+          python3 -m venv "$RUNNER_TEMP/backend-venv"
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip install -e 'server[dev]'
+          "$RUNNER_TEMP/backend-venv/bin/python" -m pip check
       - run: npm ci
-      - run: npm test
+      - env:
+          RESEARCH_WORKBENCH_PYTHON: ${{ runner.temp }}/backend-venv/bin/python
+        run: npm test
       - run: npm run build
 
       - name: Verify the private workbench build and receipt
