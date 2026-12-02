@@ -1,10 +1,16 @@
 """Bounded outbound Notes compensation with durable, owner-local reconciliation."""
 
+import base64
+import inspect
 import ipaddress
+import json
 import logging
 import math
+import pickle
 import re
 import socket
+import subprocess
+import sys
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
@@ -279,6 +285,8 @@ class _RequestBudget:
         self.done = threading.Event()
         self.lock = threading.Lock()
         self.sockets = []
+        self.processes = []
+        self.cancel_event = threading.Event()
 
     def remaining(self):
         if self.stop.is_set():
@@ -293,8 +301,17 @@ class _RequestBudget:
             self.sockets.append(sock)
         self.remaining()
 
-    def interrupt(self):
+    def track_process(self, proc):
         with self.lock:
+            self.processes.append(proc)
+        self.remaining()
+
+    def interrupt(self):
+        self.cancel_event.set()
+        with self.lock:
+            for proc in self.processes:
+                if proc.poll() is None:
+                    proc.terminate()
             for sock in self.sockets:
                 try:
                     # close alone need not wake another thread blocked in recv.
@@ -304,40 +321,125 @@ class _RequestBudget:
                 sock.close()
 
 
+# Capture the original callable so monkeypatching socket.getaddrinfo never
+# mistakes an injected Python resolver for the production libc lookup.
+_REAL_GETADDRINFO = socket.getaddrinfo
+_DNS_HELPER = """
+import json, socket, sys
+host, port, kwargs, custom = json.loads(sys.argv[1])
+resolver = socket.getaddrinfo
+if custom is not None:
+    import base64, pickle
+    paths, serialized = custom
+    sys.path.extend(paths)
+    resolver = pickle.loads(base64.b64decode(serialized))
+print(json.dumps(resolver(host, port, **kwargs)), flush=True)
+"""
+
+
 class _BoundedDNS:
+    """Own and reap every production/importable resolver process.
+
+    Unpicklable stateful test doubles cannot be killed safely in Python. They
+    must explicitly accept cancel_event and cooperate with cancellation, or
+    accept timeout and finish each short attempt within that bound. They run
+    on the caller's worker, preserving parent-side assertions without creating
+    abandoned DNS threads or holding a resolver slot. Unsupported callables
+    fail closed before invocation; never use fork or asynchronous exceptions.
+    """
+
     def __init__(self, resolver):
         self.resolver = resolver
-        # At most one outstanding libc/custom resolver per runner, even if it
-        # never returns. Python cannot cancel getaddrinfo; it must be a daemon.
-        self.slot = threading.Lock()
+        self.custom = None
+        self.cooperative = None
+        if resolver is _REAL_GETADDRINFO or (
+            getattr(resolver, "__module__", None) == "socket"
+            and getattr(resolver, "__name__", None) == "getaddrinfo"
+        ):
+            return
+        try:
+            serialized = pickle.dumps(resolver)
+        except (pickle.PickleError, TypeError, AttributeError):
+            try:
+                parameters = inspect.signature(resolver).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            self.cooperative = next(
+                (name for name in ("cancel_event", "timeout") if name in parameters), None
+            )
+            if self.cooperative is None:
+                raise ValueError(
+                    "unpicklable DNS resolver must explicitly accept cancel_event or timeout"
+                ) from None
+        else:
+            # Only a trusted application-injected callable is unpickled. The
+            # isolated helper imports its module using explicit application
+            # paths; it never loads site hooks or inherits database handles.
+            self.custom = (list(sys.path), base64.b64encode(serialized).decode("ascii"))
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            proc.wait()
+        finally:
+            proc.stdout.close()
 
     def resolve(self, host, port, *, budget, **kwargs):
-        while not self.slot.acquire(blocking=False):
-            budget.stop.wait(min(0.01, budget.remaining()))
-        done, result = threading.Event(), []
-
-        def lookup():
-            try:
-                result.append((True, self.resolver(host, port, **kwargs)))
-            except BaseException as error:
-                result.append((False, error))
-            finally:
-                self.slot.release()
-                done.set()
-
-        try:
-            thread = threading.Thread(target=lookup, name="notes-pull-dns", daemon=True)
-            thread.start()
-        except BaseException:
-            self.slot.release()
-            raise
-        while not done.is_set():
-            budget.stop.wait(min(0.01, budget.remaining()))
         budget.remaining()
-        success, value = result[0]
-        if not success:
-            raise value
-        return value
+        if self.cooperative == "cancel_event":
+            result = self.resolver(host, port, cancel_event=budget.cancel_event, **kwargs)
+            budget.remaining()
+            return result
+        if self.cooperative == "timeout":
+            while True:
+                try:
+                    result = self.resolver(
+                        host, port, timeout=min(0.01, budget.remaining()), **kwargs
+                    )
+                except TimeoutError:
+                    continue
+                budget.remaining()
+                return result
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                _DNS_HELPER,
+                json.dumps((host, port, kwargs, self.custom)),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        try:
+            budget.track_process(proc)
+            while True:
+                try:
+                    output, _ = proc.communicate(timeout=min(0.01, budget.remaining()))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            budget.remaining()
+            if proc.returncode:
+                raise _PullFailure("provider_network_error")
+            try:
+                return json.loads(output)
+            except (ValueError, UnicodeError):
+                raise _PullFailure("provider_network_error") from None
+        finally:
+            self._reap(proc)
+            with budget.lock:
+                budget.processes.remove(proc)
 
 
 class _DeadlineStream(SyncStream):

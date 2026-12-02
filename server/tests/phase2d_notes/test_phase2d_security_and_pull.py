@@ -308,7 +308,7 @@ def test_ssrf_dns_and_config_validation():
 def test_pinned_backend_blocks_connect_time_dns_rebinding(api, monkeypatch, rebound):
     lookups = []
 
-    def dns(host, port, **kwargs):
+    def dns(host, port, *, cancel_event, **kwargs):
         lookups.append((host, port))
         public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))
         # URL preflight sees public DNS. Connection-time DNS also includes an

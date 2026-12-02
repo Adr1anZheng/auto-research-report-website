@@ -323,14 +323,14 @@ def test_h4_slow_drip_body_exceeds_total_deadline(api):
 
 @pytest.mark.parametrize("stop", [False, True])
 def test_h4_dns_deadline_and_stop_reclaim_worker(api, stop):
-    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
-    dns_threads = []
+    entered, finished = threading.Event(), threading.Event()
+    calls = []
 
-    def dns(*args, **kwargs):
-        dns_threads.append(threading.current_thread())
+    def dns(*args, cancel_event, **kwargs):
+        calls.append(threading.current_thread())
         entered.set()
         try:
-            release.wait(5)
+            cancel_event.wait()
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))]
         finally:
             finished.set()
@@ -356,18 +356,14 @@ def test_h4_dns_deadline_and_stop_reclaim_worker(api, stop):
         else:
             assert pull.tick()["errors"] == 1
             assert pull.health()["last_error_code"] == "provider_timeout"
-            # A stuck resolver cannot allocate an unbounded number of helpers.
+            # Cancellation reclaims the lookup so the same runner can retry.
             assert pull.tick(now=NOW + 300)["errors"] == 1
-            assert len(dns_threads) == 1
+            assert len(calls) == 2
         assert time.monotonic() - start < 0.7
-        assert all(thread.daemon for thread in dns_threads)
+        assert finished.is_set()
+        assert not any(thread.name == "notes-pull-dns" for thread in threading.enumerate())
     finally:
         pull.stop()
-        release.set()
-        assert finished.wait(2)
-        for thread in dns_threads:
-            thread.join(1)
-            assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("phase", ["tls", "headers", "body", "drip"])
@@ -415,7 +411,7 @@ def test_h4_real_socket_deadline_and_stop_interrupt_blocked_io(api, monkeypatch,
         secret_resolver=api.resolve_secret,
         providers=[support.provider(timeout_seconds=30 if stop else 0.1)],
         enabled=True,
-        dns_resolver=lambda *a, **kw: [
+        dns_resolver=lambda *a, cancel_event, **kw: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))
         ],
         clock=lambda: NOW,
@@ -513,7 +509,7 @@ def test_m2_root_handlers_never_receive_cursor_or_query_secrets(api, monkeypatch
         secret_resolver=api.resolve_secret,
         providers=[support.provider()],
         enabled=True,
-        dns_resolver=lambda *a, **kw: [
+        dns_resolver=lambda *a, cancel_event, **kw: [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))
         ],
         clock=lambda: NOW,

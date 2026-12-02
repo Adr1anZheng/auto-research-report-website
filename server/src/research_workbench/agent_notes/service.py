@@ -672,7 +672,8 @@ class NotesService:
         row = db.execute(
             "SELECT * FROM highlight_notes WHERE note_id=?", (current["noteId"],)
         ).fetchone()
-        if row is None or row["deleted_at"] is not None or not self._reports(db, {}, current):
+        reports = self._reports(db, {}, current)
+        if row is None or row["deleted_at"] is not None or not reports:
             return False
         expected = self._archival_head_event(db, current, row)
         if expected is None or datetime_parts(event["updatedAt"]) < datetime_parts(
@@ -680,9 +681,15 @@ class NotesService:
         ):
             return False
         expected["updatedAt"] = event["updatedAt"]
+        report_id = row["report_id"] or current.get("reportId") or sorted(reports)[0]
+        expected["target"] = sanitize_report_target(expected["target"], report_id=report_id)
         # A trusted retention checkpoint can erase excerpts, never replace the
-        # user's note text, identity, project, or retained report location.
-        return validate_note_event(expected) == event
+        # user's note text, identity, project, or retained report location. Use
+        # the upsert semantics shared with ingestion: legacy report locations
+        # are canonicalized and deletedAt null is equivalent to its omission.
+        return self._semantic_digest(db, validate_note_event(expected)) == self._semantic_digest(
+            db, event
+        )
 
     def _commit(
         self, db, member, event, *, direct_delete=False, raw_event=None, trusted_retention=False
