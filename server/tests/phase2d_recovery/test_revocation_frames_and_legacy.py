@@ -59,7 +59,12 @@ def test_every_kind_has_canonical_bounded_private_frames(tmp_path, kind):
     assert value["payload_bytes"] == len(canonical(value["event"]).encode()) - 1
     unsigned = {key: item for key, item in value.items() if key != "sha256"}
     assert value["sha256"] == hashlib.sha256(canonical(unsigned).encode()[:-1]).hexdigest()
-    assert receipt["cursor"] == json.loads((stream / "head.json").read_text())
+    head = json.loads((stream / "head.json").read_text())
+    assert receipt["cursor"] == {k: v for k, v in head.items() if k != "enrollment"}
+    if kind in log.CONTROL_KINDS:
+        assert head["enrollment"] == json.loads(
+            (tmp_path / "revocations/streams.head.json").read_text()
+        )
     assert (
         b"raw-external-note-secret" not in raw and b"external-note-secret-content-token" not in raw
     )

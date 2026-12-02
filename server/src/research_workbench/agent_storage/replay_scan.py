@@ -105,7 +105,12 @@ def reference_pairs(value, *, source_refs=False, depth=0):
     if isinstance(value, dict):
         for key, child in value.items():
             if key in FIELD_KINDS and isinstance(child, str):
-                yield FIELD_KINDS[key], child
+                typed = FIELD_KINDS[key]
+                if key in {"source_id", "sourceId"} and isinstance(
+                    value.get("source_type", value.get("sourceType")), str
+                ):
+                    typed = value.get("source_type", value.get("sourceType"))
+                yield typed, child
             elif key in REF_FIELDS:
                 yield from reference_pairs(child, source_refs=True, depth=depth + 1)
             elif key in JSON_FIELDS:
@@ -125,9 +130,9 @@ def references(value, identities, *, kind=None, source_refs=False):
         typed_identities = identities
     else:
         identities = {identities} if isinstance(identities, str) else set(identities)
-        typed_identities = {
-            typed: identities for typed in ({kind, "source"} if kind else set(FIELD_KINDS.values()))
-        }
+        if kind is None:
+            raise ValueError("typed identities required")
+        typed_identities = {kind: identities}
     if isinstance(value, str) and not source_refs:
         # Callers pass only structured JSON columns, never body/title/summary text.
         value = _decode(value)
@@ -139,14 +144,8 @@ def references(value, identities, *, kind=None, source_refs=False):
             return True
         # Opaque facts can outlive their original hot identity row. Compare a
         # structured reference's domain-separated selector, never its prose.
-        domains = (
-            ({kind} if kind else set(typed_identities) - {"source"})
-            if typed == "source"
-            else {typed}
-        )
-        for domain in domains & KINDS:
-            if revocation_selector(domain, identity) in allowed:
-                return True
+        if typed in KINDS and revocation_selector(typed, identity) in allowed:
+            return True
     return False
 
 

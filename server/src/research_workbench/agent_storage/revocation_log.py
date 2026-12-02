@@ -165,66 +165,189 @@ def record_member_authz(db, data_dir, owner, *, revocation_dir=None):
     )
 
 
-def _read_registry(directory, deployment):
-    try:
-        with os.fdopen(_file(directory, "streams.json", os.O_RDONLY), "rb") as stream:
-            raw = stream.read(16 * 1024 * 1024 + 1)
-    except FileNotFoundError:
-        raise RecoveryRequiredError() from None
-    value = _decode(raw)
-    if not isinstance(value, dict) or set(value) != {
-        "schema_version",
-        "deployment_id",
-        "generation",
-        "previous_sha256",
-        "streams",
-        "sha256",
-    }:
-        raise RevocationIntegrityError()
-    unsigned = {key: val for key, val in value.items() if key != "sha256"}
-    streams = value["streams"]
+def _registry_value(deployment, streams, cursor):
+    value = dict(
+        schema_version=1,
+        deployment_id=deployment,
+        generation=cursor["seq"],
+        previous_sha256=cursor["sha256"],
+        streams=dict(streams),
+    )
+    value["sha256"] = hashlib.sha256(_json(value)).hexdigest()
+    return value
+
+
+def _check_cursor(value, stream_id):
     if (
-        len(raw) > 16 * 1024 * 1024
-        or raw != _json(value) + b"\n"
-        or type(value["schema_version"]) is not int
-        or value["schema_version"] != 1
-        or value["deployment_id"] != deployment
-        or type(value["generation"]) is not int
-        or value["generation"] < 1
-        or not isinstance(value["previous_sha256"], str)
-        or not _DIGEST.fullmatch(value["previous_sha256"])
-        or value["sha256"] != hashlib.sha256(_json(unsigned)).hexdigest()
-        or not isinstance(streams, dict)
-        or "control" not in streams
-        or any(
-            not isinstance(name, str)
-            or not (
-                name == "control"
-                or name.startswith("owners/")
-                and _uuid(name.removeprefix("owners/"))
-            )
-            or not _uuid(identity)
-            for name, identity in streams.items()
+        not isinstance(value, dict)
+        or set(value) != {"stream_id", "seq", "sha256"}
+        or value["stream_id"] != stream_id
+        or not _uuid(stream_id)
+        or type(value["seq"]) is not int
+        or not 0 <= value["seq"] <= 2**63 - 1
+        or not isinstance(value["sha256"], str)
+        or not _DIGEST.fullmatch(value["sha256"])
+        or value["seq"] == 0
+        and value["sha256"] != ZERO
+    ):
+        raise RevocationIntegrityError("checkpoint_mismatch")
+
+
+def _enrollment_event(event, deployment):
+    if (
+        not isinstance(event, dict)
+        or set(event) != {"kind", "owner_user_id", "event_id", "name", "enrolled_stream_id"}
+        or event["kind"] != "enrollment"
+        or event["owner_user_id"] != deployment
+        or not isinstance(event["name"], str)
+        or not (
+            event["name"] == "control"
+            or event["name"].startswith("owners/")
+            and _uuid(event["name"].removeprefix("owners/"))
         )
-        or len(set(streams.values())) != len(streams)
+        or not _uuid(event["enrolled_stream_id"])
+        or event["event_id"]
+        != hashlib.sha256(
+            _json([deployment, event["name"], event["enrolled_stream_id"]])
+        ).hexdigest()
     ):
         raise RevocationIntegrityError()
-    return value
+
+
+def _read_registry(directory, deployment, *, adopt=True, output=None):
+    """Verify immutable enrollment history against its head and independent control head.
+
+    streams.json is a checked materialization only. A complete crash tail may
+    advance all three checkpoints, but no checkpoint may move backwards or fork.
+    """
+    try:
+        head = _read_json(directory, "streams.head.json")
+        if not isinstance(head, dict):
+            raise RevocationIntegrityError()
+        stream_id = head.get("stream_id")
+        _check_cursor(head, stream_id)
+        control_fd = os.open(
+            "control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+        )
+        try:
+            if os.fstat(control_fd).st_mode & 0o077:
+                raise RevocationIntegrityError("unsafe_path")
+            control_head = _read_json(control_fd, "head.json")
+            if not isinstance(control_head, dict):
+                raise RevocationIntegrityError()
+            anchor = control_head.get("enrollment")
+            _check_cursor(anchor, stream_id)
+            with os.fdopen(_file(directory, "streams.json", os.O_RDONLY), "rb") as stream:
+                raw_cache = stream.read(16 * 1024 * 1024 + 1)
+            cache = _decode(raw_cache)
+            if raw_cache != _json(cache) + b"\n" or len(raw_cache) > 16 * 1024 * 1024:
+                raise RevocationIntegrityError()
+            cursor, streams, ids = _empty_cursor(stream_id), {}, set()
+            anchored = head == cursor
+            cross_anchored = anchor == cursor
+            cache_anchored = False
+            with os.fdopen(_file(directory, "streams.jsonl", os.O_RDONLY), "rb") as stream:
+                while raw := stream.readline(MAX_FRAME + 1):
+                    frame = _decode(raw)
+                    if (
+                        len(raw) > MAX_FRAME
+                        or not isinstance(frame, dict)
+                        or set(frame) != _FRAME_KEYS
+                        or raw != _json(frame) + b"\n"
+                    ):
+                        raise RevocationIntegrityError()
+                    event = frame["event"]
+                    _enrollment_event(event, deployment)
+                    unsigned = {k: v for k, v in frame.items() if k != "sha256"}
+                    if (
+                        type(frame["schema_version"]) is not int
+                        or frame["schema_version"] != 1
+                        or frame["stream_id"] != stream_id
+                        or type(frame["seq"]) is not int
+                        or frame["seq"] != cursor["seq"] + 1
+                        or frame["previous_sha256"] != cursor["sha256"]
+                        or type(frame["payload_bytes"]) is not int
+                        or frame["payload_bytes"] != len(_json(event))
+                        or frame["sha256"] != hashlib.sha256(_json(unsigned)).hexdigest()
+                        or event["name"] in streams
+                        or event["enrolled_stream_id"] == stream_id
+                        or event["enrolled_stream_id"] in ids
+                        or not streams
+                        and event["name"] != "control"
+                    ):
+                        raise RevocationIntegrityError()
+                    cursor = _cursor(frame)
+                    streams[event["name"]] = event["enrolled_stream_id"]
+                    ids.add(event["enrolled_stream_id"])
+                    anchored |= cursor == head
+                    cross_anchored |= cursor == anchor
+                    if isinstance(cache, dict) and cache.get("generation") == cursor["seq"]:
+                        cache_anchored = cache == _registry_value(deployment, streams, cursor)
+                    if output is not None:
+                        output.write(raw)
+            if not streams or not anchored or not cross_anchored or not cache_anchored:
+                raise RevocationIntegrityError("checkpoint_mismatch")
+            value = _registry_value(deployment, streams, cursor)
+            if head != cursor or anchor != cursor or cache != value:
+                if not adopt:
+                    raise RecoveryRequiredError("recovery_pending")
+                _atomic(directory, "streams.head.json", cursor)
+                _atomic(control_fd, "head.json", dict(control_head, enrollment=cursor))
+                _atomic(directory, "streams.json", value)
+            return dict(value, cursor=cursor)
+        finally:
+            os.close(control_fd)
+    except FileNotFoundError:
+        raise RecoveryRequiredError() from None
 
 
 def _write_registry(directory, deployment, streams, previous=None):
     if previous and any(streams.get(k) != v for k, v in previous["streams"].items()):
         raise RevocationIntegrityError()
-    value = dict(
-        schema_version=1,
-        deployment_id=deployment,
-        generation=previous["generation"] + 1 if previous else 1,
-        previous_sha256=previous["sha256"] if previous else ZERO,
-        streams=streams,
-    )
-    value["sha256"] = hashlib.sha256(_json(value)).hexdigest()
+    if previous:
+        cursor = previous["cursor"]
+    else:
+        cursor = _empty_cursor(str(uuid4()))
+        fd = _file(directory, "streams.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        os.fsync(fd)
+        os.close(fd)
+    # Append one small framed fact per stream; never overwrite enrollment history.
+    for name, identity in streams.items():
+        if previous and name in previous["streams"]:
+            continue
+        event = dict(
+            kind="enrollment",
+            owner_user_id=deployment,
+            name=name,
+            enrolled_stream_id=identity,
+            event_id=hashlib.sha256(_json([deployment, name, identity])).hexdigest(),
+        )
+        frame = dict(
+            schema_version=1,
+            stream_id=cursor["stream_id"],
+            seq=cursor["seq"] + 1,
+            previous_sha256=cursor["sha256"],
+            payload_bytes=len(_json(event)),
+            event=event,
+        )
+        frame["sha256"] = hashlib.sha256(_json(frame)).hexdigest()
+        fd = _file(directory, "streams.jsonl", os.O_WRONLY | os.O_APPEND)
+        try:
+            _write_all(fd, _json(frame) + b"\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        cursor = _cursor(frame)
+    _atomic(directory, "streams.head.json", cursor)
+    control_fd = os.open("control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        head = _read_json(control_fd, "head.json")
+        _atomic(control_fd, "head.json", dict(head, enrollment=cursor))
+    finally:
+        os.close(control_fd)
+    value = _registry_value(deployment, streams, cursor)
     _atomic(directory, "streams.json", value)
-    return value
+    return dict(value, cursor=cursor)
 
 
 def _registry_streams(
@@ -240,7 +363,9 @@ def _registry_streams(
 ):
     """Caller holds the authority lock. Enrollment is independent of DB rollback."""
     with _directory(root) as directory:
-        registry = _read_registry(directory, deployment)
+        registry = _read_registry(directory, deployment, adopt=adopt, output=output)
+    if cursors is not None:
+        cursors[registry["cursor"]["stream_id"]] = registry["cursor"]
     try:
         with _directory(root / "owners") as directory:
             actual = {"control", *("owners/" + name for name in os.listdir(directory))}
@@ -270,10 +395,12 @@ def _registry_streams(
     return registry
 
 
-def _enroll_stream(root, deployment, name, registry):
+def _enroll_stream(root, deployment, name, registry, *, stream_id=None):
     if name in registry["streams"]:
         return registry
-    stream_id = str(uuid4())
+    stream_id = stream_id or str(uuid4())
+    if stream_id in registry["streams"].values() or stream_id == registry["cursor"]["stream_id"]:
+        raise RevocationConflictError()
     _initialize_stream(root / name, stream_id)
     with _directory(root) as directory:
         return _write_registry(
@@ -528,8 +655,6 @@ def resolve_recovery_layout(
             raise RevocationIntegrityError()
         if binding and binding["deployment_id"] != deployment["deployment_id"]:
             raise RevocationIntegrityError("checkpoint_mismatch")
-        with _directory(root) as directory:
-            _read_registry(directory, deployment["deployment_id"])
     elif binding:
         raise RecoveryRequiredError()
     return dict(
@@ -753,10 +878,14 @@ def _validate_stream_inner(
     directory, stream_id, owner, *, adopt=False, output=None, requested=None, seen
 ):
     try:
-        head = _read_json(directory, "head.json")
+        stored_head = _read_json(directory, "head.json")
+        if not isinstance(stored_head, dict):
+            raise RevocationIntegrityError()
+        head = {k: v for k, v in stored_head.items() if k != "enrollment"}
         if (
             not isinstance(head, dict)
             or set(head) != {"stream_id", "seq", "sha256"}
+            or ("enrollment" in stored_head and owner is not None)
             or head["stream_id"] != stream_id
             or type(head["seq"]) is not int
             or head["seq"] < 0
@@ -839,7 +968,18 @@ def _validate_stream_inner(
         if not anchored:
             raise RevocationIntegrityError("checkpoint_mismatch")
         if cursor != head and adopt:
-            _atomic(directory, "head.json", cursor)
+            _atomic(
+                directory,
+                "head.json",
+                dict(
+                    cursor,
+                    **(
+                        {"enrollment": stored_head["enrollment"]}
+                        if "enrollment" in stored_head
+                        else {}
+                    ),
+                ),
+            )
         elif cursor != head:
             raise RecoveryRequiredError("recovery_pending")
         return cursor, at, found
@@ -925,7 +1065,19 @@ def record_revocation(
                 cursor = RevocationCursor(
                     stream_id=stream_id, seq=frame["seq"], sha256=frame["sha256"]
                 )
-                _atomic(directory, "head.json", cursor)
+                stored_head = _read_json(directory, "head.json")
+                _atomic(
+                    directory,
+                    "head.json",
+                    dict(
+                        cursor,
+                        **(
+                            {"enrollment": stored_head["enrollment"]}
+                            if "enrollment" in stored_head
+                            else {}
+                        ),
+                    ),
+                )
                 return RevocationReceipt(
                     schema_version=1, event_id=event["event_id"], cursor=cursor, appended=True
                 )
@@ -1059,6 +1211,8 @@ def _applied(db, cursors, spool, *, private=False):
         if saved["seq"] == frame["seq"] and saved != _cursor(frame):
             raise RevocationIntegrityError("checkpoint_mismatch")
         event = frame["event"]
+        if event["kind"] == "enrollment":
+            continue
         if not private and event["kind"] == "role_epoch":
             old = roles.get(event["owner_user_id"])
             if old is None or old["event"]["min_epoch"] < event["min_epoch"]:
@@ -1070,7 +1224,7 @@ def _applied(db, cursors, spool, *, private=False):
                 ).fetchone()[0]
                 if (
                     event["owner_user_id"] == owner
-                    and event["kind"] not in {"pat", "role_epoch"}
+                    and event["kind"] not in {"pat", "role_epoch", "enrollment"}
                     and not _private_effect_present(db, event)
                 ):
                     incomplete.add(frame["stream_id"])
@@ -1125,13 +1279,23 @@ def _tables(db):
 
 
 def _targets(db, table, column, kind, selector):
-    if _uuid(selector):
+    if _uuid(selector) and table != "kb_sources":
         return [selector]
     return list(
         {
             r[column]
-            for r in bounded_rows(db, table, (column,))
-            if r[column] is not None and revocation_selector(kind, r[column]) == selector
+            for r in bounded_rows(
+                db,
+                table,
+                (column, "source_key") if table == "kb_sources" else (column,),
+                where="source_type=?" if table == "kb_sources" else "1",
+                params=(kind,) if table == "kb_sources" else (),
+            )
+            if any(
+                value is not None and revocation_selector(kind, value) == selector
+                for name, value in r.items()
+                if name != "_rowid"
+            )
         }
     )
 
@@ -1535,14 +1699,26 @@ def _private_targets(db, event):
 
 
 def _scrub_identity_copies(store, db, identities, now, *, kind=None):
-    # Edges use a typed target identity. Never inspect message bodies or node prose.
+    # Source references name source keys, never raw object IDs of another kind.
+    if kind is None:
+        raise ValueError("typed identity required")
+    sources = {
+        row["source_key"]
+        for row in bounded_rows(
+            db, "kb_sources", ("source_key", "source_id"), where="source_type=?", params=(kind,)
+        )
+        if row["source_id"] in identities
+        or revocation_selector(kind, row["source_id"]) in identities
+    }
+    typed_identities = {kind: identities, "source": sources}
+
     def linked(target_type, target_id):
         return any(
             db.execute(
                 "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type=? AND target_id=?",
                 (source, target_type, target_id),
             ).fetchone()
-            for source in identities
+            for source in sources
         )
 
     for table, target_type, identity in (
@@ -1563,6 +1739,7 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
         predicates = [
             f"EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.source_id IN (SELECT value FROM json_each(?)) AND r.target_type=? AND r.target_id={target_sql})"
         ]
+        parameters = [_json(sorted(sources)).decode(), target_type]
         for column in columns:
             if column in JSON_FIELDS:
                 predicates.append(f"{column} NOT IN ('[]','{{}}')")
@@ -1571,18 +1748,22 @@ def _scrub_identity_copies(store, db, identities, now, *, kind=None):
                 and column in FIELD_KINDS
                 and (kind is None or FIELD_KINDS[column] in {kind, "source"})
             ):
-                predicates.append(f"{column} IS NOT NULL")
+                if FIELD_KINDS[column] == "source":
+                    predicates.append(f"{column} IN (SELECT value FROM json_each(?))")
+                    parameters.append(_json(sorted(sources)).decode())
+                else:
+                    predicates.append(f"{column} IS NOT NULL")
         for row in bounded_rows(
             db,
             table,
             columns,
             where=" OR ".join(predicates),
-            params=(_json(sorted(identities)).decode(), target_type),
+            params=parameters,
         ):
             target = f"{row['turn_id']}:{row['seq']}" if target_type == "event" else row[identity]
             # The row's primary key is identity, not a reference to another kind.
             evidence = {k: v for k, v in row.items() if k not in {identity, "_rowid", "seq"}}
-            if not linked(target_type, target) and not references(evidence, identities, kind=kind):
+            if not linked(target_type, target) and not references(evidence, typed_identities):
                 continue
             if table == "agent_memories":
                 store._undo_memory(db, target, now)
@@ -1650,7 +1831,7 @@ def _apply_private(db, event, data):
             sources = [
                 r[0]
                 for r in db.execute(
-                    "SELECT source_key FROM kb_sources WHERE (source_type=? AND source_id=?) OR source_key=?",
+                    "SELECT source_key FROM kb_sources WHERE source_type=? AND (source_id=? OR source_key=?)",
                     (kind, identity, kind + ":" + identity),
                 )
             ]
@@ -1743,13 +1924,17 @@ def _owner_snapshot_apply(db, spool, cursors, data, owner):
             1
             for f in _frames(spool)
             if f["event"]["owner_user_id"] == owner
-            and f["event"]["kind"] not in {"pat", "role_epoch"}
+            and f["event"]["kind"] not in {"pat", "role_epoch", "enrollment"}
         )
     with _cold_operations_lock(store, owner):
         _reconcile_rewrites(store, owner)
     for frame in _frames(spool):
         event = frame["event"]
-        relevant = event["owner_user_id"] == owner and event["kind"] not in {"pat", "role_epoch"}
+        relevant = event["owner_user_id"] == owner and event["kind"] not in {
+            "pat",
+            "role_epoch",
+            "enrollment",
+        }
         if frame["seq"] <= saved[frame["stream_id"]]["seq"]:
             already += int(relevant)
             continue
@@ -1829,7 +2014,11 @@ def _legacy_paths(data, owner=None, research_journal=None):
         if _exists(research_journal):
             paths.append((_path(research_journal), None))
     else:
-        paths.extend((path, None) for path in sorted(data.glob("*.deletions.jsonl")))
+        candidates = set(data.glob("*.deletions.jsonl"))
+        conventional = data / "research-deletions.jsonl"
+        if _exists(conventional):
+            candidates.add(conventional)
+        paths.extend((path, None) for path in sorted(candidates))
         nested = data / "revocations" / "research-deletions.jsonl"
         if _exists(nested):
             paths.append((nested, None))
@@ -2396,15 +2585,25 @@ def merge_revocation_roots(revocation_dir: Pathish, sources, *, data_dir: Pathis
         # Include empty enrolled streams too; replaying frames alone loses them.
         with _authority_lock(root):
             registry = _registry_streams(root, deployment)
-            for layout in layouts:
-                with _directory(layout["revocation_dir"]) as directory:
-                    names = _read_registry(directory, deployment)["streams"]
-                for name in names:
-                    registry = _enroll_stream(root, deployment, name, registry)
+            for spool, _ in snapshots:
+                # Use the already validated snapshot, not a second live registry
+                # read that could enroll streams whose facts were never captured.
+                for frame in _frames(spool):
+                    event = frame["event"]
+                    if event["kind"] == "enrollment":
+                        registry = _enroll_stream(
+                            root,
+                            deployment,
+                            event["name"],
+                            registry,
+                            stream_id=event["enrolled_stream_id"],
+                        )
         appended = 0
         for spool, _ in snapshots:
             for frame in _frames(spool):
                 event = frame["event"]
+                if event["kind"] == "enrollment":
+                    continue
                 receipt = record_revocation(
                     data,
                     kind=event["kind"],

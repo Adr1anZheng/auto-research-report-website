@@ -1096,9 +1096,9 @@ def payload_inventory(data, logs, artifacts):
     for path in tree_files(logs):
         rel = str(path.relative_to(logs))
         owner = path.parent.name if owner_id(path.parent.name) else None
-        if path.name == "revocations.jsonl":
+        if path.name in {"revocations.jsonl", "streams.jsonl"}:
             kind = "revocation_log"
-        elif path.name == "head.json":
+        elif path.name in {"head.json", "streams.head.json"}:
             kind = "revocation_head"
         elif path.name == "research-deletions.jsonl" or path.name.endswith(".deletions.jsonl"):
             kind = "legacy_journal"
@@ -1272,6 +1272,14 @@ def _manifest_shape(value):
             suffix = "revocations.jsonl" if kind == "revocation_log" else "head.json"
             valid = str(rel) == (
                 f"revocations/owners/{owner}/{suffix}" if owner else f"revocations/control/{suffix}"
+            ) or (
+                owner is None
+                and str(rel)
+                == (
+                    "revocations/streams.jsonl"
+                    if kind == "revocation_log"
+                    else "revocations/streams.head.json"
+                )
             )
         elif kind == "legacy_journal":
             valid = (
@@ -1307,6 +1315,8 @@ def _manifest_shape(value):
         "recovery-layout.json",
         "revocations/deployment.json",
         "revocations/streams.json",
+        "revocations/streams.jsonl",
+        "revocations/streams.head.json",
         "revocations/control/revocations.jsonl",
         "revocations/control/head.json",
         "revocations/control/append.lock",

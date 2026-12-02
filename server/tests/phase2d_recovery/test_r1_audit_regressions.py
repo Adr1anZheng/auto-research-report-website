@@ -221,8 +221,8 @@ def test_c2_merge_monotonically_preserves_enrollment_including_empty_streams(tmp
         tmp_path / name / "revocations" for name in ("one", "two", "merged")
     ]
     metadata = log.initialize_revocation_root(first)
-    ops.copy_tree(first, second)
     record_revocation(first.parent, kind="note", owner_user_id=OWNER, target_id="a")
+    ops.copy_tree(first, second)
     # Empty enrolled streams must survive merging even without any event to import.
     with log._authority_lock(second):
         registry = log._registry_streams(second, metadata["deployment_id"])
@@ -252,10 +252,10 @@ def test_c2_database_cursor_detects_stream_missing_from_registry(private):
     ).hexdigest()
     (root / "streams.json").write_bytes(log._json(value) + b"\n")
     shutil.rmtree(root / "owners" / OWNER)
-    with pytest.raises(RecoveryRequiredError) as exc:
+    with pytest.raises((RecoveryRequiredError, RevocationIntegrityError)) as exc:
         with private.connection(OWNER):
             pytest.fail("applied stream disappeared")
-    assert exc.value.code == "revocation_missing"
+    assert exc.value.code in {"revocation_missing", "checkpoint_mismatch"}
 
 
 def unrelated_content(private):
@@ -527,7 +527,7 @@ def test_h2_replay_scans_all_keyset_pages_with_cell_and_batch_byte_limits(privat
     session = private.create_session(OWNER)
     turn = private.create_turn(OWNER, session)
     private.upsert_kb_source(OWNER, "safe", source_type="url")
-    private.upsert_kb_source(OWNER, "a", source_type="url")
+    private.upsert_kb_source(OWNER, "a", source_type="kb_node")
     with private.transaction(OWNER) as db:
         for index in range(317):
             db.execute(

@@ -453,9 +453,9 @@ def test_failed_control_gates_never_yield_a_connection(control, entrypoint, dama
             log._json({k: v for k, v in frame.items() if k != "sha256"})
         ).hexdigest()
         path.write_text("".join(canonical(value) for value in frames))
-        path.with_name("head.json").write_text(
-            canonical(dict(stream_id=frame["stream_id"], seq=frame["seq"], sha256=frame["sha256"]))
-        )
+        head = json.loads(path.with_name("head.json").read_text())
+        head.update(stream_id=frame["stream_id"], seq=frame["seq"], sha256=frame["sha256"])
+        path.with_name("head.json").write_text(canonical(head))
         error = RevocationConflictError
     gate = {
         "control": control.connection,

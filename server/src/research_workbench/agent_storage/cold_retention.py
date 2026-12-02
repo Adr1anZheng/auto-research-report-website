@@ -26,7 +26,7 @@ from typing import Any
 from uuid import uuid4
 
 from .note_sync import MAX_NOTE_VERSION
-from .replay_scan import bounded_rows, reference_pairs, replay_projection
+from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, reference_pairs, replay_projection
 from .replay_scan import references as _references
 from .user_kb_store import (
     MAX_RETAINED_SUMMARY_CHARS,
@@ -319,28 +319,74 @@ def _linked_nodes(db, report_id):
     return _linked_node_ids(db, report_id)
 
 
-def _tainted_sessions(db, report_id, refs):
-    sessions = {target for kind, target in refs if kind in {"session", "notepad"}}
-    turns = {
-        r["turn_id"]: r["session_id"]
-        for r in bounded_rows(db, "agent_turns", replay_projection("agent_turns"))
-    }
-    for table, kind, identity in (
-        ("agent_sessions", "session", "session_id"),
-        ("agent_messages", "message", "message_id"),
-        ("agent_memories", "memory", "memory_id"),
-        ("kb_nodes", "node", "node_id"),
-        ("agent_turns", "turn", "turn_id"),
-        ("agent_tool_calls", "tool", "call_id"),
-        ("agent_turn_events", "event", "turn_id"),
-    ):
-        for row in bounded_rows(db, table, replay_projection(table)):
-            target = f"{row['turn_id']}:{row['seq']}" if kind == "event" else row[identity]
-            if (kind, target) in refs or _references(row, report_id):
-                session = row.get("session_id") or turns.get(row.get("turn_id"))
-                if session:
-                    sessions.add(session)
-    return sessions
+def _tainted_sessions(db, typed_identities, refs):
+    """Resolve only affected targets through indexed keys; keep working sets in SQLite."""
+    if not isinstance(typed_identities, dict):
+        identities = (
+            {typed_identities} if isinstance(typed_identities, str) else set(typed_identities)
+        )
+        typed_identities = {
+            "report": identities,
+            "source": {
+                row[0]
+                for row in db.execute(
+                    "SELECT source_key FROM kb_sources WHERE source_type='report' AND (source_id IN (SELECT value FROM json_each(?)) OR source_key IN (SELECT value FROM json_each(?)))",
+                    (_json(sorted(identities)), _json(sorted(identities))),
+                )
+            },
+        }
+    name = "tainted_" + uuid4().hex
+    db.execute(f"CREATE TEMP TABLE {name}(kind TEXT,id TEXT,PRIMARY KEY(kind,id)) WITHOUT ROWID")
+    try:
+        db.executemany(f"INSERT OR IGNORE INTO {name} VALUES(?,?)", refs)
+        # Structured columns need bounded JSON inspection. Turns have no such
+        # columns: unrelated turns never cross the Python boundary.
+        for table, kind, identity in (
+            ("agent_sessions", "session", "session_id"),
+            ("agent_messages", "message", "message_id"),
+            ("agent_memories", "memory", "memory_id"),
+            ("kb_nodes", "node", "node_id"),
+            ("agent_tool_calls", "tool", "call_id"),
+            ("agent_turn_events", "event", "turn_id"),
+        ):
+            columns = replay_projection(table)
+            predicates, params = [], []
+            for column in columns:
+                if column in JSON_FIELDS:
+                    predicates.append(f"{column} NOT IN ('[]','{{}}')")
+                elif column != identity and FIELD_KINDS.get(column) in typed_identities:
+                    predicates.append(f"{column} IN (SELECT value FROM json_each(?))")
+                    params.append(_json(sorted(typed_identities[FIELD_KINDS[column]])))
+            if not predicates:
+                continue
+            for row in bounded_rows(
+                db, table, columns, where=" OR ".join(predicates), params=params
+            ):
+                evidence = {k: v for k, v in row.items() if k not in {identity, "_rowid", "seq"}}
+                if _references(evidence, typed_identities):
+                    target = f"{row['turn_id']}:{row['seq']}" if kind == "event" else row[identity]
+                    db.execute(f"INSERT OR IGNORE INTO {name} VALUES(?,?)", (kind, target))
+        # Each join probes a primary key. Event targets encode turn UUID + seq;
+        # join the event row before its turn rather than loading all turns.
+        queries = [f"SELECT id FROM {name} WHERE kind IN ('session','notepad')"]
+        for table, kind, identity in (
+            ("agent_messages", "message", "message_id"),
+            ("agent_memories", "memory", "memory_id"),
+            ("kb_nodes", "node", "node_id"),
+            ("agent_turns", "turn", "turn_id"),
+        ):
+            queries.append(
+                f"SELECT t.session_id FROM {name} r JOIN {table} t ON t.{identity}=r.id WHERE r.kind='{kind}'"
+            )
+        queries.append(
+            f"SELECT t.session_id FROM {name} r JOIN agent_tool_calls c ON c.call_id=r.id JOIN agent_turns t ON t.turn_id=c.turn_id WHERE r.kind='tool'"
+        )
+        queries.append(
+            f"SELECT t.session_id FROM {name} r JOIN agent_turn_events e ON e.turn_id=substr(r.id,1,instr(r.id,':')-1) AND CAST(e.seq AS TEXT)=substr(r.id,instr(r.id,':')+1) JOIN agent_turns t ON t.turn_id=e.turn_id WHERE r.kind='event'"
+        )
+        return {row[0] for row in db.execute(" UNION ".join(queries)) if row[0] is not None}
+    finally:
+        db.execute(f"DROP TABLE {name}")
 
 
 def _scrub_hot(kb_store, db, report_id, now, *, deleted):
@@ -356,7 +402,6 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             params=(_json(sorted(sources)),),
         )
     }
-    identities = set(sources)
     typed_identities = {"source": set(sources)}
     for row in bounded_rows(
         db,
@@ -365,12 +410,13 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
         where="source_key IN (SELECT value FROM json_each(?))",
         params=(_json(sorted(sources)),),
     ):
-        identities.add(row["source_id"])
         typed_identities.setdefault(row["source_type"], set()).add(row["source_id"])
     sessions = _tainted_sessions(db, typed_identities, refs)
-    turns = {
-        r[0] for r in db.execute("SELECT turn_id,session_id FROM agent_turns") if r[1] in sessions
-    }
+
+    def tainted_turn(turn):
+        row = db.execute("SELECT session_id FROM agent_turns WHERE turn_id=?", (turn,)).fetchone()
+        return row is not None and row[0] in sessions
+
     # Keep a content-free lineage edge even after the detailed provenance is purged.
     for session in sessions:
         db.execute(
@@ -384,7 +430,7 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             db.execute("UPDATE kb_sources SET title='' WHERE source_key=?", ("session:" + session,))
     for row in bounded_rows(db, "agent_memories", replay_projection("agent_memories")):
         if ("memory", row["memory_id"]) in refs or _references(
-            row["source_refs_json"], identities, source_refs=True
+            row["source_refs_json"], typed_identities, source_refs=True
         ):
             kb_store._undo_memory(db, row["memory_id"], now)
     for row in bounded_rows(db, "agent_sessions", replay_projection("agent_sessions")):
@@ -416,7 +462,7 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
     for row in bounded_rows(db, "agent_turn_events", replay_projection("agent_turn_events")):
         target = f"{row['turn_id']}:{row['seq']}"
         if (
-            row["turn_id"] in turns
+            tainted_turn(row["turn_id"])
             or ("event", target) in refs
             or _references(dict(row), typed_identities)
         ):
@@ -429,7 +475,7 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             )
     for row in bounded_rows(db, "agent_tool_calls", replay_projection("agent_tool_calls")):
         if (
-            row["turn_id"] in turns
+            tainted_turn(row["turn_id"])
             or ("tool", row["call_id"]) in refs
             or _references(dict(row), typed_identities)
         ):
@@ -444,7 +490,7 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
     for note in bounded_rows(db, "highlight_notes", replay_projection("highlight_notes")):
         if not (
             note["source_id"] in sources
-            or note["report_id"] in identities
+            or note["report_id"] in typed_identities.get("report", ())
             or ("note", note["note_id"]) in refs
         ):
             continue
@@ -466,21 +512,22 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
         "UPDATE kb_ingest_outbox SET state='cancelled',error_code=? WHERE source_id=? AND (? OR operation='upsert') AND state IN ('pending','running')",
         [
             ("source_deleted" if deleted else "source_archived", identity, int(deleted))
-            for identity in identities
+            for identity in sources
         ],
     )
     if deleted:
         for session in sessions:
-            kb_store._delete_nodes(
-                db,
-                [
+            while True:
+                nodes = [
                     r[0]
                     for r in db.execute(
-                        "SELECT node_id FROM kb_nodes WHERE session_id=? AND memory_id IS NULL AND note_id IS NULL",
+                        "SELECT node_id FROM kb_nodes WHERE session_id=? AND memory_id IS NULL AND note_id IS NULL ORDER BY node_id LIMIT 128",
                         (session,),
                     )
-                ],
-            )
+                ]
+                if not nodes:
+                    break
+                kb_store._delete_nodes(db, nodes)
 
 
 def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
@@ -553,17 +600,18 @@ def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
 
 def sweep_expired_reports(kb_store, owner_user_id, *, now=None):
     now = kb_store._now(now)
+    count, last = 0, ""
     with kb_store.connection(owner_user_id) as db:
-        reports = [
-            r[0]
-            for r in db.execute(
-                f"SELECT source_key FROM kb_sources s WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND (state='summary_only' OR NOT {_readable_sql('s')})",
-                (now,),
-            )
-        ]
-    return sum(
-        apply_report_cold_archive(kb_store, owner_user_id, report, now=now) for report in reports
-    )
+        while True:
+            rows = db.execute(
+                f"SELECT source_key FROM kb_sources s WHERE source_type='report' AND state NOT IN ('deleted','blocked') AND (state='summary_only' OR NOT {_readable_sql('s')}) AND source_key>? ORDER BY source_key LIMIT 100",
+                (now, last),
+            ).fetchall()
+            if not rows:
+                return count
+            for row in rows:
+                count += apply_report_cold_archive(kb_store, owner_user_id, row[0], now=now)
+            last = rows[-1][0]
 
 
 @contextmanager
@@ -627,6 +675,14 @@ def purge_deleted_report(
         ).fetchone()
     raw_id = source[1] if source else report_id
     report_id = source[0] if source else report_id
+    if source is None:
+        with kb_store.connection(owner_user_id) as db:
+            if db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (report_id,)).fetchone():
+                report_id = "report:" + raw_id
+                while db.execute(
+                    "SELECT 1 FROM kb_sources WHERE source_key=?", (report_id,)
+                ).fetchone():
+                    report_id = "report:" + str(uuid4())
     if write_private_journal:
         _append_private_journal(kb_store, owner_user_id, raw_id, now)
     # Commit denial separately: partial cleanup can never expose stale search results.
@@ -669,7 +725,8 @@ def replay_private_deletion_journal(kb_store, owner_user_id):
     validate_strict_user_id(owner_user_id)
     with kb_store.connection(owner_user_id), _cold_operations_lock(kb_store, owner_user_id):
         _reconcile_rewrites(kb_store, owner_user_id)
-    facts = []
+    spool = tempfile.TemporaryFile(mode="w+b")
+    count = 0
     try:
         with _journal(kb_store, owner_user_id, create=False) as fd:
             with os.fdopen(os.dup(fd), "rb") as stream:
@@ -701,17 +758,31 @@ def replay_private_deletion_journal(kb_store, owner_user_id):
                         ):
                             raise ValueError
                         _journal_fact(owner_user_id, fact["objectId"], fact["at"])
-                        facts.append(fact)
+                        spool.write(_json(fact).encode() + b"\n")
+                        count += 1
                     except (ValueError, KeyError, TypeError, UnicodeError) as exc:
                         raise PrivateJournalError("invalid private deletion journal frame") from exc
     except FileNotFoundError:
+        spool.close()
         return 0
+    except BaseException:
+        spool.close()
+        raise
     # Validate the entire journal before applying any record. Never silently skip a tail.
-    for fact in facts:
-        purge_deleted_report(
-            kb_store, owner_user_id, fact["objectId"], now=fact["at"], write_private_journal=False
-        )
-    return len(facts)
+    try:
+        spool.seek(0)
+        for raw in spool:
+            fact = json.loads(raw)
+            purge_deleted_report(
+                kb_store,
+                owner_user_id,
+                fact["objectId"],
+                now=fact["at"],
+                write_private_journal=False,
+            )
+        return count
+    finally:
+        spool.close()
 
 
 @contextmanager
@@ -1006,10 +1077,15 @@ def _finish_rewrite(kb_store, owner, intent, *, staged_sha=None, generation=None
 def _reconcile_rewrites(kb_store, owner):
     # Caller holds the cross-process cold-operations lock. Do this before orphan
     # cleanup, otherwise a recoverable staging file could be discarded.
+    with tempfile.TemporaryFile(mode="w+b") as intents:
+        _reconcile_rewrite_spool(kb_store, owner, intents)
+
+
+def _reconcile_rewrite_spool(kb_store, owner, intents):
     try:
-        with _intent_directory(kb_store, owner) as directory:
-            intents = []
-            for name in sorted(os.listdir(directory)):
+        with _intent_directory(kb_store, owner) as directory, os.scandir(directory) as entries:
+            for entry in entries:
+                name = entry.name
                 if not name.endswith(".json"):
                     continue
                 try:
@@ -1042,14 +1118,15 @@ def _reconcile_rewrites(kb_store, owner):
                         for k in ("old_sha256", "new_sha256")
                     ):
                         raise ValueError("invalid rewrite digest")
-                    intents.append(intent)
+                    intents.write(_json(intent).encode() + b"\n")
                 except (ValueError, TypeError, KeyError, OSError):
                     raise ColdArchiveError("invalid cold rewrite intent") from None
     except FileNotFoundError:
         return
-    for intent in intents:
+    intents.seek(0)
+    for raw in intents:
         try:
-            _finish_rewrite(kb_store, owner, intent)
+            _finish_rewrite(kb_store, owner, _parse_json(raw))
         except OSError:
             raise ColdArchiveError(
                 "cold rewrite recovery file unavailable", code="cold_io_error"
@@ -1566,8 +1643,16 @@ def _record_tainted(db, row, targets, now, force_source):
     pairs = []
     for typed, identity in reference_pairs(row):
         pairs.append((typed, identity))
-        domains = KINDS - {"pat", "role_epoch"} if typed == "source" else {typed} & KINDS
-        pairs.extend((domain, revocation_selector(domain, identity)) for domain in domains)
+        if typed == "source":
+            source = _one(
+                db, "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (identity,)
+            )
+            if source:
+                pairs.append(tuple(source))
+                if source[0] in KINDS:
+                    pairs.append((source[0], revocation_selector(source[0], source[1])))
+        elif typed in KINDS:
+            pairs.append((typed, revocation_selector(typed, identity)))
     force_kind, force_identity = (
         force_source if isinstance(force_source, tuple) else ("source", force_source)
     )
@@ -1583,12 +1668,12 @@ def _record_tainted(db, row, targets, now, force_source):
         UNION SELECT s.source_type,s.source_id FROM denied d JOIN kb_sources s
           ON d.kind='source' AND s.source_key=d.identity
     ) SELECT 1 WHERE EXISTS (
-        SELECT 1 FROM agent_source_refs r JOIN denied d ON d.identity=r.source_id
+        SELECT 1 FROM agent_source_refs r JOIN denied d ON d.kind='source' AND d.identity=r.source_id
         WHERE (r.target_type=? AND r.target_id=?) OR (r.target_type=? AND r.target_id=?)
     ) OR EXISTS (
         SELECT 1 FROM json_each(?) j JOIN denied d
         ON json_extract(j.value,'$[1]')=d.identity
-        AND (json_extract(j.value,'$[0]')=d.kind OR json_extract(j.value,'$[0]')='source')
+        AND json_extract(j.value,'$[0]')=d.kind
     )"""
     return (
         _one(

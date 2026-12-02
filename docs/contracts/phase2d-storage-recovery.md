@@ -38,18 +38,35 @@ directory entry, including a dangling symlink, with `recovery_pending`. Offline
 replay uses internal connections; `verify-v4 --replay --execute` clears a regular
 pending marker only after verification and source-stability checks succeed.
 
-Each authority contains canonical, SHA-256-checked `streams.json`, bound to its
-`deployment_id`, mapping `control` and every enrolled `owners/<uuid>` stream to
-its stream UUID. Enrollment updates retain existing entries, increment a generation,
-link the previous digest, and atomically replace/fsync the registry under the root
-lock. Initialization, append, legacy import and root merge maintain this registry;
-merges preserve even empty enrolled streams. Every snapshot validates all enrolled
-streams, including owners outside the requested scope. Missing registry, owner
-directory, log or head fails closed. Legacy roots without deployment metadata can
-be enrolled; an existing v4 deployment missing its registry requires recovery.
-The authority, including this registry, must remain outside the DB rollback set.
+Each authority contains an append-only enrollment stream, `streams.jsonl`, and
+its atomically replaced/fsynced `streams.head.json`. Enrollment uses the same
+canonical 16 KiB SHA-256 frame envelope as revocations: stream UUID, gapless
+sequence starting at 1, genesis zero digest, previous digest, payload byte count,
+event and frame digest. Each fact binds the deployment, stream name (`control`
+or `owners/<uuid>`) and enrolled stream UUID. Names and stream UUIDs cannot be
+reused. `streams.json` is only a checked materialization of this history; its
+generation and digest must correspond to a verified prefix. History is never
+overwritten. Missing files on an existing deployment require recovery.
 
-Logout-all, administrator disable/password rotation, member role/status edits and
+The control `head.json` independently retains the enrollment cursor under
+`enrollment` (stream UUID, sequence and digest). Every snapshot verifies both
+heads against the enrollment chain, and validates every enrolled stream even
+outside the requested owner scope. A newer control anchor rejects an older or
+forked registry before replay or restore can expose data. A complete fsynced
+crash tail may advance the enrollment head, control anchor and materialization;
+read-only readiness instead reports recovery pending. Partial tails fail closed.
+
+Control `wb_runtime_meta` and owner `note_sync_cursors` also persist the applied
+enrollment stream cursor under `@revocation-v1:cursor:<stream UUID>`. Database
+cursors and backup manifests therefore witness enrollment independently of its
+files. A shorter or divergent chain fails with `checkpoint_mismatch`; a missing
+witnessed stream fails closed. Merge validates every input before importing its
+facts, rejects forks sharing a stream UUID, preserves the destination history,
+and appends missing enrollments, including empty streams. It never drops an
+enrolled stream. The authority must remain outside the DB rollback set.
+
+Logout-all, both administrator CLIs (including legacy `bootstrap --rotate`),
+administrator disable/password rotation, member role/status edits and
 epoch reconciliation share the same authorization-snapshot helper. After guards
 and SQL changes succeed, it durably appends `(min_epoch, role, status)` before the
 SQLite writer commits, resolving the authority through `recovery-layout.json`.
@@ -59,6 +76,12 @@ Erasure follows exact typed provenance, foreign keys and structured JSON identit
 fields. A target ID appearing in prose or an arbitrary JSON string is not evidence
 of a copy. Opaque selectors are compared against the same domain-separated hash
 of structured reference identities, including after the original object is gone.
+Source references resolve through source keys and explicit source types; a URL
+source key `a` never aliases report ID `a`. Hot and cold provenance joins retain
+these types. Tainted turn/message/tool/event targets resolve to sessions in SQL
+through indexed keys and temporary tables. Unrelated turns are never collected
+in Python; only affected session IDs are returned. Expired report scans and
+node deletion are paged, and legacy journal validation spools to disk.
 Python JSON inspection uses rowid keyset pages of at most 100 rows, checks cell
 sizes in SQL before fetching (256 KiB maximum), and limits fetched payload pages
 to 4 MiB. Oversized structured cells fail with `RevocationReplayError`; free-text
@@ -103,7 +126,10 @@ captures committed WAL state for the control DB and every existing private owner
 including disabled and orphan owners. Bundles contain referenced cold archives,
 report artifacts, authority logs/heads and stream registry, legacy journals, a canonical
 `manifest.json` and `manifest.sha256`; they contain no SQLite sidecars. Directory
-and file modes are respectively `0700` and `0600`.
+and file modes are respectively `0700` and `0600`. Enrollment `streams.jsonl`
+is a `revocation_log`, `streams.head.json` is a `revocation_head`, and the checked
+`streams.json` materialization is `deployment_metadata`. All three are required
+manifest entries; `revocation_cursors` includes the enrollment cursor.
 
 Restore validates inventory, trusted digest, sizes, hashes and path safety before
 accessing the target. Copies hash/count bytes while writing pinned staging file
