@@ -961,22 +961,26 @@ def test_runner_lifecycle_and_concurrent_ticks(api):
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_direct_ticks_close_clients_without_stop(api, monkeypatch, failure):
-    clients = []
-    client_type = httpx.Client
+def test_direct_ticks_close_transports_without_stop(api, monkeypatch, failure):
+    closed = []
 
-    def client_factory(**kwargs):
-        client = client_type(**kwargs)
-        clients.append(client)
-        return client
+    def no_client(**kwargs):
+        pytest.fail("pull must not allocate an HTTPX client or CookieJar")
 
-    monkeypatch.setattr(pull_sync.httpx, "Client", client_factory)
-    response = httpx.Response(503) if failure else httpx.Response(200, json=page())
-    pull = runner(api, service(api), lambda request: response)
+    monkeypatch.setattr(pull_sync.httpx, "Client", no_client)
+
+    class Transport(httpx.MockTransport):
+        def close(self):
+            closed.append(True)
+
+    pull = runner(api, service(api), lambda request: None)
+    pull._transport = Transport(
+        lambda request: httpx.Response(503) if failure else httpx.Response(200, json=page())
+    )
     assert pull.tick()["errors"] == int(failure)
-    assert pull._client is None and len(clients) == 1 and clients[0].is_closed
+    assert pull._client is None and len(closed) == 1
     assert pull.tick(now=NOW + 300)["errors"] == int(failure)
-    assert pull._client is None and len(clients) == 2 and clients[1].is_closed
+    assert pull._client is None and len(closed) == 2
 
 
 def test_runner_context_manager_stops_on_exception(api, monkeypatch):

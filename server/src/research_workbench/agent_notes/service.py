@@ -11,6 +11,8 @@ import base64
 import fcntl
 import hashlib
 import hmac
+import importlib
+import importlib.util
 import inspect
 import json
 import math
@@ -18,6 +20,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import threading
 from contextlib import contextmanager
 from time import time
@@ -63,6 +66,19 @@ from .validation import (
 
 PREFIX = "@notes-v1:"
 WRITING_ROLES = frozenset({"researcher", "maintainer", "admin"})
+
+
+def _revocation_log():
+    name = "research_workbench.agent_storage.revocation_log"
+    # Only the exact, not-yet-merged module may be absent. A present module
+    # with broken dependencies or an incomplete API must stop the transaction.
+    if name not in sys.modules and importlib.util.find_spec(name) is None:
+        return None
+    module = importlib.import_module(name)
+    for export in ("record_revocation", "note_revocation_identity"):
+        if not callable(getattr(module, export)):
+            raise ImportError("invalid revocation log API")
+    return module
 
 
 def _hash(value):
@@ -282,11 +298,10 @@ class NotesService:
         recorder = self.revocation_recorder
         identity_keyword = "target_id"
         if recorder is None:
-            try:
-                from ..agent_storage.revocation_log import record_revocation
-            except ImportError:
+            module = _revocation_log()
+            if module is None:
                 return
-            recorder = record_revocation
+            recorder = module.record_revocation
         else:
             # Accept the older identity keyword without retrying a recorder that
             # may already have appended a durable record before raising.
@@ -599,12 +614,11 @@ class NotesService:
         )
 
     def _barrier(self, db, owner, event):
-        try:
-            from ..agent_storage.revocation_log import note_revocation_identity
-        except ImportError:
+        module = _revocation_log()
+        if module is None:
             target_id = "note:" + _hash(json_bytes([event["sourceApp"], event["externalNoteId"]]))
         else:
-            target_id = note_revocation_identity(event["sourceApp"], event["externalNoteId"])
+            target_id = module.note_revocation_identity(event["sourceApp"], event["externalNoteId"])
         self.record_bypass_revocation(
             kind="note", owner_user_id=owner, target_id=target_id, min_version=event["version"]
         )
@@ -652,8 +666,26 @@ class NotesService:
             self.kb._redact_note_metadata(db, current["noteId"], self.clock())
             current.update(_get(db, _item_key(current["sourceApp"], current["externalNoteId"])))
 
+    def _is_pull_redaction(self, db, current, event):
+        if event["operation"] != "upsert" or event["highlightText"]:
+            return False
+        row = db.execute(
+            "SELECT * FROM highlight_notes WHERE note_id=?", (current["noteId"],)
+        ).fetchone()
+        if row is None or row["deleted_at"] is not None or not self._reports(db, {}, current):
+            return False
+        expected = self._archival_head_event(db, current, row)
+        if expected is None or datetime_parts(event["updatedAt"]) < datetime_parts(
+            current["updatedAt"]
+        ):
+            return False
+        expected["updatedAt"] = event["updatedAt"]
+        # A trusted retention checkpoint can erase excerpts, never replace the
+        # user's note text, identity, project, or retained report location.
+        return validate_note_event(expected) == event
+
     def _commit(
-        self, db, member, event, *, direct_delete=False, raw_event=None, reconciliation_delete=False
+        self, db, member, event, *, direct_delete=False, raw_event=None, trusted_retention=False
     ):
         owner = member["user_id"]
         self.current_member(member, writing=event["operation"] == "upsert")
@@ -664,21 +696,29 @@ class NotesService:
         digest = self._semantic_digest(db, event)
         if current and event["version"] < current["version"]:
             return self._outcome(event, current, "ignored_stale")
-        ceiling_delete = (
-            reconciliation_delete
-            and direct_delete
+        ceiling_retention = (
+            trusted_retention
             and current
             and current["operation"] == "upsert"
-            and event["operation"] == "delete"
             and event["version"] == current["version"] == MAX_SAFE_INTEGER
         )
-        if current and event["version"] == current["version"] and not ceiling_delete:
+        ceiling_delete = ceiling_retention and event["operation"] == "delete"
+        ceiling_redaction = (
+            ceiling_retention
+            and current.get("digest") != digest
+            and self._is_pull_redaction(db, current, event)
+        )
+        if (
+            current
+            and event["version"] == current["version"]
+            and not (ceiling_delete or ceiling_redaction)
+        ):
             same = current.get("digest") == digest and current["operation"] == event["operation"]
             same |= direct_delete and current["operation"] == "delete"
             return self._outcome(event, current, "duplicate" if same else "version_conflict")
         provenance = self._reports(db, event, current)
         report_states = [self.report_state(owner, rid, db) for rid in sorted(provenance)]
-        archived = any(report["archived"] for report in report_states)
+        archived = any(report["archived"] for report in report_states) or bool(ceiling_redaction)
         if any(report["deleted"] for report in report_states):
             if event["operation"] == "upsert":
                 self._barrier(db, owner, event)
@@ -751,17 +791,36 @@ class NotesService:
                         study_id=event.get("projectId"),
                         source_refs=refs,
                     )
-                result = self.kb.upsert_highlight_note(
-                    owner,
-                    source_app=event["sourceApp"],
-                    external_note_id=event["externalNoteId"],
-                    source_id=source_key,
-                    version=event["version"],
-                    highlight_text=event["highlightText"],
-                    note_markdown=event["noteMarkdown"],
-                    visibility=event["visibility"],
-                    note_id=note_id,
-                )
+                if ceiling_redaction:
+                    self.kb._redact_note_metadata(db, note_id, self.clock())
+                    db.execute(
+                        "UPDATE highlight_notes SET highlight_text='',source_archived=1,updated_at=? WHERE note_id=?",
+                        (self.clock(), note_id),
+                    )
+                    self.kb._delete_nodes(
+                        db,
+                        [
+                            row[0]
+                            for row in db.execute(
+                                "SELECT node_id FROM kb_nodes WHERE note_id=? AND retention_class='source_excerpt'",
+                                (note_id,),
+                            )
+                        ],
+                    )
+                    self.kb._bump(db)
+                    result = {"result_code": "updated"}
+                else:
+                    result = self.kb.upsert_highlight_note(
+                        owner,
+                        source_app=event["sourceApp"],
+                        external_note_id=event["externalNoteId"],
+                        source_id=source_key,
+                        version=event["version"],
+                        highlight_text=event["highlightText"],
+                        note_markdown=event["noteMarkdown"],
+                        visibility=event["visibility"],
+                        note_id=note_id,
+                    )
                 wire = {
                     key: value
                     for key, value in event.items()
@@ -1086,7 +1145,7 @@ class NotesService:
                 "updatedAt": stamp,
                 "deletedAt": stamp,
             }
-            result = self._commit(db, member, event, direct_delete=True, reconciliation_delete=True)
+            result = self._commit(db, member, event, direct_delete=True, trusted_retention=True)
             if result["status"] not in {"deleted", "duplicate"}:
                 raise NotesError(503, "storage_unavailable")
             deleted += result["status"] == "deleted"
@@ -1182,7 +1241,9 @@ class NotesService:
             results = []
             for event, raw_event in zip(events, page["events"], strict=True):
                 self._preflight(db, owner_user_id, event)
-                outcome = self._commit(db, member, event, raw_event=raw_event)
+                outcome = self._commit(
+                    db, member, event, raw_event=raw_event, trusted_retention=True
+                )
                 results.append(outcome)
             completed = 0
             if reconciliation:

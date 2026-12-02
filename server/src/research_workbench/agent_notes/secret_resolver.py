@@ -104,20 +104,21 @@ class EnvOrFileIntegrationSecretResolver:
             raise SecretNotFoundError()
         result = {}
         for integration, entry in document.items():
-            if (
-                not valid_identifier(integration)
-                or not isinstance(entry, dict)
-                or not {"keys"} <= entry.keys() <= {"keys", "active_key_id"}
-                or not isinstance(entry["keys"], dict)
+            if not valid_identifier(integration) or not isinstance(entry, dict) or not entry:
+                raise SecretNotFoundError()
+            structured = "keys" in entry
+            if structured and (
+                not entry.keys() <= {"keys", "active_key_id"} or not isinstance(entry["keys"], dict)
             ):
                 raise SecretNotFoundError()
+            source_keys = entry["keys"] if structured else entry
             keys = {}
-            for key, secret in entry["keys"].items():
+            for key, secret in source_keys.items():
                 if not valid_identifier(key):
                     raise SecretNotFoundError()
                 keys[key] = self._secret(secret)
             result[integration] = {"keys": keys}
-            if "active_key_id" in entry:
+            if structured and "active_key_id" in entry:
                 if not valid_identifier(entry["active_key_id"]):
                     raise SecretNotFoundError()
                 result[integration]["active_key_id"] = entry["active_key_id"]
@@ -137,13 +138,7 @@ class EnvOrFileIntegrationSecretResolver:
     def _read_file(self):
         if self._path is None:
             return {}
-        fd = os.open(
-            self._path,
-            os.O_RDONLY
-            | os.O_NOFOLLOW
-            | getattr(os, "O_CLOEXEC", 0)
-            | getattr(os, "O_NONBLOCK", 0),
-        )
+        fd = self._open_file()
         try:
             before = os.fstat(fd)
             stamp = self._stamp(before)
@@ -171,6 +166,26 @@ class EnvOrFileIntegrationSecretResolver:
             return entries
         finally:
             os.close(fd)
+
+    def _open_file(self):
+        # Pin every directory: O_NOFOLLOW on the final file alone permits
+        # a parent symlink to redirect hot reload to an older credential set.
+        path = os.fspath(self._path)
+        parts = path.split("/")
+        if ".." in parts or not parts[-1] or parts[-1] == ".":
+            raise SecretNotFoundError()
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+        directory = os.open("/" if path.startswith("/") else ".", flags | os.O_DIRECTORY)
+        try:
+            for part in parts[:-1]:
+                if part in {"", "."}:
+                    continue
+                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            return os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
 
     def _loaded(self):
         with self._lock:

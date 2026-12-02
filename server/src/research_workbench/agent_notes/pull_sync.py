@@ -1,6 +1,7 @@
 """Bounded outbound Notes compensation with durable, owner-local reconciliation."""
 
 import ipaddress
+import logging
 import math
 import re
 import socket
@@ -134,6 +135,8 @@ def validate_pull_base_url(
                 if _is_blocked_ip(address) and not (loopback and address.is_loopback):
                     raise ValueError
         return base_url.rstrip("/")
+    except _PullFailure:
+        raise
     except Exception:
         raise ValueError("invalid notes pull URL") from None
 
@@ -247,11 +250,141 @@ class _PullFailure(Exception):
         super().__init__(self.code)
 
 
+_pull_logging = threading.local()
+
+
+class _PrivateTransportLogs(logging.Filter):
+    def filter(self, record):
+        # httpcore DEBUG traces can include response headers and exception text,
+        # including provider echoes. Filter at the originating logger, before
+        # any application/root handler, only on this pull request's thread.
+        return not getattr(_pull_logging, "active", False)
+
+
+_private_transport_logs = _PrivateTransportLogs()
+
+
+def _protect_transport_logs():
+    for name in list(logging.Logger.manager.loggerDict):
+        if name == "httpx" or name.startswith(("httpx.", "httpcore.")) or name == "httpcore":
+            logging.getLogger(name).addFilter(_private_transport_logs)
+
+
+class _RequestBudget:
+    """One deadline and cancellation latch, including sockets before headers."""
+
+    def __init__(self, timeout, stop):
+        self.deadline = monotonic() + timeout
+        self.stop = stop
+        self.done = threading.Event()
+        self.lock = threading.Lock()
+        self.sockets = []
+
+    def remaining(self):
+        if self.stop.is_set():
+            raise _PullFailure("provider_unavailable")
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise _PullFailure("provider_timeout")
+        return remaining
+
+    def track(self, sock):
+        with self.lock:
+            self.sockets.append(sock)
+        self.remaining()
+
+    def interrupt(self):
+        with self.lock:
+            for sock in self.sockets:
+                try:
+                    # close alone need not wake another thread blocked in recv.
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                sock.close()
+
+
+class _BoundedDNS:
+    def __init__(self, resolver):
+        self.resolver = resolver
+        # At most one outstanding libc/custom resolver per runner, even if it
+        # never returns. Python cannot cancel getaddrinfo; it must be a daemon.
+        self.slot = threading.Lock()
+
+    def resolve(self, host, port, *, budget, **kwargs):
+        while not self.slot.acquire(blocking=False):
+            budget.stop.wait(min(0.01, budget.remaining()))
+        done, result = threading.Event(), []
+
+        def lookup():
+            try:
+                result.append((True, self.resolver(host, port, **kwargs)))
+            except BaseException as error:
+                result.append((False, error))
+            finally:
+                self.slot.release()
+                done.set()
+
+        try:
+            thread = threading.Thread(target=lookup, name="notes-pull-dns", daemon=True)
+            thread.start()
+        except BaseException:
+            self.slot.release()
+            raise
+        while not done.is_set():
+            budget.stop.wait(min(0.01, budget.remaining()))
+        budget.remaining()
+        success, value = result[0]
+        if not success:
+            raise value
+        return value
+
+
+class _DeadlineStream(SyncStream):
+    def __init__(self, sock, budget):
+        super().__init__(sock)
+        self.budget = budget
+
+    def read(self, max_bytes, timeout=None):
+        result = super().read(max_bytes, timeout=self.budget.remaining())
+        self.budget.remaining()
+        return result
+
+    def write(self, buffer, timeout=None):
+        # Bound each send in SyncStream's loop by the same absolute deadline.
+        super().write(buffer, timeout=self.budget.remaining())
+        self.budget.remaining()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        try:
+            # Track the SSL socket before its blocking handshake; wrapping with
+            # the default handshake detaches the only cancellable raw socket.
+            with self.budget.lock:
+                self._sock.settimeout(self.budget.remaining())
+                sock = ssl_context.wrap_socket(
+                    self._sock, server_hostname=server_hostname, do_handshake_on_connect=False
+                )
+                self.budget.sockets.append(sock)
+            try:
+                sock.settimeout(self.budget.remaining())
+                sock.do_handshake()
+                self.budget.remaining()
+                return _DeadlineStream(sock, self.budget)
+            except BaseException:
+                sock.close()
+                raise
+        except socket.timeout as error:
+            raise httpcore.ConnectTimeout() from error
+        except OSError as error:
+            raise httpcore.ConnectError() from error
+
+
 class _PinnedNetworkBackend(httpcore.SyncBackend):
     """Resolve and validate once per connection, then dial only literal IPs."""
 
-    def __init__(self, dns_resolver):
+    def __init__(self, dns_resolver, budget=None):
         self._dns_resolver = dns_resolver
+        self._budget = budget
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         deadline = None if timeout is None else monotonic() + timeout
@@ -273,7 +406,11 @@ class _PinnedNetworkBackend(httpcore.SyncBackend):
             try:
                 family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
                 sock = socket.socket(family, socket.SOCK_STREAM)
+                if self._budget is not None:
+                    self._budget.track(sock)
                 remaining = None if deadline is None else deadline - monotonic()
+                if self._budget is not None:
+                    remaining = self._budget.remaining()
                 if remaining is not None and remaining <= 0:
                     raise socket.timeout("connection timed out")
                 sock.settimeout(remaining)
@@ -284,7 +421,11 @@ class _PinnedNetworkBackend(httpcore.SyncBackend):
                     sock.bind((str(ipaddress.ip_address(local_address)), 0))
                 # socket.connect on a canonical numeric address performs no DNS.
                 sock.connect((str(address), port))
-                return SyncStream(sock)
+                return (
+                    SyncStream(sock)
+                    if self._budget is None
+                    else _DeadlineStream(sock, self._budget)
+                )
             except BaseException as error:
                 if sock is not None:
                     sock.close()
@@ -297,12 +438,12 @@ class _PinnedNetworkBackend(httpcore.SyncBackend):
 
 
 class _PinnedHTTPTransport(httpx.HTTPTransport):
-    def __init__(self, dns_resolver):
+    def __init__(self, dns_resolver, budget=None):
         # Keep the original origin in httpcore: it passes that hostname to
         # SyncStream.start_tls for SNI and normal certificate verification.
         self._pool = httpcore.ConnectionPool(
             ssl_context=httpx.create_ssl_context(trust_env=False),
-            network_backend=_PinnedNetworkBackend(dns_resolver),
+            network_backend=_PinnedNetworkBackend(dns_resolver, budget),
         )
 
 
@@ -348,6 +489,7 @@ class NotesPullSyncRunner:
         self._transport = http_transport
         self._allow_loopback = allow_loopback_transport
         self._dns_resolver = dns_resolver
+        self._bounded_dns = _BoundedDNS(dns_resolver)
         self._tick_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
         self._health_lock = threading.Lock()
@@ -355,6 +497,8 @@ class NotesPullSyncRunner:
         self._stop = threading.Event()
         self._thread = None
         self._client = None
+        self._response = None
+        self._budget = None
         self._health = {
             "enabled": enabled,
             "running": False,
@@ -404,23 +548,32 @@ class NotesPullSyncRunner:
     def _close_client(self):
         with self._client_lock:
             client, self._client = self._client, None
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
+            response, self._response = self._response, None
+        previous_logging = getattr(_pull_logging, "active", False)
+        _pull_logging.active = True
+        try:
+            for resource in (response, client):
+                if resource is not None:
+                    try:
+                        resource.close()
+                    except Exception:
+                        pass
+        finally:
+            _pull_logging.active = previous_logging
 
     def stop(self, timeout_seconds: float = 5.0) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
             raise ValueError("invalid notes pull stop timeout")
         with self._lifecycle_lock:
             self._stop.set()
+            with self._client_lock:
+                budget = self._budget
+            if budget is not None:
+                budget.interrupt()
+            self._close_client()
             thread = self._thread
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout_seconds)
-            # Close even if a bounded join times out; the worker cannot open a
-            # replacement while the stop event is set.
-            self._close_client()
 
     def health(self) -> dict[str, Any]:
         with self._health_lock:
@@ -468,12 +621,48 @@ class NotesPullSyncRunner:
             raise _PullFailure("provider_secret_unavailable") from None
 
     def _fetch(self, provider, registration, owner, cursor, now):
+        budget = _RequestBudget(provider.timeout_seconds, self._stop)
+        _protect_transport_logs()
+        previous_logging = getattr(_pull_logging, "active", False)
+        _pull_logging.active = True
+        with self._client_lock:
+            self._budget = budget
+
+        def watch():
+            while not budget.done.wait(min(0.01, max(0, budget.deadline - monotonic()))):
+                if self._stop.is_set() or monotonic() >= budget.deadline:
+                    budget.interrupt()
+                    self._close_client()
+                    return
+
+        watcher = threading.Thread(target=watch, name="notes-pull-deadline", daemon=True)
+        watcher.start()
+        try:
+            return self._fetch_with_budget(provider, registration, owner, cursor, now, budget)
+        except (httpx.HTTPError, OSError):
+            # Cancellation-induced read/connect errors retain the deadline's
+            # safe code rather than exposing transport exception text.
+            budget.remaining()
+            raise _PullFailure("provider_network_error") from None
+        finally:
+            budget.done.set()
+            watcher.join()
+            self._close_client()
+            with self._client_lock:
+                self._budget = None
+            _pull_logging.active = previous_logging
+
+    def _fetch_with_budget(self, provider, registration, owner, cursor, now, budget):
+        def dns(host, port, **kwargs):
+            return self._bounded_dns.resolve(host, port, budget=budget, **kwargs)
+
+        budget.remaining()
         try:
             base = validate_pull_base_url(
                 provider.base_url,
                 allow_loopback=self._allow_loopback,
                 resolve_dns=self._transport is None,
-                dns_resolver=self._dns_resolver,
+                dns_resolver=dns,
             )
         except ValueError:
             raise _PullFailure("provider_ssrf_blocked") from None
@@ -500,25 +689,31 @@ class NotesPullSyncRunner:
         )
         headers["Accept-Encoding"] = "identity"
         with self._client_lock:
-            if self._stop.is_set():
-                raise _PullFailure("provider_unavailable")
-            if self._client is None:
-                self._client = httpx.Client(
-                    transport=self._transport
-                    if self._transport is not None
-                    else _PinnedHTTPTransport(self._dns_resolver),
-                    follow_redirects=False,
-                    trust_env=False,
-                )
-            client = self._client
+            budget.remaining()
+            # Direct transport use has no CookieJar, redirect engine, ambient
+            # credentials/proxies, or httpx._client full-URL INFO logger.
+            self._client = (
+                self._transport
+                if self._transport is not None
+                else _PinnedHTTPTransport(dns, budget)
+            )
+            transport = self._client
         try:
-            with client.stream(
+            request = httpx.Request(
                 "GET",
                 urlsplit(base)._replace(path="").geturl() + path,
                 headers=headers,
-                timeout=provider.timeout_seconds,
-                follow_redirects=False,
-            ) as response:
+                extensions={"timeout": httpx.Timeout(budget.remaining()).as_dict()},
+            )
+            response = transport.handle_request(request)
+            with self._client_lock:
+                self._response = response
+            try:
+                budget.remaining()
+                stream = response.extensions.get("network_stream")
+                sock = stream.get_extra_info("socket") if stream is not None else None
+                if sock is not None:
+                    budget.track(sock)
                 if 300 <= response.status_code < 400:
                     raise _PullFailure("provider_redirect_blocked")
                 retry_after = response.headers.get("Retry-After", "")
@@ -547,21 +742,31 @@ class NotesPullSyncRunner:
                 if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                     raise _PullFailure("provider_invalid_schema")
                 raw = bytearray()
-                for chunk in response.iter_bytes(
-                    chunk_size=min(65536, provider.max_response_bytes + 1)
-                ):
+                # Do not coalesce tiny chunks: each read must check the total
+                # budget, even if a provider drips below the per-read timeout.
+                chunks = iter(response.iter_bytes())
+                while True:
+                    remaining = budget.remaining()
+                    if sock is not None:
+                        sock.settimeout(remaining)
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        break
+                    budget.remaining()
                     if len(raw) + len(chunk) > provider.max_response_bytes:
                         raise _PullFailure("provider_payload_too_large")
                     raw.extend(chunk)
+                budget.remaining()
                 try:
                     document = parse_strict_json_bytes(raw)
                 except NotesError:
                     raise _PullFailure("provider_invalid_json") from None
                 return response.status_code, document
+            finally:
+                response.close()
         except httpx.TimeoutException:
             raise _PullFailure("provider_timeout") from None
-        except httpx.HTTPError:
-            raise _PullFailure("provider_network_error") from None
 
     @staticmethod
     def _page(document, owner, provider, registration, cursor):
