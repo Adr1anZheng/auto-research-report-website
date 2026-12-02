@@ -20,6 +20,7 @@ from research_workbench.agent_storage import (
     ControlStoreError,
     RecoveryRequiredError,
     RevocationIntegrityError,
+    SourceDeletedError,
     UserKBConnectionPool,
     archive_inactive_sessions,
     record_revocation,
@@ -360,6 +361,70 @@ def test_c3_replay_source_keys_never_alias_raw_ids_of_other_types(private, kind)
         ).fetchone()[:] == ("proposed", "URL memory stays")
 
 
+@pytest.mark.parametrize("operation", ["purge", "replay", "replay-key"])
+def test_r3_report_deletion_preserves_url_search_reads_and_writes(private, operation):
+    private.upsert_kb_source(
+        OWNER, "a", source_key="report:a", source_type="report", readable_until=NOW + 1000
+    )
+    private.upsert_kb_node(
+        OWNER, "report-node", source_key="report:a", source_version=1, body="reportsecret"
+    )
+    private.upsert_kb_source(OWNER, "a", source_type="url")
+    private.upsert_kb_node(
+        OWNER, "url-node", source_key="a", source_version=1, body="urlsentinel original"
+    )
+    session = private.create_session(OWNER)
+    memory = private.propose_memory(OWNER, session, "urlsentinel memory", source_ids=["a"])
+    private.confirm_memory(OWNER, memory)
+    expected = {"url-node", "memory:" + memory}
+    assert {row["node_id"] for row in private.search_kb_nodes(OWNER, "urlsentinel")} == expected
+
+    if operation == "purge":
+        cold.purge_deleted_report(private, OWNER, "a", now=NOW)
+    else:
+        record_revocation(
+            private.data_dir,
+            kind="report",
+            owner_user_id=OWNER,
+            target_id="report:a" if operation == "replay-key" else "a",
+        )
+        assert replay_revocations(private.data_dir)["ready"]
+
+    assert {row["node_id"] for row in private.search_kb_nodes(OWNER, "urlsentinel")} == expected
+    with private.connection(OWNER) as db:
+        source, archived = private._source(db, "a", NOW, excerpt=True)
+        assert (source["source_type"], source["source_id"], source["state"]) == (
+            "url",
+            "a",
+            "ready",
+        )
+        assert not archived
+        assert db.execute(
+            "SELECT state,body FROM agent_memories WHERE memory_id=?", (memory,)
+        ).fetchone()[:] == ("committed", "urlsentinel memory")
+        with pytest.raises(SourceDeletedError):
+            private._source(db, "report:a", NOW, excerpt=True)
+    assert private.upsert_kb_source(OWNER, "a", source_type="url", source_version=2) == "updated"
+    private.upsert_kb_node(
+        OWNER, "url-node", source_key="a", source_version=2, body="urlsentinel updated"
+    )
+    followup = private.propose_memory(OWNER, session, "urlsentinel followup", source_ids=["a"])
+    private.confirm_memory(OWNER, followup)
+    assert {row["node_id"] for row in private.search_kb_nodes(OWNER, "urlsentinel")} == expected | {
+        "memory:" + followup
+    }
+    assert not private.search_kb_nodes(OWNER, "reportsecret")
+    for key in ("report:a", "replacement-report-key"):
+        with pytest.raises(SourceDeletedError):
+            private.upsert_kb_source(
+                OWNER, "a", source_key=key, source_type="report", readable_until=NOW + 2000
+            )
+    with pytest.raises(SourceDeletedError):
+        private.upsert_kb_node(
+            OWNER, "report-node", source_key="report:a", source_version=1, body="reportsecret"
+        )
+
+
 def test_h2_twenty_thousand_unrelated_turns_never_materialize_in_python(private, monkeypatch):
     safe = private.create_session(OWNER)
     affected = private.create_session(OWNER)
@@ -473,3 +538,107 @@ def test_legacy_research_journal_is_shared_by_research_and_control_gates(control
     with pytest.raises(RecoveryRequiredError):
         with control.connection():
             pytest.fail("lost legacy journal must still fail closed")
+
+
+def test_r3_conventional_research_journal_backup_verify_restore_roundtrip(
+    enrolled, private, tmp_path
+):
+    from test_agent_v4_storage_and_kb import REPORT
+
+    from research_workbench.research.journal import frame, records
+
+    from ._support import PROJECT, add_report, cli
+
+    artifact = add_report(enrolled)
+    data = enrolled.database_path.parent
+    private.upsert_kb_source(
+        OWNER, REPORT, source_key="report:" + REPORT, readable_until=NOW + 86400
+    )
+    session = private.create_session(OWNER)
+    memory = private.propose_memory(
+        OWNER, session, "legacy report secret", source_ids=["report:" + REPORT]
+    )
+    private.confirm_memory(OWNER, memory)
+    private.pool.close_all()
+    fact = dict(
+        kind="report",
+        objectId=REPORT,
+        ownerUserId=OWNER,
+        studyId=PROJECT,
+        at=NOW,
+        reason="deleted",
+    )
+    raw = frame(fact)
+    journal = data / "research-deletions.jsonl"
+    journal.write_bytes(raw)
+    journal.chmod(0o600)
+
+    bundle = tmp_path / "bundle"
+    saved = cli(
+        "backup-v4",
+        "--data-dir",
+        data,
+        "--output-dir",
+        bundle,
+        "--source-commit",
+        COMMIT,
+        "--execute",
+    )
+    assert saved.returncode == 0, (saved.stdout, saved.stderr)
+    receipt = json.loads(saved.stdout)
+    assert receipt["ok"] and receipt["recovery_ready"]
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    assert any(
+        entry["path"] == "research-deletions.jsonl" and entry["kind"] == "legacy_journal"
+        for entry in manifest["files"]
+    )
+    assert (bundle / "research-deletions.jsonl").read_bytes() == raw
+    checked = cli("verify-v4", "--data-dir", bundle)
+    assert checked.returncode == 0, (checked.stdout, checked.stderr)
+    verified = json.loads(checked.stdout)
+    assert verified["ok"] and verified["recovery_ready"]
+
+    target = tmp_path / "restored"
+    restored = cli(
+        "restore-v4",
+        "--backup-dir",
+        bundle,
+        "--target-dir",
+        target,
+        "--manifest-sha256",
+        receipt["result"]["manifest_sha256"],
+        "--revocation-dir",
+        data / "revocations",
+        "--execute",
+    )
+    assert restored.returncode == 0, (restored.stdout, restored.stderr)
+    result = json.loads(restored.stdout)
+    assert result["ok"] and result["recovery_ready"]
+    restored_journal = target / "research-deletions.jsonl"
+    assert restored_journal.read_bytes() == raw
+    with restored_journal.open("rb") as stream:
+        assert [value for _, value in records(stream)] == [fact]
+    store = ControlPlaneStore(target / "workbench.sqlite3", clock=lambda: NOW)
+    with store.connection() as db:
+        assert (
+            db.execute(
+                "SELECT reason FROM wb_research_tombstones WHERE object_id=?", (REPORT,)
+            ).fetchone()[0]
+            == "deleted"
+        )
+        assert (
+            db.execute("SELECT 1 FROM wb_research_reports WHERE report_id=?", (REPORT,)).fetchone()
+            is None
+        )
+    with closing(sqlite3.connect(target / "private-agents" / OWNER / "agent_kb.sqlite3")) as db:
+        assert db.execute(
+            "SELECT state,body FROM agent_memories WHERE memory_id=?", (memory,)
+        ).fetchone() == ("retracted", "")
+        assert db.execute(
+            "SELECT permanently_blocked FROM kb_tombstones WHERE source_type='report' AND source_id=?",
+            (REPORT,),
+        ).fetchone() == (1,)
+    assert not (
+        target / "report-artifacts" / artifact.relative_to(data / "report-artifacts")
+    ).exists()
+    assert replay_revocations(target)["ready"] and recovery_ready(target)["ready"]

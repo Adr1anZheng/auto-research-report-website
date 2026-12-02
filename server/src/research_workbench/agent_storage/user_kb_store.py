@@ -906,24 +906,24 @@ class UserKBStore:
         )
 
     @staticmethod
-    def _live_source(db, source_id):
-        source = db.execute("SELECT * FROM kb_sources WHERE source_key=?", (source_id,)).fetchone()
-        memory_id = source_id.removeprefix("memory:") if source_id.startswith("memory:") else None
+    def _live_source(db, source_key, *, source_type=None, source_id=None):
+        source = db.execute("SELECT * FROM kb_sources WHERE source_key=?", (source_key,)).fetchone()
+        if source is not None and source_type is None:
+            source_type, source_id = source["source_type"], source["source_id"]
+        elif source_type is None:
+            kind, separator, identity = source_key.partition(":")
+            if separator and kind in {"report", "note", "memory", "session", "kb_node"}:
+                source_type, source_id = kind, identity
         if db.execute(
-            "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type='memory' AND source_id=?))",
-            (source_id, memory_id),
+            """SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1
+            AND (source_type='account' OR (source_type=?
+              AND source_id IN (?,?,?||':'||?)))""",
+            (source_type, source_id, source_key, source_type, source_id),
         ).fetchone():
-            raise SourceDeletedError("source permanently deleted")
-        if (
-            source is not None
-            and db.execute(
-                "SELECT 1 FROM kb_tombstones WHERE source_type=? AND source_id=? AND permanently_blocked=1",
-                (source["source_type"], source["source_id"]),
-            ).fetchone()
-        ):
             raise SourceDeletedError("source permanently deleted")
         if source is not None and source["state"] in {"deleted", "blocked"}:
             raise SourceDeletedError("source unavailable")
+        memory_id = source_id if source_type == "memory" else None
         if (
             memory_id is not None
             and db.execute(
@@ -1019,12 +1019,7 @@ class UserKBStore:
             self._generation(db, expected_kb_generation)
             if source_type in {"report", "note", "memory", "session", "kb_node"}:
                 self._deny_revoked(db, source_type, source_id)
-            old = self._live_source(db, key)
-            if db.execute(
-                "SELECT 1 FROM kb_tombstones WHERE source_type=? AND source_id=? AND permanently_blocked=1",
-                (source_type, source_id),
-            ).fetchone():
-                raise SourceDeletedError("source permanently deleted")
+            old = self._live_source(db, key, source_type=source_type, source_id=source_id)
             if (
                 old is None
                 and db.execute(
@@ -1208,7 +1203,9 @@ class UserKBStore:
         elif kind == "memory_atom":
             memories.add(node_id)
         for identity in memories:
-            UserKBStore._live_source(db, "memory:" + identity)
+            UserKBStore._live_source(
+                db, "memory:" + identity, source_type="memory", source_id=identity
+            )
         notes = {note_id} if note_id else set()
         if node_id.startswith("note:"):
             notes.add(node_id.split(":", 2)[1])
@@ -1314,7 +1311,8 @@ class UserKBStore:
                   SELECT s.*, (s.state='summary_only' OR NOT {_readable_sql("s")}) archived,
                   (s.state IN ('deleted','blocked') OR EXISTS(
                     SELECT 1 FROM kb_tombstones t WHERE t.permanently_blocked=1
-                    AND (t.source_id=s.source_key OR (t.source_type=s.source_type AND t.source_id=s.source_id)))) denied
+                    AND (t.source_type='account' OR (t.source_type=s.source_type
+                      AND t.source_id IN (s.source_key,s.source_id,s.source_type||':'||s.source_id))))) denied
                   FROM kb_sources s
                 )
                 SELECT n.*,(SELECT node_id FROM kb_nodes p WHERE p.id=n.parent_id) parent_node_id,

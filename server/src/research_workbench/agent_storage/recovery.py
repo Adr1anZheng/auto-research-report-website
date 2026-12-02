@@ -1287,7 +1287,13 @@ def _manifest_shape(value):
             ) or (
                 owner is None
                 and (
-                    (len(parts) == 1 and rel.name.endswith(".deletions.jsonl"))
+                    (
+                        len(parts) == 1
+                        and (
+                            rel.name == "research-deletions.jsonl"
+                            or rel.name.endswith(".deletions.jsonl")
+                        )
+                    )
                     or (
                         len(parts) == 2
                         and parts[0] == "revocations"
