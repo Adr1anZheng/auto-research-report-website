@@ -4,6 +4,8 @@ This module is deliberately not wired into the v3 application bootstrap. Callers
 must authenticate HTTP actors; these primitives never open a private knowledge DB.
 """
 
+import ctypes
+import errno
 import hashlib
 import hmac
 import json
@@ -13,7 +15,9 @@ import re
 import secrets
 import sqlite3
 import stat
+import struct
 import threading
+import weakref
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -507,106 +511,177 @@ def _check_sidecars(directory, basename):
 
 
 _CONTROL_DESCRIPTOR_LOCK = threading.RLock()
-_REUSABLE_SQLITE_FDS = {}
 
 
-def _descriptor_identities():
-    result = {}
-    for descriptor in os.listdir("/proc/self/fd"):
+@lru_cache(maxsize=1)
+def _inotify_functions():
+    # Like /proc/self/fd below, this is a Linux interface. Use libc's public ABI,
+    # never CPython/SQLite object layouts or an auxiliary DB/sidecar descriptor.
+    libc = ctypes.CDLL(None, use_errno=True)
+    initialize, add, remove = libc.inotify_init1, libc.inotify_add_watch, libc.inotify_rm_watch
+    initialize.argtypes, initialize.restype = [ctypes.c_int], ctypes.c_int
+    add.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+    add.restype = ctypes.c_int
+    remove.argtypes, remove.restype = [ctypes.c_int, ctypes.c_int], ctypes.c_int
+    return initialize, add, remove
+
+
+@lru_cache(maxsize=1)
+def _control_path_watch(pid):
+    # Calls are serialized by _CONTROL_DESCRIPTOR_LOCK. Key by PID so a forked
+    # child never consumes the parent's notifications. Finalization closes the
+    # anonymous inotify fd on cache eviction/process exit, never a SQLite fd.
+    return _ControlPathWatch()
+
+
+class _ControlPathWatch:
+    """Keep evidence of rename-away/restore races until SQLite is verified."""
+
+    def __init__(self):
+        self._watches = set()
+        self._initialize()
+
+    def _initialize(self):
+        initialize, self._add, self._remove = _inotify_functions()
+        self.fd = initialize(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "cannot watch Control-Plane path")
+        self._finalize = weakref.finalize(self, os.close, self.fd)
+
+    def __enter__(self):
+        if not self._finalize.alive:
+            self._initialize()
+        return self
+
+    def __exit__(self, *_):
+        # Keep the anonymous queue, but no watches/events, between opens. Closing
+        # an inotify group each time waits for kernel teardown and serializes
+        # otherwise independent requests for several milliseconds per open.
         try:
-            info = os.fstat(int(descriptor))
-            result[int(descriptor)] = info.st_dev, info.st_ino
-        except OSError:
-            pass
-    return result
+            for watch in self._watches:
+                # An already deleted watch also queues IN_IGNORED, drained below.
+                if self._remove(self.fd, watch) < 0 and ctypes.get_errno() != errno.EINVAL:
+                    raise OSError(ctypes.get_errno(), "cannot reset Control-Plane watch")
+            while True:
+                try:
+                    if not os.read(self.fd, 65536):
+                        raise OSError("Control-Plane path watch lost")
+                except BlockingIOError:
+                    break
+        except BaseException:
+            self._finalize()
+            raise
+        finally:
+            self._watches.clear()
+
+    def add(self, directory, *, entries=False):
+        # IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR. Watch the pinned directory
+        # inode, so moving any ancestor leaves evidence even after restoration.
+        mask = 0x400 | 0x800 | 0x01000000
+        if entries:
+            # IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE. Ignore sibling
+            # names when reading: concurrent WAL/SHM/journal churn is harmless.
+            mask |= 0x40 | 0x80 | 0x100 | 0x200
+        watch = self._add(self.fd, os.fsencode(f"/proc/self/fd/{directory}"), mask)
+        if watch < 0:
+            raise OSError(ctypes.get_errno(), "cannot watch Control-Plane directory")
+        self._watches.add(watch)
+
+    def check(self, basename):
+        while True:
+            try:
+                events = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return
+            if not events:
+                raise ControlSchemaError("Control-Plane path watch lost")
+            offset = 0
+            while offset < len(events):
+                _, mask, _, size = struct.unpack_from("iIII", events, offset)
+                offset += 16
+                name = events[offset : offset + size].rstrip(b"\0")
+                offset += size
+                # IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_Q_OVERFLOW |
+                # IN_IGNORED: lost watches/events must always fail closed.
+                if mask & (0x400 | 0x800 | 0x2000 | 0x4000 | 0x8000) or name == os.fsencode(
+                    basename
+                ):
+                    raise ControlSchemaError("Control-Plane database path changed during open")
 
 
-def _check_sqlite_inode(path, directory, identity, previous_fds):
+def _check_sqlite_inode(path, directory, identity, *, connection):
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)
     if (current.st_dev, current.st_ino) != identity:
         raise ControlSchemaError("Control-Plane database replaced during open")
     canonical = os.readlink(f"/proc/self/fd/{directory}") + "/" + path.name
-    found = None
-    # Inspect SQLite's existing descriptors only. Closing even an unrelated fd
-    # for this inode would release every POSIX record lock held by this process.
+    main = next(
+        (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
+    )
+    if not main or os.path.realpath(main) != canonical:
+        raise ControlSchemaError("SQLite opened a different database path")
+    # The caller watches every ancestor and the DB entry from BEFORE stat/open
+    # through AFTER this check. That proves this filename stayed bound to the
+    # pinned inode while SQLite resolved/opened it, including pUnused fd reuse.
+    # Filename/ctime checks or process-wide fd snapshots alone cannot prove that.
+    # Inspect existing descriptors only: closing an auxiliary fd for this inode
+    # would release every POSIX record lock held by this process.
     for descriptor in os.listdir("/proc/self/fd"):
         try:
             info = os.fstat(int(descriptor))
-            target = os.readlink(f"/proc/self/fd/{descriptor}").removesuffix(" (deleted)")
         except OSError:
             continue
-        actual = (info.st_dev, info.st_ino)
-        if target in {str(path), canonical} and actual != identity:
-            raise ControlSchemaError("SQLite opened a different database inode")
-        fd = int(descriptor)
-        if actual == identity and (
-            previous_fds.get(fd) != actual or _REUSABLE_SQLITE_FDS.get(fd) == actual
-        ):
+        if (info.st_dev, info.st_ino) == identity:
             _safe_file(info)
-            found = fd
-    if found is None:
-        raise ControlSchemaError("SQLite database descriptor did not match expected inode")
-    _REUSABLE_SQLITE_FDS.pop(found, None)
-    return found
+            return
+    raise ControlSchemaError("SQLite database descriptor did not match expected inode")
 
 
 @contextmanager
 def _open_control(database_path, *, readonly=False):
     path = _path(database_path)
-    directory = None
+    directory = db = None
     try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-        directory = os.open(path.anchor, flags)
-        for component in path.parts[1:-1]:
-            mode = os.fstat(directory).st_mode
-            if mode & 0o022 and not (mode & stat.S_ISVTX and os.fstat(directory).st_uid == 0):
-                raise ControlSchemaError("unsafe writable ancestor directory")
-            child = os.open(component, flags, dir_fd=directory)
-            os.close(directory)
-            directory = child
-        if os.fstat(directory).st_mode & 0o022:
-            raise ControlSchemaError("unsafe writable database parent")
-        info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-        _safe_file(info)
-        _check_sidecars(directory, path.name)
-        identity = info.st_dev, info.st_ino
-        uri = Path(f"/proc/self/fd/{directory}/{path.name}").as_uri() + (
-            "?mode=ro" if readonly else "?mode=rw"
-        )
-        # SQLite can retain unused unix descriptors while another connection
-        # holds locks. Track only our verified SQLite descriptors, never open one
-        # ourselves, and do not mistake an unrelated pre-existing fd for this open.
-        with _CONTROL_DESCRIPTOR_LOCK:
-            previous_fds = _descriptor_identities()
-            for fd, previous in list(_REUSABLE_SQLITE_FDS.items()):
-                if previous_fds.get(fd) != previous:
-                    _REUSABLE_SQLITE_FDS.pop(fd)
+        # Bound the number of inotify instances even during a request burst.
+        # This mutex is held only through opening/verification, never user SQL.
+        with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            directory = os.open(path.anchor, flags)
+            watch.add(directory)
+            for component in path.parts[1:-1]:
+                mode = os.fstat(directory).st_mode
+                if mode & 0o022 and not (mode & stat.S_ISVTX and os.fstat(directory).st_uid == 0):
+                    raise ControlSchemaError("unsafe writable ancestor directory")
+                child = os.open(component, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+                watch.add(directory)
+            if os.fstat(directory).st_mode & 0o022:
+                raise ControlSchemaError("unsafe writable database parent")
+            watch.add(directory, entries=True)
+            info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            _safe_file(info)
+            _check_sidecars(directory, path.name)
+            identity = info.st_dev, info.st_ino
+            uri = Path(f"/proc/self/fd/{directory}/{path.name}").as_uri() + (
+                "?mode=ro" if readonly else "?mode=rw"
+            )
             db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
-            try:
-                db.execute("PRAGMA schema_version").fetchone()
-                sqlite_fd = _check_sqlite_inode(path, directory, identity, previous_fds)
-                _check_sidecars(directory, path.name)
-            except BaseException:
-                db.close()
-                raise
-        try:
-            yield db
-        finally:
-            with _CONTROL_DESCRIPTOR_LOCK:
-                db.close()
-                try:
-                    retained = os.fstat(sqlite_fd)
-                except OSError:
-                    _REUSABLE_SQLITE_FDS.pop(sqlite_fd, None)
-                else:
-                    if (retained.st_dev, retained.st_ino) == identity:
-                        _REUSABLE_SQLITE_FDS[sqlite_fd] = identity
+            watch.check(path.name)
+            db.execute("PRAGMA schema_version").fetchone()
+            _check_sqlite_inode(path, directory, identity, connection=db)
+            _check_sidecars(directory, path.name)
+            watch.check(path.name)
+        yield db
     except OSError as exc:
         raise ControlSchemaError("unsafe Control-Plane database path") from exc
     finally:
-        if directory is not None:
-            os.close(directory)
+        try:
+            if db is not None:
+                db.close()
+        finally:
+            if directory is not None:
+                os.close(directory)
 
 
 def _verify(db):

@@ -53,6 +53,14 @@ class CurrentMember:
     auth_provider: str = "github"
     username: str = ""
     display_name: str = ""
+    role: str = "researcher"
+    authz_version: int = 1
+    _authz_fields: bool = field(default=False, repr=False, compare=False, kw_only=True)
+
+    def __post_init__(self):
+        # Preserve positional legacy construction, including is_admin=True.
+        if not self._authz_fields and self.is_admin and self.role == "researcher":
+            object.__setattr__(self, "role", "admin")
 
     @property
     def auth_kind(self) -> str:
@@ -60,6 +68,10 @@ class CurrentMember:
 
     def public(self):
         result = asdict(self)
+        if not result.pop("_authz_fields"):
+            # Legacy session/member responses have an exact, established key set.
+            result.pop("role")
+            result.pop("authz_version")
         result["auth_kind"] = self.auth_provider
         if self.auth_provider == "local":
             result.update(github_id=None, github_login=None)

@@ -11,10 +11,12 @@ import sqlite3
 import stat
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import combinations
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -1956,6 +1958,153 @@ def test_control_toctou_rejects_sqlite_inode_substitution(
                 (verify_control_plane_v4 if operation == "verify" else migrate_control_plane_to_v4)(
                     path
                 )
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+@pytest.mark.parametrize("ancestor", ["parent", "grandparent"])
+@pytest.mark.parametrize("cached_substitute", [False, True])
+def test_control_ancestor_directory_swap_with_inherited_fd_fails_closed(
+    tmp_path, monkeypatch, readonly, ancestor, cached_substitute
+):
+    from research_workbench.research import ResearchStore
+
+    live, spare, held = (tmp_path / name for name in ("live", "spare", "held"))
+    parent = live / "nested" if ancestor == "grandparent" else live
+    parent.mkdir(parents=True, mode=0o700)
+    path = parent / "workbench.sqlite3"
+    baseline(path)
+    migrate_control_plane_to_v4(path)
+    research, auth = ResearchStore(path), AuthStore(path)
+    with auth.connection() as db:
+        db.execute("PRAGMA user_version=111")
+    shutil.copytree(live, spare)
+    alternate = spare / path.relative_to(live)
+    connect = sqlite3.connect
+    with closing(connect(alternate)) as db:
+        db.execute("PRAGMA user_version=222")
+    mode = "ro" if readonly else "rw"
+    observed = []
+    alternate_info = alternate.stat()
+
+    def substitute_descriptors():
+        found = set()
+        for descriptor in os.listdir("/proc/self/fd"):
+            try:
+                info = os.fstat(int(descriptor))
+            except OSError:
+                continue
+            if (info.st_dev, info.st_ino) == (alternate_info.st_dev, alternate_info.st_ino):
+                found.add(int(descriptor))
+        return found
+
+    with ExitStack() as stack:
+        # Both other stores can retain A while this connection actually opens B.
+        for context in (auth.connection(), research._connection()):
+            db = stack.enter_context(context)
+            db.execute("BEGIN")
+            db.execute("SELECT * FROM wb_auth_schema").fetchall()
+        if cached_substitute:
+            # Force B's descriptor into SQLite's pUnused cache, too: there need
+            # not even be a newly opened regular fd to reveal the substitution.
+            keeper = stack.enter_context(closing(connect(alternate)))
+            keeper.execute("BEGIN")
+            keeper.execute("PRAGMA schema_version").fetchone()
+            with closing(connect(alternate.as_uri() + f"?mode={mode}", uri=True)) as cached:
+                cached.execute("PRAGMA schema_version").fetchone()
+        before = path.stat()
+        previous_substitute_fds = substitute_descriptors()
+
+        def substitute(database, *args, **kwargs):
+            # Model the race AFTER SQLite's VFS resolves /proc/self/fd/dir/name
+            # to a pathname, but BEFORE its open/cache lookup of that pathname.
+            parsed = urlsplit(database)
+            resolved = Path(unquote(parsed.path)).resolve()
+            assert resolved == path
+            live.rename(held)
+            spare.rename(live)
+            try:
+                db = connect(resolved.as_uri() + "?" + parsed.query, *args, **kwargs)
+                try:
+                    assert db.execute("PRAGMA user_version").fetchone() == (222,)
+                    opened_fds = substitute_descriptors()
+                    assert opened_fds
+                    if cached_substitute:
+                        assert opened_fds == previous_substitute_fds
+                    else:
+                        assert opened_fds - previous_substitute_fds
+                    observed.append(db)
+                except BaseException:
+                    db.close()
+                    raise
+            finally:
+                live.rename(spare)
+                held.rename(live)
+            # Exactly the audit repro: A's ctime and SQLite's reported filename
+            # are unchanged, while B's descriptor now points into the spare tree.
+            assert path.stat().st_ctime_ns == before.st_ctime_ns
+            assert db.execute("PRAGMA database_list").fetchone()[2] == str(path)
+            return db
+
+        with monkeypatch.context() as patch:
+            patch.setattr(control_module.sqlite3, "connect", substitute)
+            with pytest.raises(ControlSchemaError, match="path changed during open"):
+                with control_module._open_control(path, readonly=readonly):
+                    pytest.fail("substituted connection reached the caller")
+        assert len(observed) == 1
+        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+            observed[0].execute("SELECT 1")
+        assert path.stat().st_ino == before.st_ino
+        # The failed open must drain only its own watches/events; the next open
+        # must still verify A correctly with both stores retaining its inode.
+        with control_module._open_control(path, readonly=readonly) as db:
+            assert db.execute("PRAGMA user_version").fetchone() == (111,)
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+@pytest.mark.parametrize("retain_cached", [False, True])
+def test_control_same_database_100_concurrent_requests_and_cached_descriptors(
+    control, readonly, retain_cached
+):
+    from research_workbench.research import ResearchStore
+
+    store, _ = control
+    path = store.database_path
+    auth, research = AuthStore(path), ResearchStore(path)
+    barrier = threading.Barrier(100)
+    with auth.connection() as db:
+        expected = db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0]
+
+    def request(index):
+        barrier.wait(timeout=30)
+        for _ in range(3):
+            # Every request opens/closes all three stores on the same inode;
+            # their reads and writes overlap the other requests' verification.
+            with auth.connection() as db:
+                assert db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == expected
+            with research._connection(write=True) as db:
+                db.execute(
+                    "UPDATE wb_auth_members SET last_login_at=? WHERE user_id=?", (NOW, OWNER)
+                )
+            if readonly:
+                context = control_module._open_control(path, readonly=True)
+            else:
+                context = store.connection()
+            with context as db:
+                assert db.execute("SELECT count(*) FROM wb_auth_members").fetchone()[0] == expected
+        return index
+
+    # An active reader forces SQLite to retain closed unix descriptors in pUnused.
+    # Use the same access mode as the control opens so reuse is actually eligible.
+    mode = "ro" if readonly else "rw"
+    with ExitStack() as stack:
+        if retain_cached:
+            anchor = stack.enter_context(auth.connection())
+            anchor.execute("BEGIN")
+            anchor.execute("SELECT * FROM wb_auth_schema").fetchall()
+            with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True)) as cached:
+                cached.execute("PRAGMA schema_version").fetchone()
+        with ThreadPoolExecutor(max_workers=100) as executor:
+            assert list(executor.map(request, range(100))) == list(range(100))
 
 
 def test_inflight_actual_spend_and_atomic_extensions(control):
