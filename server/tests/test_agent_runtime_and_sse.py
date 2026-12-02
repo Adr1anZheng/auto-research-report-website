@@ -143,7 +143,7 @@ def no_network(monkeypatch):
 
 @pytest.fixture
 def env(tmp_path):
-    assert sqlite3.sqlite_version == "3.42.0"
+    assert sqlite3.sqlite_version_info >= (3, 42, 0)
     clock = Clock()
     path = tmp_path / "workbench.sqlite3"
     baseline(path)

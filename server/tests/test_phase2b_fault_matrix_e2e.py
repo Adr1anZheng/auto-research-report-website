@@ -249,7 +249,7 @@ def templates(tmp_path_factory):
 
 @pytest.fixture
 def worlds(tmp_path, templates, monkeypatch):
-    assert sqlite3.sqlite_version == "3.42.0"
+    assert sqlite3.sqlite_version_info >= (3, 42, 0)
 
     def denied(*_, **__):
         raise AssertionError("Fault matrix must never contact a network service")
