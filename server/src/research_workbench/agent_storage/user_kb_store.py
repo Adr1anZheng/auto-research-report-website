@@ -579,7 +579,13 @@ class UserKBConnectionPool:
         self._eviction_count = 0
         self._closing = False
 
+    def _check_pending(self):
+        from .revocation_log import require_no_pending_restore
+
+        require_no_pending_restore(self.data_dir)
+
     def _open(self, owner):
+        self._check_pending()
         with private_user_directory(self.data_dir, owner, create=True) as directory:
             # Only the directory is pinned. SQLite alone owns DB/SHM descriptors.
             with _SQLITE_DESCRIPTOR_LOCK:
@@ -703,6 +709,7 @@ class UserKBConnectionPool:
                 raise
 
     def _validate(self, owner, entry):
+        self._check_pending()
         with private_user_directory(self.data_dir, owner) as directory:
             _check_kb_inode(directory, entry.identity)
             _check_owner(entry.connection, owner)
@@ -720,6 +727,7 @@ class UserKBConnectionPool:
 
     @contextmanager
     def acquire(self, owner_user_id):
+        self._check_pending()
         owner = validate_strict_user_id(owner_user_id)
         thread_id, deadline = threading.get_ident(), monotonic() + self.acquire_timeout
         opening = False
@@ -1618,14 +1626,37 @@ class UserKBStore:
     @staticmethod
     def _redact_note_metadata(db, note_id, now, *, report_id=None):
         """Migrate original semantics before erasure; synchronize the repair target."""
-        note = db.execute("SELECT * FROM highlight_notes WHERE note_id=?", (note_id,)).fetchone()
+        from .replay_scan import bounded_rows
+
+        note = next(
+            bounded_rows(
+                db,
+                "highlight_notes",
+                (
+                    "source_app",
+                    "external_note_id",
+                    "source_id",
+                    "report_id",
+                    "source_archived",
+                    "version",
+                    "highlight_text",
+                    "note_markdown",
+                ),
+                where="note_id=?",
+                params=(note_id,),
+            ),
+            None,
+        )
         if note is None:
             return False
         identity = item_key(note["source_app"], note["external_note_id"])
-        saved = db.execute(
-            "SELECT cursor FROM note_sync_cursors WHERE source_app=?", (identity,)
-        ).fetchone()
-        record = json.loads(saved[0]) if saved else None
+        saved = next(
+            bounded_rows(
+                db, "note_sync_cursors", ("cursor",), where="source_app=?", params=(identity,)
+            ),
+            None,
+        )
+        record = json.loads(saved["cursor"]) if saved else None
         reports = {note["report_id"]} - {None}
         for key in _source_ancestors(db, [note["source_id"]]):
             source = db.execute(
@@ -1644,10 +1675,13 @@ class UserKBStore:
         )
         content_changed = bool(reports and note["highlight_text"])
         physical_changed = False
-        for row in db.execute(
-            "SELECT node_id,body,search_text FROM kb_nodes WHERE note_id=? AND kind='notes_wire_metadata'",
-            (note_id,),
-        ).fetchall():
+        for row in bounded_rows(
+            db,
+            "kb_nodes",
+            ("node_id", "body", "search_text"),
+            where="note_id=? AND kind='notes_wire_metadata'",
+            params=(note_id,),
+        ):
             wire = json.loads(row["body"])
             migrate_before_redaction(db, note, wire, record)
             before = dict(wire)
@@ -1675,7 +1709,7 @@ class UserKBStore:
                 # checkpoint, even if retention ran before the first retry.
                 record["archivalRedactionPending"] = True
             body = _json(record)
-            if body != saved[0]:
+            if body != saved["cursor"]:
                 db.execute(
                     "UPDATE note_sync_cursors SET cursor=? WHERE source_app=?", (body, identity)
                 )

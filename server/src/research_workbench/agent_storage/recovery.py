@@ -362,18 +362,54 @@ def unlink_file(path):
         os.fsync(parent)
 
 
-def copy_file(source, target):
+def _descriptor_digest(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    digest, size = hashlib.sha256(), 0
+    while block := os.read(fd, 65536):
+        size += len(block)
+        digest.update(block)
+    return size, digest.hexdigest()
+
+
+def copy_file(source, target, *, expected_size=None, expected_sha256=None):
+    # Both parents are pinned component by component with O_DIRECTORY|O_NOFOLLOW.
     with private_file(source) as original, directory(target.parent, create=True) as parent:
         fd = os.open(
             target.name,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
             0o600,
             dir_fd=parent,
         )
-        with os.fdopen(fd, "wb") as dest, os.fdopen(os.dup(original), "rb") as src:
-            shutil.copyfileobj(src, dest, length=65536)
-            dest.flush()
-            os.fsync(dest.fileno())
+        try:
+            digest, size = hashlib.sha256(), 0
+            while block := os.read(original, 65536):
+                size += len(block)
+                if expected_size is not None and size > expected_size:
+                    raise OperationError("file_checksum", 5)
+                pending = memoryview(block)
+                while pending:
+                    written = os.write(fd, pending)
+                    if written <= 0:
+                        raise OSError("copy failed")
+                    digest.update(pending[:written])
+                    pending = pending[written:]
+            os.fsync(fd)
+            info = file_info(os.fstat(fd))
+            copied = (size, digest.hexdigest())
+            if (
+                info.st_size != size
+                or _descriptor_digest(fd) != copied
+                or expected_size is not None
+                and size != expected_size
+                or expected_sha256 is not None
+                and copied[1] != expected_sha256
+            ):
+                raise OperationError("file_checksum", 5)
+            named = file_info(os.stat(target.name, dir_fd=parent, follow_symlinks=False))
+            if (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
+                raise OperationError("file_checksum", 5)
+        finally:
+            os.close(fd)
         os.fsync(parent)
 
 
@@ -818,9 +854,16 @@ def referenced_files(data, artifacts):
 def check_reference(path, size, digest):
     try:
         with private_file(path) as fd:
-            actual_size = os.fstat(fd).st_size
-        if (size is not None and actual_size != size) or digest_file(path) != digest:
-            raise OperationError("file_checksum", 5)
+            info = file_info(os.fstat(fd))
+            actual_size, actual_digest = _descriptor_digest(fd)
+            file_info(os.fstat(fd))
+            if (
+                info.st_size != actual_size
+                or size is not None
+                and actual_size != size
+                or actual_digest != digest
+            ):
+                raise OperationError("file_checksum", 5)
     except FileNotFoundError:
         raise OperationError("file_missing", 5) from None
 
@@ -964,22 +1007,29 @@ def verify_v4(
             changed = before != fingerprint(data)
         else:
             replayed, changed = None, False
-        with (
-            publication_fences(data, layout),
-            isolated_snapshot(data, revocation_dir=revocation_dir, artifact_root=artifact_root) as (
-                scratch,
-                logs,
-                artifacts,
-            ),
-        ):
-            original_ready = candidate_ready(scratch, revocation_dir=logs, artifact_root=artifacts)
-            if replay and dry_run:
-                retain_legacy_journals(scratch, logs)
-                replayed = revocations.replay_revocations(
-                    scratch, revocation_dir=logs, artifact_root=artifacts
-                )
-            result = verify_candidate(scratch, revocation_dir=logs, artifact_root=artifacts)
-            result["replay"] = replayed
+        with publication_fences(data, layout):
+            with isolated_snapshot(
+                data,
+                revocation_dir=revocation_dir,
+                artifact_root=artifact_root,
+                ignore_pending=replay,
+            ) as (scratch, logs, artifacts):
+                original_ready = not os.path.lexists(
+                    data / "restore-pending.json"
+                ) and candidate_ready(scratch, revocation_dir=logs, artifact_root=artifacts)
+                if replay and dry_run:
+                    retain_legacy_journals(scratch, logs)
+                    replayed = revocations.replay_revocations(
+                        scratch, revocation_dir=logs, artifact_root=artifacts
+                    )
+                result = verify_candidate(scratch, revocation_dir=logs, artifact_root=artifacts)
+                result["replay"] = replayed
+            if replay and not dry_run and os.path.lexists(data / "restore-pending.json"):
+                # Both validation and the unchanged-source check have completed.
+                unlink_file(data / "restore-pending.json")
+                changed = True
+                if replayed is not None:
+                    replayed.update(ready=True, pending=0)
             return receipt(
                 "verify-v4",
                 dry_run=dry_run,
@@ -1052,7 +1102,7 @@ def payload_inventory(data, logs, artifacts):
             kind = "revocation_head"
         elif path.name == "research-deletions.jsonl" or path.name.endswith(".deletions.jsonl"):
             kind = "legacy_journal"
-        elif path.name in {"deployment.json", "append.lock", "initialize.lock"}:
+        elif path.name in {"deployment.json", "streams.json", "append.lock", "initialize.lock"}:
             kind = "deployment_metadata"
         elif path.name.endswith(".lock"):
             continue
@@ -1243,6 +1293,7 @@ def _manifest_shape(value):
                 ".workbench-initialized",
                 "recovery-block-generations.json",
                 "revocations/deployment.json",
+                "revocations/streams.json",
                 "revocations/initialize.lock",
                 "revocations/control/append.lock",
             } or (owner is not None and str(rel) == f"revocations/owners/{owner}/append.lock")
@@ -1255,6 +1306,7 @@ def _manifest_shape(value):
         "workbench.sqlite3",
         "recovery-layout.json",
         "revocations/deployment.json",
+        "revocations/streams.json",
         "revocations/control/revocations.jsonl",
         "revocations/control/head.json",
         "revocations/control/append.lock",
@@ -1374,7 +1426,15 @@ def bundle_candidate(backup, manifest):
         with directory(data, create=True):
             pass
         for entry in manifest["files"]:
-            copy_file(backup / entry["path"], data / entry["path"])
+            copy_file(
+                backup / entry["path"],
+                data / entry["path"],
+                expected_size=entry["size"],
+                expected_sha256=entry["sha256"],
+            )
+        # Authenticate staged bytes again before any metadata rebind or SQLite open.
+        for entry in manifest["files"]:
+            check_reference(data / entry["path"], entry["size"], entry["sha256"])
         for name in ("revocations/owners", "report-artifacts"):
             with directory(data / name, create=True):
                 pass

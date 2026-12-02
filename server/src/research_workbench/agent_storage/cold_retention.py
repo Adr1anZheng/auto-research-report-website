@@ -26,6 +26,8 @@ from typing import Any
 from uuid import uuid4
 
 from .note_sync import MAX_NOTE_VERSION
+from .replay_scan import bounded_rows, reference_pairs, replay_projection
+from .replay_scan import references as _references
 from .user_kb_store import (
     MAX_RETAINED_SUMMARY_CHARS,
     SourceDeletedError,
@@ -313,25 +315,16 @@ class PrivateJournalError(ValueError):
     pass
 
 
-def _references(value, source_id):
-    if isinstance(source_id, set):
-        return any(_references(value, source) for source in source_id)
-    if isinstance(value, str):
-        return source_id in value
-    if isinstance(value, dict):
-        return any(_references(k, source_id) or _references(v, source_id) for k, v in value.items())
-    if isinstance(value, (list, tuple)):
-        return any(_references(v, source_id) for v in value)
-    return False
-
-
 def _linked_nodes(db, report_id):
     return _linked_node_ids(db, report_id)
 
 
 def _tainted_sessions(db, report_id, refs):
     sessions = {target for kind, target in refs if kind in {"session", "notepad"}}
-    turns = {r["turn_id"]: r["session_id"] for r in db.execute("SELECT * FROM agent_turns")}
+    turns = {
+        r["turn_id"]: r["session_id"]
+        for r in bounded_rows(db, "agent_turns", replay_projection("agent_turns"))
+    }
     for table, kind, identity in (
         ("agent_sessions", "session", "session_id"),
         ("agent_messages", "message", "message_id"),
@@ -341,8 +334,7 @@ def _tainted_sessions(db, report_id, refs):
         ("agent_tool_calls", "tool", "call_id"),
         ("agent_turn_events", "event", "turn_id"),
     ):
-        for row in db.execute(f"SELECT * FROM {table}"):
-            row = dict(row)
+        for row in bounded_rows(db, table, replay_projection(table)):
             target = f"{row['turn_id']}:{row['seq']}" if kind == "event" else row[identity]
             if (kind, target) in refs or _references(row, report_id):
                 session = row.get("session_id") or turns.get(row.get("turn_id"))
@@ -352,17 +344,30 @@ def _tainted_sessions(db, report_id, refs):
 
 
 def _scrub_hot(kb_store, db, report_id, now, *, deleted):
-    # Provenance is authoritative; embedded IDs are an additional conservative guard.
+    # Only typed provenance and exact structured identities authorize erasure.
     sources = _derived_sources(db, report_id)
     refs = {
-        (r[1], r[2])
-        for r in db.execute("SELECT source_id,target_type,target_id FROM agent_source_refs")
-        if r[0] in sources
+        (r["target_type"], r["target_id"])
+        for r in bounded_rows(
+            db,
+            "agent_source_refs",
+            ("target_type", "target_id"),
+            where="source_id IN (SELECT value FROM json_each(?))",
+            params=(_json(sorted(sources)),),
+        )
     }
-    identities = sources | {
-        r[1] for r in db.execute("SELECT source_key,source_id FROM kb_sources") if r[0] in sources
-    }
-    sessions = _tainted_sessions(db, identities, refs)
+    identities = set(sources)
+    typed_identities = {"source": set(sources)}
+    for row in bounded_rows(
+        db,
+        "kb_sources",
+        ("source_id", "source_type"),
+        where="source_key IN (SELECT value FROM json_each(?))",
+        params=(_json(sorted(sources)),),
+    ):
+        identities.add(row["source_id"])
+        typed_identities.setdefault(row["source_type"], set()).add(row["source_id"])
+    sessions = _tainted_sessions(db, typed_identities, refs)
     turns = {
         r[0] for r in db.execute("SELECT turn_id,session_id FROM agent_turns") if r[1] in sessions
     }
@@ -377,11 +382,15 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 (session,),
             )
             db.execute("UPDATE kb_sources SET title='' WHERE source_key=?", ("session:" + session,))
-    for row in db.execute("SELECT * FROM agent_memories").fetchall():
-        if ("memory", row["memory_id"]) in refs or _references(row["source_refs_json"], identities):
+    for row in bounded_rows(db, "agent_memories", replay_projection("agent_memories")):
+        if ("memory", row["memory_id"]) in refs or _references(
+            row["source_refs_json"], identities, source_refs=True
+        ):
             kb_store._undo_memory(db, row["memory_id"], now)
-    for row in db.execute("SELECT session_id,notepad_json FROM agent_sessions").fetchall():
-        if ("notepad", row["session_id"]) in refs or _references(row["notepad_json"], identities):
+    for row in bounded_rows(db, "agent_sessions", replay_projection("agent_sessions")):
+        if ("notepad", row["session_id"]) in refs or _references(
+            row["notepad_json"], typed_identities
+        ):
             db.execute(
                 "UPDATE agent_sessions SET notepad_json='{}' WHERE session_id=?",
                 (row["session_id"],),
@@ -390,11 +399,11 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "DELETE FROM agent_source_refs WHERE target_type='notepad' AND target_id=?",
                 (row["session_id"],),
             )
-    for row in db.execute("SELECT * FROM agent_messages").fetchall():
+    for row in bounded_rows(db, "agent_messages", replay_projection("agent_messages")):
         if (
             row["session_id"] in sessions
             or ("message", row["message_id"]) in refs
-            or _references(dict(row), identities)
+            or _references(dict(row), typed_identities)
         ):
             db.execute(
                 "UPDATE agent_messages SET body='',source_refs_json='[]' WHERE message_id=?",
@@ -404,12 +413,12 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "DELETE FROM agent_source_refs WHERE target_type='message' AND target_id=?",
                 (row["message_id"],),
             )
-    for row in db.execute("SELECT * FROM agent_turn_events").fetchall():
+    for row in bounded_rows(db, "agent_turn_events", replay_projection("agent_turn_events")):
         target = f"{row['turn_id']}:{row['seq']}"
         if (
             row["turn_id"] in turns
             or ("event", target) in refs
-            or _references(dict(row), identities)
+            or _references(dict(row), typed_identities)
         ):
             db.execute(
                 "UPDATE agent_turn_events SET payload_json='{}',source_refs_json='[]' WHERE turn_id=? AND seq=?",
@@ -418,11 +427,11 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             db.execute(
                 "DELETE FROM agent_source_refs WHERE target_type='event' AND target_id=?", (target,)
             )
-    for row in db.execute("SELECT * FROM agent_tool_calls").fetchall():
+    for row in bounded_rows(db, "agent_tool_calls", replay_projection("agent_tool_calls")):
         if (
             row["turn_id"] in turns
             or ("tool", row["call_id"]) in refs
-            or _references(dict(row), identities)
+            or _references(dict(row), typed_identities)
         ):
             db.execute(
                 "UPDATE agent_tool_calls SET input_json='{}',output_json='{}',source_refs_json='[]' WHERE call_id=?",
@@ -432,14 +441,13 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
                 "DELETE FROM agent_source_refs WHERE target_type='tool' AND target_id=?",
                 (row["call_id"],),
             )
-    notes = [
-        row
-        for row in db.execute("SELECT * FROM highlight_notes")
-        if row["source_id"] in sources
-        or row["report_id"] in sources
-        or ("note", row["note_id"]) in refs
-    ]
-    for note in notes:
+    for note in bounded_rows(db, "highlight_notes", replay_projection("highlight_notes")):
+        if not (
+            note["source_id"] in sources
+            or note["report_id"] in identities
+            or ("note", note["note_id"]) in refs
+        ):
+            continue
         if deleted:
             kb_store.delete_highlight_note(
                 db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0],
@@ -1178,7 +1186,11 @@ def _validate_record(record, session_id, seen, *, first):
             if key == "source_refs_json" and (
                 not isinstance(nested, list)
                 or len(nested) > _MAX_SOURCE_REFS
-                or any(not isinstance(ref, str) for ref in nested)
+                or any(
+                    not isinstance(ref, str)
+                    and not (isinstance(ref, dict) and any(reference_pairs(ref)))
+                    for ref in nested
+                )
             ):
                 raise ColdArchiveError("invalid cold source references")
     if _one(seen, "SELECT 1 FROM seen WHERE kind=? AND identity=?", (table, identity)):
@@ -1547,28 +1559,51 @@ def _archive_inactive_sessions(kb_store, owner_user_id, *, now, inactive_seconds
 
 
 def _record_tainted(db, row, targets, now, force_source):
-    # SQLite owns the recursive working set; no owner-wide Python source/ref sets.
-    # UNION terminates cyclic lineage. Match raw JSON string values (not escaped
-    # wire text), preserving the old conservative embedded-identity guard.
-    sql = f"""WITH RECURSIVE denied(identity) AS (
-        SELECT source_id FROM kb_tombstones WHERE permanently_blocked=1
-        UNION SELECT source_key FROM kb_sources s
+    # The record is already bounded by the streaming decoder. Only reference
+    # fields enter the JSON table; prose and arbitrary JSON strings never do.
+    from .revocation_log import KINDS, revocation_selector
+
+    pairs = []
+    for typed, identity in reference_pairs(row):
+        pairs.append((typed, identity))
+        domains = KINDS - {"pat", "role_epoch"} if typed == "source" else {typed} & KINDS
+        pairs.extend((domain, revocation_selector(domain, identity)) for domain in domains)
+    force_kind, force_identity = (
+        force_source if isinstance(force_source, tuple) else ("source", force_source)
+    )
+    sql = f"""WITH RECURSIVE denied(kind,identity) AS (
+        SELECT source_type,source_id FROM kb_tombstones WHERE permanently_blocked=1
+        UNION SELECT 'source',source_key FROM kb_sources s
           WHERE state IN ('deleted','blocked','summary_only') OR NOT {_readable_sql("s")}
-        UNION SELECT ? WHERE ? IS NOT NULL
-        UNION SELECT r.target_id FROM denied d JOIN agent_source_refs r
-          ON r.source_id=d.identity AND r.target_type='source'
-        UNION SELECT s.source_key FROM denied d JOIN kb_sources s ON s.source_id=d.identity
-        UNION SELECT s.source_id FROM denied d JOIN kb_sources s ON s.source_key=d.identity
+        UNION SELECT ?,? WHERE ? IS NOT NULL
+        UNION SELECT 'source',r.target_id FROM denied d JOIN agent_source_refs r
+          ON d.kind='source' AND r.source_id=d.identity AND r.target_type='source'
+        UNION SELECT 'source',s.source_key FROM denied d JOIN kb_sources s
+          ON s.source_type=d.kind AND s.source_id=d.identity
+        UNION SELECT s.source_type,s.source_id FROM denied d JOIN kb_sources s
+          ON d.kind='source' AND s.source_key=d.identity
     ) SELECT 1 WHERE EXISTS (
         SELECT 1 FROM agent_source_refs r JOIN denied d ON d.identity=r.source_id
         WHERE (r.target_type=? AND r.target_id=?) OR (r.target_type=? AND r.target_id=?)
     ) OR EXISTS (
-        SELECT 1 FROM json_tree(?) j JOIN denied d
-        ON (j.type='text' AND instr(j.atom,d.identity)>0) OR instr(j.key,d.identity)>0
+        SELECT 1 FROM json_each(?) j JOIN denied d
+        ON json_extract(j.value,'$[1]')=d.identity
+        AND (json_extract(j.value,'$[0]')=d.kind OR json_extract(j.value,'$[0]')='source')
     )"""
-    encoded = _encode_line(row).decode("utf-8")
     return (
-        _one(db, sql, (now, force_source, force_source, *targets[0], *targets[-1], encoded))
+        _one(
+            db,
+            sql,
+            (
+                now,
+                force_kind,
+                force_identity,
+                force_identity,
+                *targets[0],
+                *targets[-1],
+                _json(pairs),
+            ),
+        )
         is not None
     )
 

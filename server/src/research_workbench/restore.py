@@ -220,8 +220,9 @@ def stage_restore(
         return plan
     from time import time
 
-    from .auth import AuthStore
-    from .research import ResearchConfig, ResearchStore
+    from .auth.store import _RecoveryAuthStore as AuthStore
+    from .research import ResearchConfig
+    from .research.storage import _RecoveryResearchStore as ResearchStore
 
     clock = clock or time
     os.umask(0o077)

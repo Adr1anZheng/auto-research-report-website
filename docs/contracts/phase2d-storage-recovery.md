@@ -32,7 +32,38 @@ Control-plane, auth and research entry points use the control read gate. Replay
 applies control effects first, then private SQL, FTS, cold files and report
 artifacts. Full role/status snapshots and authorization epochs are enforced after
 control DB rollback. Permanent tombstones prevent later higher-version upserts.
-`recovery_ready` verifies without repairing.
+`recovery_ready` verifies without repairing. Every public control/auth/research
+connection and private pool open/checkout rejects any `restore-pending.json`
+directory entry, including a dangling symlink, with `recovery_pending`. Offline
+replay uses internal connections; `verify-v4 --replay --execute` clears a regular
+pending marker only after verification and source-stability checks succeed.
+
+Each authority contains canonical, SHA-256-checked `streams.json`, bound to its
+`deployment_id`, mapping `control` and every enrolled `owners/<uuid>` stream to
+its stream UUID. Enrollment updates retain existing entries, increment a generation,
+link the previous digest, and atomically replace/fsync the registry under the root
+lock. Initialization, append, legacy import and root merge maintain this registry;
+merges preserve even empty enrolled streams. Every snapshot validates all enrolled
+streams, including owners outside the requested scope. Missing registry, owner
+directory, log or head fails closed. Legacy roots without deployment metadata can
+be enrolled; an existing v4 deployment missing its registry requires recovery.
+The authority, including this registry, must remain outside the DB rollback set.
+
+Logout-all, administrator disable/password rotation, member role/status edits and
+epoch reconciliation share the same authorization-snapshot helper. After guards
+and SQL changes succeed, it durably appends `(min_epoch, role, status)` before the
+SQLite writer commits, resolving the authority through `recovery-layout.json`.
+Denied and absent-member mutations append no new facts.
+
+Erasure follows exact typed provenance, foreign keys and structured JSON identity
+fields. A target ID appearing in prose or an arbitrary JSON string is not evidence
+of a copy. Opaque selectors are compared against the same domain-separated hash
+of structured reference identities, including after the original object is gone.
+Python JSON inspection uses rowid keyset pages of at most 100 rows, checks cell
+sizes in SQL before fetching (256 KiB maximum), and limits fetched payload pages
+to 4 MiB. Oversized structured cells fail with `RevocationReplayError`; free-text
+bodies are erased in SQL without being materialized. Cold rewrites use the shared
+256 MiB streaming budget.
 
 ## Offline operations and receipts
 
@@ -70,12 +101,16 @@ both `--replay` and `--execute` are present.
 Backup holds offline instance/storage and publication fences. SQLite backup
 captures committed WAL state for the control DB and every existing private owner,
 including disabled and orphan owners. Bundles contain referenced cold archives,
-report artifacts, authority logs/heads, legacy journals, a canonical
+report artifacts, authority logs/heads and stream registry, legacy journals, a canonical
 `manifest.json` and `manifest.sha256`; they contain no SQLite sidecars. Directory
 and file modes are respectively `0700` and `0600`.
 
 Restore validates inventory, trusted digest, sizes, hashes and path safety before
-accessing the target. Existing databases or foreign sidecars are refused. Current
+accessing the target. Copies hash/count bytes while writing pinned staging file
+descriptors, fsync, and recheck regular-file status, one link, mode `0600`, size
+and SHA-256 from staging before any metadata rebinding or SQLite open. Directory
+walks use `O_DIRECTORY | O_NOFOLLOW` with `dir_fd` for source and destination.
+Existing databases or foreign sidecars are refused. Current
 authorities can be retained through `--preserve-revocations-from`,
 `--current-data-dir` and the explicit authority root; authoritative facts survive
 failed restore attempts. Browser sessions and transient handshakes are invalidated.

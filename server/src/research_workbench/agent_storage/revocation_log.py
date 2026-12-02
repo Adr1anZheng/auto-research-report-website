@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 
 from ..research.engine_client import EngineError
 from .cold_retention import PrivateJournalError
+from .replay_scan import FIELD_KINDS, JSON_FIELDS, bounded_rows, references, replay_projection
 from .writer_metrics import writer_transaction
 
 Pathish = str | os.PathLike[str]
@@ -124,8 +125,160 @@ class RevocationReplayError(RevocationError):
 
 
 class RecoveryRequiredError(RevocationError):
-    def __init__(self, code="revocation_missing"):
-        super().__init__(code)
+    def __init__(self, message="revocation_missing", *, code=None):
+        super().__init__(code or message)
+        if code is not None:
+            self.args = (message,)
+
+
+def require_no_pending_restore(data_dir):
+    """Do not follow the marker: any directory entry, including a dangling link, blocks."""
+    try:
+        os.lstat(Path(data_dir) / "restore-pending.json")
+    except FileNotFoundError:
+        return
+    raise RecoveryRequiredError("restore pending", code="recovery_pending")
+
+
+def record_member_authz(db, data_dir, owner, *, revocation_dir=None):
+    """Witness the final authorized SQL snapshot before its writer transaction commits.
+
+    Call only after validation and all fallible business mutations. A durable fact
+    wins over a subsequent failed SQLite commit, as required for revocation safety.
+    """
+    if not db.in_transaction:
+        raise RevocationReplayError()
+    row = db.execute(
+        "SELECT authz_version,role,status FROM wb_auth_members WHERE user_id=?", (owner,)
+    ).fetchone()
+    if row is None:
+        raise RevocationReplayError()
+    return record_revocation(
+        Path(data_dir).absolute(),
+        kind="role_epoch",
+        owner_user_id=owner,
+        target_id=owner,
+        min_epoch=row[0],
+        role=row[1],
+        status=row[2],
+        revocation_dir=revocation_dir,
+    )
+
+
+def _read_registry(directory, deployment):
+    try:
+        with os.fdopen(_file(directory, "streams.json", os.O_RDONLY), "rb") as stream:
+            raw = stream.read(16 * 1024 * 1024 + 1)
+    except FileNotFoundError:
+        raise RecoveryRequiredError() from None
+    value = _decode(raw)
+    if not isinstance(value, dict) or set(value) != {
+        "schema_version",
+        "deployment_id",
+        "generation",
+        "previous_sha256",
+        "streams",
+        "sha256",
+    }:
+        raise RevocationIntegrityError()
+    unsigned = {key: val for key, val in value.items() if key != "sha256"}
+    streams = value["streams"]
+    if (
+        len(raw) > 16 * 1024 * 1024
+        or raw != _json(value) + b"\n"
+        or type(value["schema_version"]) is not int
+        or value["schema_version"] != 1
+        or value["deployment_id"] != deployment
+        or type(value["generation"]) is not int
+        or value["generation"] < 1
+        or not isinstance(value["previous_sha256"], str)
+        or not _DIGEST.fullmatch(value["previous_sha256"])
+        or value["sha256"] != hashlib.sha256(_json(unsigned)).hexdigest()
+        or not isinstance(streams, dict)
+        or "control" not in streams
+        or any(
+            not isinstance(name, str)
+            or not (
+                name == "control"
+                or name.startswith("owners/")
+                and _uuid(name.removeprefix("owners/"))
+            )
+            or not _uuid(identity)
+            for name, identity in streams.items()
+        )
+        or len(set(streams.values())) != len(streams)
+    ):
+        raise RevocationIntegrityError()
+    return value
+
+
+def _write_registry(directory, deployment, streams, previous=None):
+    if previous and any(streams.get(k) != v for k, v in previous["streams"].items()):
+        raise RevocationIntegrityError()
+    value = dict(
+        schema_version=1,
+        deployment_id=deployment,
+        generation=previous["generation"] + 1 if previous else 1,
+        previous_sha256=previous["sha256"] if previous else ZERO,
+        streams=streams,
+    )
+    value["sha256"] = hashlib.sha256(_json(value)).hexdigest()
+    _atomic(directory, "streams.json", value)
+    return value
+
+
+def _registry_streams(
+    root,
+    deployment,
+    *,
+    adopt=True,
+    output=None,
+    select=None,
+    cursors=None,
+    skip=None,
+    requested=None,
+):
+    """Caller holds the authority lock. Enrollment is independent of DB rollback."""
+    with _directory(root) as directory:
+        registry = _read_registry(directory, deployment)
+    try:
+        with _directory(root / "owners") as directory:
+            actual = {"control", *("owners/" + name for name in os.listdir(directory))}
+        if actual != set(registry["streams"]):
+            raise (
+                RecoveryRequiredError()
+                if set(registry["streams"]) - actual
+                else RevocationIntegrityError()
+            )
+        for name, stream_id in sorted(registry["streams"].items()):
+            if name == skip:
+                continue  # The append caller validates this stream under its append lock.
+            selected = select is None or select(name)
+            with _locked_stream(root / name) as directory:
+                cursor, _, _ = _validate_stream(
+                    directory,
+                    stream_id,
+                    None if name == "control" else name.split("/")[1],
+                    adopt=adopt,
+                    output=output if selected else None,
+                    requested=requested,
+                )
+            if cursors is not None and selected:
+                cursors[stream_id] = cursor
+    except FileNotFoundError:
+        raise RecoveryRequiredError() from None
+    return registry
+
+
+def _enroll_stream(root, deployment, name, registry):
+    if name in registry["streams"]:
+        return registry
+    stream_id = str(uuid4())
+    _initialize_stream(root / name, stream_id)
+    with _directory(root) as directory:
+        return _write_registry(
+            directory, deployment, {**registry["streams"], name: stream_id}, registry
+        )
 
 
 def _json(value):
@@ -375,6 +528,8 @@ def resolve_recovery_layout(
             raise RevocationIntegrityError()
         if binding and binding["deployment_id"] != deployment["deployment_id"]:
             raise RevocationIntegrityError("checkpoint_mismatch")
+        with _directory(root) as directory:
+            _read_registry(directory, deployment["deployment_id"])
     elif binding:
         raise RecoveryRequiredError()
     return dict(
@@ -463,9 +618,14 @@ def initialize_revocation_root(revocation_dir: Pathish, *, deployment_id: str | 
                 not _exists(root / "control") or not _exists(root / "owners")
             ):
                 raise RecoveryRequiredError()
-            _initialize_stream(root / "control", str(uuid4()))
+            if not created_metadata:
+                _registry_streams(root, metadata["deployment_id"])
+                return metadata
+            stream_id = str(uuid4())
+            _initialize_stream(root / "control", stream_id)
             with _directory(root / "owners", create=True):
                 pass
+            _write_registry(directory, metadata["deployment_id"], {"control": stream_id})
             return metadata
         finally:
             os.close(lock)
@@ -722,34 +882,16 @@ def record_revocation(
             layout["deployment_id"] = metadata["deployment_id"]
         with _authority_lock(root):
             name = "control" if kind in CONTROL_KINDS else "owners/" + owner_user_id
-            if event_id is not None:
-                with _directory(root / "owners") as owners_dir:
-                    other_names = [
-                        "control",
-                        *("owners/" + identity for identity in os.listdir(owners_dir)),
-                    ]
-                for other_name in other_names:
-                    if other_name == name:
-                        continue
-                    other_owner = None if other_name == "control" else other_name.split("/")[1]
-                    if other_owner is not None and not _uuid(other_owner):
-                        raise RevocationIntegrityError("unsafe_path")
-                    with _locked_stream(root / other_name) as directory:
-                        _validate_stream(
-                            directory,
-                            _head_stream_id(directory),
-                            other_owner,
-                            adopt=True,
-                            requested=event,
-                        )
-            stream_id = str(uuid4())
+            registry = _registry_streams(
+                root,
+                layout["deployment_id"],
+                skip=name,
+                requested=event if event_id is not None else None,
+            )
+            registry = _enroll_stream(root, layout["deployment_id"], name, registry)
             path = root / name
-            if not _exists(path):
-                if name == "control":
-                    raise RecoveryRequiredError()
-                _initialize_stream(path, stream_id)
             with _locked_stream(path) as directory:
-                stream_id = _head_stream_id(directory)
+                stream_id = registry["streams"][name]
                 cursor, previous_at, found = _validate_stream(
                     directory,
                     stream_id,
@@ -802,27 +944,17 @@ def _snapshot(layout, owner=None, *, all_owners=False, adopt=True):
         raise RecoveryRequiredError()
     with tempfile.TemporaryFile(mode="w+b") as spool:
         with _authority_lock(root, shared=True):
-            names = ["control"]
-            with _directory(root / "owners") as directory:
-                owners = sorted(os.listdir(directory)) if all_owners else ([owner] if owner else [])
-                for identity in owners:
-                    if not _uuid(identity):
-                        raise RevocationIntegrityError("unsafe_path")
-                    if _exists(root / "owners" / identity):
-                        names.append("owners/" + identity)
             cursors = {}
-            for name in names:
-                with _locked_stream(root / name) as directory:
-                    cursor, _, _ = _validate_stream(
-                        directory,
-                        _head_stream_id(directory),
-                        None if name == "control" else name.split("/")[1],
-                        adopt=adopt,
-                        output=spool,
-                    )
-                    if cursor["stream_id"] in cursors:
-                        raise RevocationConflictError()
-                    cursors[cursor["stream_id"]] = cursor
+            _registry_streams(
+                root,
+                deployment,
+                adopt=adopt,
+                output=spool,
+                cursors=cursors,
+                select=lambda name: name == "control"
+                or all_owners
+                or name == "owners/" + str(owner),
+            )
         spool.seek(0)
         yield spool, cursors
 
@@ -838,13 +970,13 @@ def _cursor(frame):
 
 
 def _meta_get(db, key, *, private=False):
-    sql = (
-        "SELECT cursor FROM note_sync_cursors WHERE source_app=?"
+    table, field, value = (
+        ("note_sync_cursors", "source_app", "cursor")
         if private
-        else "SELECT value FROM wb_runtime_meta WHERE key=?"
+        else ("wb_runtime_meta", "key", "value")
     )
-    row = db.execute(sql, (key,)).fetchone()
-    return _decode(row[0]) if row else None
+    row = next(bounded_rows(db, table, (value,), where=f"{field}=?", params=(key,)), None)
+    return _decode(row[value]) if row else None
 
 
 def _meta_put(db, key, value, *, private=False):
@@ -899,12 +1031,12 @@ def _private_effect_present(db, event):
 def _applied(db, cursors, spool, *, private=False):
     result = {}
     table, column = ("note_sync_cursors", "source_app") if private else ("wb_runtime_meta", "key")
-    for row in db.execute(
-        f"SELECT {column} FROM {table} WHERE {column} GLOB ?", (PREFIX + "cursor:*",)
+    for row in bounded_rows(
+        db, table, (column,), where=f"{column} GLOB ?", params=(PREFIX + "cursor:*",)
     ):
-        stream_id = row[0].removeprefix(PREFIX + "cursor:")
+        stream_id = row[column].removeprefix(PREFIX + "cursor:")
         if stream_id not in cursors:
-            raise RevocationIntegrityError("checkpoint_mismatch")
+            raise RecoveryRequiredError("revocation_missing")
     for stream_id, head in cursors.items():
         saved = _meta_get(db, PREFIX + "cursor:" + stream_id, private=private)
         if saved is None:
@@ -995,11 +1127,13 @@ def _tables(db):
 def _targets(db, table, column, kind, selector):
     if _uuid(selector):
         return [selector]
-    return [
-        r[0]
-        for r in db.execute(f"SELECT {column} FROM {table}")
-        if revocation_selector(kind, r[0]) == selector
-    ]
+    return list(
+        {
+            r[column]
+            for r in bounded_rows(db, table, (column,))
+            if r[column] is not None and revocation_selector(kind, r[column]) == selector
+        }
+    )
 
 
 def _research_adapter(data, artifact_root):
@@ -1029,7 +1163,7 @@ def _apply_parent_report(db, event, data, artifacts, revocation_dir):
         ),
         ("conversation", "SELECT id FROM wb_research_conversations"),
     ):
-        for row in db.execute(query).fetchall():
+        for row in db.execute(query):
             parent = row[0]
             if _parent_selector(kind, parent) != target:
                 continue
@@ -1039,7 +1173,7 @@ def _apply_parent_report(db, event, data, artifacts, revocation_dir):
                 children = db.execute(
                     "SELECT report_id FROM wb_research_reports WHERE study_id=? AND owner_user_id=? UNION SELECT id FROM wb_research_jobs WHERE study_id=? AND owner_user_id=? UNION SELECT job_id FROM wb_research_deliveries WHERE study_id=? AND owner_user_id=?",
                     (parent, owner, parent, owner, parent, owner),
-                ).fetchall()
+                )
                 study = parent
             else:
                 saved = db.execute(
@@ -1052,7 +1186,7 @@ def _apply_parent_report(db, event, data, artifacts, revocation_dir):
                 children = db.execute(
                     "SELECT job_id FROM wb_research_conversation_jobs WHERE conversation_id=?",
                     (parent,),
-                ).fetchall()
+                )
             for child in children:
                 record_revocation(
                     data,
@@ -1315,7 +1449,16 @@ def _bound_kb(data, db):
 def _scrub_note(store, db, identity, now, version):
     from .note_sync import item_key
 
-    note = db.execute("SELECT * FROM highlight_notes WHERE note_id=?", (identity,)).fetchone()
+    note = next(
+        bounded_rows(
+            db,
+            "highlight_notes",
+            ("source_app", "external_note_id"),
+            where="note_id=?",
+            params=(identity,),
+        ),
+        None,
+    )
     _tombstone(db, "note", identity, now, version)
     if note:
         alias = note_revocation_identity(note["source_app"], note["external_note_id"])
@@ -1354,62 +1497,119 @@ def _private_targets(db, event):
     targets = set(_targets(db, table, column, kind, target))
     if kind == "report" and not _uuid(target):
         targets.update(
-            row[0]
-            for row in db.execute(
-                "SELECT source_id,study_id FROM kb_sources WHERE source_type='report' AND study_id IS NOT NULL"
+            row["source_id"]
+            for row in bounded_rows(
+                db,
+                "kb_sources",
+                ("source_id", "study_id"),
+                where="source_type='report' AND study_id IS NOT NULL",
             )
-            if _parent_selector("study", row[1]) == target
+            if _parent_selector("study", row["study_id"]) == target
         )
     if kind == "note":
         aliases = {target, *event["identity_aliases"]}
+        if _uuid(target):
+            original = next(
+                bounded_rows(
+                    db,
+                    "highlight_notes",
+                    ("source_app", "external_note_id"),
+                    where="note_id=?",
+                    params=(target,),
+                ),
+                None,
+            )
+            if original and aliases <= {
+                target,
+                note_revocation_identity(original["source_app"], original["external_note_id"]),
+            }:
+                return targets
         targets.update(
-            row[0]
-            for row in db.execute("SELECT note_id,source_app,external_note_id FROM highlight_notes")
-            if note_revocation_identity(row[1], row[2]) in aliases
+            row["note_id"]
+            for row in bounded_rows(
+                db, "highlight_notes", ("note_id", "source_app", "external_note_id")
+            )
+            if note_revocation_identity(row["source_app"], row["external_note_id"]) in aliases
         )
     return targets
 
 
-def _scrub_identity_copies(store, db, identities, now):
-    from .cold_retention import _references
-
-    for row in db.execute(
-        "SELECT memory_id,source_refs_json FROM agent_memories WHERE state!='retracted'"
-    ).fetchall():
-        if _references(row[1], identities):
-            store._undo_memory(db, row[0], now)
-    for table, identity, fields, replacements in (
-        ("agent_messages", "message_id", ("body", "source_refs_json"), ("", "[]")),
-        (
-            "agent_tool_calls",
-            "call_id",
-            ("input_json", "output_json", "source_refs_json"),
-            ("{}", "{}", "[]"),
-        ),
-        ("agent_sessions", "session_id", ("notepad_json", "summary"), ("{}", "")),
-    ):
-        for row in db.execute(f"SELECT * FROM {table}").fetchall():
-            if any(_references(row[field], identities) for field in fields):
-                db.execute(
-                    f"UPDATE {table} SET "
-                    + ",".join(field + "=?" for field in fields)
-                    + f" WHERE {identity}=?",
-                    (*replacements, row[identity]),
-                )
-    for row in db.execute(
-        "SELECT turn_id,seq,payload_json,source_refs_json FROM agent_turn_events"
-    ).fetchall():
-        if _references(row[2], identities) or _references(row[3], identities):
+def _scrub_identity_copies(store, db, identities, now, *, kind=None):
+    # Edges use a typed target identity. Never inspect message bodies or node prose.
+    def linked(target_type, target_id):
+        return any(
             db.execute(
-                "UPDATE agent_turn_events SET payload_json='{}',source_refs_json='[]' WHERE turn_id=? AND seq=?",
-                (row[0], row[1]),
-            )
-    nodes = [
-        row[0]
-        for row in db.execute("SELECT node_id,title,body FROM kb_nodes")
-        if _references(row[1], identities) or _references(row[2], identities)
-    ]
-    store._delete_nodes(db, nodes)
+                "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type=? AND target_id=?",
+                (source, target_type, target_id),
+            ).fetchone()
+            for source in identities
+        )
+
+    for table, target_type, identity in (
+        ("agent_memories", "memory", "memory_id"),
+        ("agent_messages", "message", "message_id"),
+        ("agent_tool_calls", "tool", "call_id"),
+        ("agent_turn_events", "event", "turn_id"),
+        ("agent_sessions", "notepad", "session_id"),
+        ("kb_nodes", "node", "node_id"),
+        ("highlight_notes", "note", "note_id"),
+    ):
+        columns = replay_projection(table)
+        target_sql = (
+            f"{table}.turn_id || ':' || {table}.seq"
+            if target_type == "event"
+            else f"{table}.{identity}"
+        )
+        predicates = [
+            f"EXISTS (SELECT 1 FROM agent_source_refs r WHERE r.source_id IN (SELECT value FROM json_each(?)) AND r.target_type=? AND r.target_id={target_sql})"
+        ]
+        for column in columns:
+            if column in JSON_FIELDS:
+                predicates.append(f"{column} NOT IN ('[]','{{}}')")
+            elif (
+                column != identity
+                and column in FIELD_KINDS
+                and (kind is None or FIELD_KINDS[column] in {kind, "source"})
+            ):
+                predicates.append(f"{column} IS NOT NULL")
+        for row in bounded_rows(
+            db,
+            table,
+            columns,
+            where=" OR ".join(predicates),
+            params=(_json(sorted(identities)).decode(), target_type),
+        ):
+            target = f"{row['turn_id']}:{row['seq']}" if target_type == "event" else row[identity]
+            # The row's primary key is identity, not a reference to another kind.
+            evidence = {k: v for k, v in row.items() if k not in {identity, "_rowid", "seq"}}
+            if not linked(target_type, target) and not references(evidence, identities, kind=kind):
+                continue
+            if table == "agent_memories":
+                store._undo_memory(db, target, now)
+            elif table == "agent_messages":
+                db.execute(
+                    "UPDATE agent_messages SET body='',source_refs_json='[]' WHERE rowid=?",
+                    (row["_rowid"],),
+                )
+            elif table == "agent_tool_calls":
+                db.execute(
+                    "UPDATE agent_tool_calls SET input_json='{}',output_json='{}',source_refs_json='[]' WHERE rowid=?",
+                    (row["_rowid"],),
+                )
+            elif table == "agent_turn_events":
+                db.execute(
+                    "UPDATE agent_turn_events SET payload_json='{}',source_refs_json='[]' WHERE rowid=?",
+                    (row["_rowid"],),
+                )
+            elif table == "agent_sessions":
+                db.execute(
+                    "UPDATE agent_sessions SET notepad_json='{}',summary='' WHERE rowid=?",
+                    (row["_rowid"],),
+                )
+            elif table == "kb_nodes":
+                store._delete_nodes(db, [target])
+            elif table == "highlight_notes":
+                _scrub_note(store, db, target, now, row["version"])
 
 
 def _apply_private(db, event, data):
@@ -1436,9 +1636,14 @@ def _apply_private(db, event, data):
     if kind == "report":
         for identity in targets:
             purge_deleted_report(store, owner, identity, now=now, write_private_journal=False)
+        with store.transaction(owner):
+            _scrub_identity_copies(store, db, {target, *targets}, now, kind=kind)
+        _rewrite_cold_sessions(store, owner, (kind, target), now=now)
         return
     with store.transaction(owner):
-        _scrub_identity_copies(store, db, {target, *targets, *event["identity_aliases"]}, now)
+        _scrub_identity_copies(
+            store, db, {target, *targets, *event["identity_aliases"]}, now, kind=kind
+        )
         for identity in targets:
             # Object-backed sources and explicit provenance participate in the same
             # transitive erasure as report sources, before their edges are removed.
@@ -1489,7 +1694,7 @@ def _apply_private(db, event, data):
             elif kind == "session":
                 for row in db.execute(
                     "SELECT memory_id FROM agent_memories WHERE session_id=?", (identity,)
-                ).fetchall():
+                ):
                     store._undo_memory(db, row[0], now)
                 row = db.execute(
                     "SELECT cold_storage_key FROM agent_sessions WHERE session_id=?", (identity,)
@@ -1519,7 +1724,7 @@ def _apply_private(db, event, data):
         _rebuild_fts(db)
     # The marker is advanced only after recoverable cold rewrites are durable.
     for identity in {target, *targets, *event["identity_aliases"]}:
-        _rewrite_cold_sessions(store, owner, identity, now=now)
+        _rewrite_cold_sessions(store, owner, (kind, identity), now=now)
     with store.transaction(owner):
         db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts,rank) VALUES('integrity-check',1)")
 
@@ -1723,12 +1928,12 @@ def _legacy_control_apply(db, data, artifacts, revocation_dir, research_journal=
                                     fact["studyId"],
                                     fact["ownerUserId"],
                                 ),
-                            ).fetchall()
+                            )
                         elif fact["kind"] == "conversation":
                             rows = db.execute(
                                 "SELECT job_id FROM wb_research_conversation_jobs WHERE conversation_id=?",
                                 (fact["objectId"],),
-                            ).fetchall()
+                            )
                         else:
                             rows = [(fact["objectId"],)]
                         for row in rows:
@@ -1773,6 +1978,20 @@ def ensure_control_revocations_replayed(
     artifact_root: Pathish | None = None,
     research_journal: Pathish | None = None,
 ):
+    require_no_pending_restore(data_dir)
+    return _replay_control(
+        data_dir,
+        connection=connection,
+        revocation_dir=revocation_dir,
+        artifact_root=artifact_root,
+        research_journal=research_journal,
+    )
+
+
+def _replay_control(
+    data_dir, *, connection, revocation_dir=None, artifact_root=None, research_journal=None
+):
+    """Internal offline replay. Public gates must check the pending marker first."""
     layout, required = _has_state(data_dir, revocation_dir, research_journal=research_journal)
     if not required:
         if (
@@ -1845,6 +2064,13 @@ def ensure_owner_revocations_replayed(
     connection: sqlite3.Connection,
     revocation_dir: Pathish | None = None,
 ):
+    require_no_pending_restore(data_dir)
+    return _replay_owner(
+        data_dir, owner_user_id, connection=connection, revocation_dir=revocation_dir
+    )
+
+
+def _replay_owner(data_dir, owner_user_id, *, connection, revocation_dir=None):
     _owner(owner_user_id)
     _, required = _has_state(data_dir, revocation_dir, owner_user_id)
     if not required:
@@ -1986,8 +2212,11 @@ def replay_revocations(
         from .user_kb_store import UserKBConnectionPool
 
         class ReplayPool(UserKBConnectionPool):
+            def _check_pending(self):
+                pass  # Explicit offline recovery; public pools always check the marker.
+
             def _replay(self, owner, db):
-                counts = ensure_owner_revocations_replayed(
+                counts = _replay_owner(
                     self.data_dir, owner, connection=db, revocation_dir=self.revocation_dir
                 )
                 self.counts.append(counts or (0, 0))
@@ -2164,6 +2393,14 @@ def merge_revocation_roots(revocation_dir: Pathish, sources, *, data_dir: Pathis
                             and frame["sha256"] != other["sha256"]
                         ):
                             raise RevocationConflictError()
+        # Include empty enrolled streams too; replaying frames alone loses them.
+        with _authority_lock(root):
+            registry = _registry_streams(root, deployment)
+            for layout in layouts:
+                with _directory(layout["revocation_dir"]) as directory:
+                    names = _read_registry(directory, deployment)["streams"]
+                for name in names:
+                    registry = _enroll_stream(root, deployment, name, registry)
         appended = 0
         for spool, _ in snapshots:
             for frame in _frames(spool):

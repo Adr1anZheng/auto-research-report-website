@@ -1085,20 +1085,10 @@ class ControlPlaneStore:
             return row[0]
 
     def _record_authz(self, db, owner):
-        from .revocation_log import record_revocation
+        from .revocation_log import record_member_authz
 
-        row = db.execute(
-            "SELECT authz_version,role,status FROM wb_auth_members WHERE user_id=?", (owner,)
-        ).fetchone()
-        record_revocation(
-            self.database_path.parent,
-            kind="role_epoch",
-            owner_user_id=owner,
-            target_id=owner,
-            min_epoch=row[0],
-            role=row[1],
-            status=row[2],
-            revocation_dir=self.revocation_dir,
+        record_member_authz(
+            db, self.database_path.parent, owner, revocation_dir=self.revocation_dir
         )
 
     @staticmethod

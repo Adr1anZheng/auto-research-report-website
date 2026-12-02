@@ -79,8 +79,9 @@ def _copy_journal(source, destination):
 
 def _apply_latest_deletions(database, root, journal, *, clock):
     """Only a NEW offline backup/recovery copy is passed here, never the live DB."""
-    from .auth import AuthStore
-    from .research import ResearchConfig, ResearchStore
+    from .auth.store import _RecoveryAuthStore as AuthStore
+    from .research import ResearchConfig
+    from .research.storage import _RecoveryResearchStore as ResearchStore
 
     auth = AuthStore(database, clock=clock)
     auth.initialize()

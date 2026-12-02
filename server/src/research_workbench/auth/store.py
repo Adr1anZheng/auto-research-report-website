@@ -80,14 +80,17 @@ class AuthStore:
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("PRAGMA busy_timeout=10000")
-            from ..agent_storage.revocation_log import ensure_control_revocations_replayed
-
-            ensure_control_revocations_replayed(
-                self.database_path.parent, connection=connection, revocation_dir=self.revocation_dir
-            )
+            self._replay_revocations(connection)
             yield connection
         finally:
             connection.close()
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import ensure_control_revocations_replayed
+
+        ensure_control_revocations_replayed(
+            self.database_path.parent, connection=connection, revocation_dir=self.revocation_dir
+        )
 
     @contextmanager
     def transaction(self):
@@ -702,6 +705,15 @@ class AuthStore:
                     (now, fingerprint(token)),
                 )
             self._audit(connection, row[0], "logout_all" if all_sessions else "logout", row[0])
+            if all_sessions and _has_member_authz(connection):
+                self._record_authz(connection, row[0])
+
+    def _record_authz(self, connection, owner):
+        from ..agent_storage.revocation_log import record_member_authz
+
+        record_member_authz(
+            connection, self.database_path.parent, owner, revocation_dir=self.revocation_dir
+        )
 
     def invitation(self, actor, identity, seconds, *, actor_authz_version=None):
         token = secrets.token_urlsafe(32)
@@ -860,19 +872,6 @@ class AuthStore:
                 "UPDATE wb_auth_members SET " + ",".join(assignments) + " WHERE user_id=?",
                 (*changes.values(), user_id),
             )
-            if v4 and authz_changed:
-                from ..agent_storage.revocation_log import record_revocation
-
-                record_revocation(
-                    self.database_path.absolute().parent,
-                    kind="role_epoch",
-                    owner_user_id=user_id,
-                    target_id=user_id,
-                    min_epoch=previous.authz_version + 1,
-                    role=changes.get("role", previous.role),
-                    status=changes.get("status", previous.status),
-                    revocation_dir=self.revocation_dir,
-                )
             if changes.get("status") == "disabled" or (v4 and authz_changed):
                 connection.execute(
                     "UPDATE wb_auth_sessions SET revoked_at=?,revoke_reason=? WHERE user_id=? AND revoked_at IS NULL",
@@ -901,6 +900,8 @@ class AuthStore:
                 self._audit(connection, actor, action, user_id)
             if not events:
                 self._audit(connection, actor, "member.update", user_id, result="unchanged")
+            if v4 and authz_changed:
+                self._record_authz(connection, user_id)
             return _member(
                 connection.execute(
                     f"SELECT {_member_columns(connection)} FROM wb_auth_members WHERE user_id=?",
@@ -936,3 +937,14 @@ class AuthStore:
                 "DELETE FROM wb_auth_notices WHERE token_hash=?", (fingerprint(token),)
             )
             return row
+
+
+class _RecoveryAuthStore(AuthStore):
+    """Internal to offline restore; never returned to application callers."""
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import _replay_control
+
+        _replay_control(
+            self.database_path.parent, connection=connection, revocation_dir=self.revocation_dir
+        )

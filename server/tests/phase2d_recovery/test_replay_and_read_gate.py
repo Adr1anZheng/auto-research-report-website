@@ -319,7 +319,13 @@ def test_replay_rewrites_raw_cold_copies_for_each_private_identity(private, kind
     target, _, aliases = make_private_target(private, kind)
     at = NOW - 181 * 86400
     archived = private.create_session(OWNER, now=at)
-    private.append_message(OWNER, archived, f"coldghostsecret:{target}", now=at)
+    message = private.append_message(OWNER, archived, f"coldghostsecret:{target}", now=at)
+    # A copy carries explicit provenance. Merely mentioning an ID is not provenance.
+    with private.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_messages SET source_refs_json=? WHERE message_id=?",
+            (json.dumps([{("node_id" if kind == "kb_node" else kind + "_id"): target}]), message),
+        )
     assert archive_inactive_sessions(private, OWNER) == 1
     path = cold_path(private, archived)
     assert b"coldghostsecret" in gzip.decompress(path.read_bytes())

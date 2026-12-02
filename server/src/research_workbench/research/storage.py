@@ -98,20 +98,24 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         try:
-            from ..agent_storage.revocation_log import ensure_control_revocations_replayed
             from ..agent_storage.writer_metrics import writer_transaction
 
-            ensure_control_revocations_replayed(
-                self.path.parent,
-                connection=connection,
-                revocation_dir=self.revocation_dir,
-                artifact_root=self.files.root,
-                research_journal=self.journal,
-            )
+            self._replay_revocations(connection)
             with writer_transaction(connection) if write else nullcontext():
                 yield connection
         finally:
             connection.close()
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import ensure_control_revocations_replayed
+
+        ensure_control_revocations_replayed(
+            self.path.parent,
+            connection=connection,
+            revocation_dir=self.revocation_dir,
+            artifact_root=self.files.root,
+            research_journal=self.journal,
+        )
 
     def initialize(self):
         with self._connection() as conn:
@@ -1012,3 +1016,18 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 conn.execute("SELECT version FROM wb_research_meta").fetchone()[0]
                 == ARCHIVE_SCHEMA_VERSION
             )
+
+
+class _RecoveryResearchStore(ResearchStore):
+    """Internal to offline restore while its public pending marker remains present."""
+
+    def _replay_revocations(self, connection):
+        from ..agent_storage.revocation_log import _replay_control
+
+        _replay_control(
+            self.path.parent,
+            connection=connection,
+            revocation_dir=self.revocation_dir,
+            artifact_root=self.files.root,
+            research_journal=self.journal,
+        )
