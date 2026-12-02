@@ -13,6 +13,7 @@ const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放�
 const topicKeywords: Record<string, string> = {
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
+  "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
 };
 
 const stageCatalog = [

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -78,7 +78,16 @@ function SummaryCard({ card, onOpen }: { card: AclGraphCard; onOpen: () => void 
   </button>;
 }
 
-export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { problems?: readonly AclGraphProblem[] }) {
+type TopicAnalysisCopy = {
+  title: string;
+  scope: string;
+  progressLinks?: (problem: AclGraphProblem) => ReactNode;
+};
+
+export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS, copy }: {
+  problems?: readonly AclGraphProblem[];
+  copy?: TopicAnalysisCopy;
+}) {
   const [query, setQuery] = useSearchParams();
   const [kindFilter, setKindFilter] = useState<AclGraphCardFilter>("all");
   const [keyword, setKeyword] = useState("");
@@ -146,10 +155,11 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
     setKeyword("");
   }
 
-  return <div className="acl-analysis" data-testid="aclgraph-analysis">
+  return <div className="acl-analysis" data-testid={copy ? undefined : "aclgraph-analysis"}>
     <header className="acl-analysis-overview">
-      <p className="acl-analysis-eyebrow">PROBLEM-DRIVEN RESEARCH GAP ANALYSIS</p>
-      <h2>以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR</h2>
+      {!copy && <p className="acl-analysis-eyebrow">PROBLEM-DRIVEN RESEARCH GAP ANALYSIS</p>}
+      <h2>{copy?.title ?? "以真实工程与学术痛点为纲，剥离伪 Gap，逐一拆解论文与社区 PR"}</h2>
+      {copy && <p>{copy.scope}</p>}
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> 大核心问题</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
@@ -179,7 +189,7 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
       </div>
     </div>
 
-    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。</div>
+    {problems.length === 0 ? <div className="acl-analysis-empty" role="status">{copy ? "暂无专题剖析内容。" : "专题剖析内容正在装载中，稍后将展示 6 大核心问题与 48 张精读卡片。"}</div>
       : visibleCards === 0 ? <div className="acl-analysis-empty" role="status">
         <p>当前筛选条件下没有匹配的论文或 PR 卡片</p>
         <button type="button" onClick={resetFilters}>重置筛选</button>
@@ -201,13 +211,14 @@ export default function AclGraphAnalysis({ problems = ACLGRAPH_PROBLEMS }: { pro
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
-              <span className="acl-gap-step-tag">01</span><h3>背景（痛点与场景）</h3><p>{problem.gap.background}</p>
+              {!copy && <span className="acl-gap-step-tag">01</span>}<h3>{copy ? "背景与场景" : "背景（痛点与场景）"}</h3><p>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
-              <span className="acl-gap-step-tag">02</span><h3>现有工作局限</h3><p>{problem.gap.existingLimitations}</p>
+              {!copy && <span className="acl-gap-step-tag">02</span>}<h3>{copy ? "现有工作与进展" : "现有工作局限"}</h3><p>{problem.gap.existingLimitations}</p>
+              {copy?.progressLinks?.(problem)}
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
-              <span className="acl-gap-step-tag">03</span><h3>研究机会（Research Gap）</h3><p>{problem.gap.researchOpportunity}</p>
+              {!copy && <span className="acl-gap-step-tag">03</span>}<h3>{copy ? "研究机会" : "研究机会（Research Gap）"}</h3><p>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}
