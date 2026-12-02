@@ -13,6 +13,7 @@ import { getAclGraphAnalysisStats } from "./aclgraph-analysis";
 import SpecDecTopic, { SpecDecTopicCard } from "./SpecDecTopic";
 import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTopicWorkbench";
 import InferenceDiagnosisTopic, { InferenceDiagnosisTopicCard } from "./InferenceDiagnosisTopic";
+import DistributedParallelTopic, { DistributedParallelTopicCard } from "./DistributedParallelTopic";
 
 export type Entry = {
   workId: string;
@@ -70,7 +71,9 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
     <div className="topic-page">
       {topic && <RelatedGroupMods topicId={topic.id} />}
       {topic ? (
-        topic.id === "inference-diagnosis" ? (
+        topic.id === "distributed-parallel-optimization" ? (
+          <DistributedParallelTopic />
+        ) : topic.id === "inference-diagnosis" ? (
           <InferenceDiagnosisTopic />
         ) : topic.id === "distributed-inference-control-plane" ? (
           <ControlPlaneTopic topic={topic} />
@@ -109,7 +112,9 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
           <ul className="topic-directory">
             {publishedTopics.map((row) =>
-              row.id === "inference-diagnosis" ? (
+              row.id === "distributed-parallel-optimization" ? (
+                <DistributedParallelTopicCard key={row.id} />
+              ) : row.id === "inference-diagnosis" ? (
                 <InferenceDiagnosisTopicCard key={row.id} />
               ) : row.id === "distributed-inference-control-plane" ? (
                 <ControlPlaneCard key={row.id} topic={row} />

@@ -1,0 +1,90 @@
+import { chromium } from 'playwright';
+import { mkdir, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+// Optional browser smoke test: install Playwright locally without changing the lockfile.
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const base = `${process.env.TOPIC_TEST_ORIGIN || 'http://127.0.0.1:5173/'}#/topics/distributed-parallel-optimization`;
+const checks = [];
+await mkdir('.qa/distributed-parallel', { recursive: true });
+try {
+  await page.goto(base);
+  await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+  await page.screenshot({ path: '.qa/distributed-parallel/desktop-guide.png', fullPage: true });
+  await page.getByRole('button', { name: '03 · 多卡为何未必更快' }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'parallel-timeline');
+  await page.getByRole('combobox', { name: '教学计算场景' }).selectOption('decode');
+  await page.getByRole('combobox', { name: '教学通信开销' }).selectOption('slow');
+  assert.match(await page.getByRole('status').innerText(), /8.0 ms.*变慢/);
+  checks.push('Desktop guide, section focus, illustrative counterexample');
+  await page.getByRole('link', { name: '专题剖析', exact: true }).click();
+  await page.getByRole('searchbox', { name: '筛选论文或 PR 卡片' }).waitFor();
+  await page.goBack();
+  await page.getByRole('heading', { name: '一份模型，为什么需要多张卡协作？' }).waitFor();
+  await page.goForward();
+  await page.getByRole('button', { name: '仅看 PR (3)' }).click();
+  await page.getByRole('searchbox', { name: '筛选论文或 PR 卡片' }).fill('VLLM_BATCH_INVARIANT');
+  assert.equal(await page.locator('.acl-summary-card').count(), 1);
+  await page.locator('.acl-summary-card').focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog').waitFor();
+  assert.match(page.url(), /card=pr-ascend-23597/);
+  assert.match(await page.getByRole('dialog').innerText(), /没有独立性能结论/);
+  await page.screenshot({ path: '.qa/distributed-parallel/desktop-card.png' });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.equal(await page.locator('.acl-summary-card').evaluate(el => el === document.activeElement), true);
+  await page.getByRole('searchbox', { name: '筛选论文或 PR 卡片' }).fill('no-such-138-result');
+  await page.getByText('当前筛选条件下没有匹配的论文或 PR 卡片').waitFor();
+  await page.getByRole('button', { name: '重置筛选' }).click();
+  assert.equal(await page.locator('.acl-summary-card').count(), 7);
+  checks.push('History back/forward, PR filtering, detail search, keyboard open/close and focus return, empty results');
+  for (const card of ['paper-compression','paper-flashoverlap','paper-serving-pp','paper-loongserve','pr-vllm-66027','pr-ascend-22983','pr-ascend-23597']) {
+    await page.goto(`${base}?view=analysis&card=${card}`);
+    await page.getByRole('dialog').waitFor();
+    await page.reload();
+    await page.getByRole('dialog').waitFor();
+    const dialog = page.getByRole('dialog');
+    assert.equal(await dialog.getByRole('heading', { name: '3. 效果与边界' }).count(), 1);
+    assert.ok(await dialog.getByRole('link', { name: /查看 GitHub PR|查看 arXiv/ }).getAttribute('href'));
+  }
+  checks.push('All seven direct card links and refresh, complete sections, original source hrefs');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(base);
+  await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'guide horizontal overflow');
+  await page.screenshot({ path: '.qa/distributed-parallel/mobile-guide.png', fullPage: true });
+  await page.getByRole('link', { name: '专题剖析', exact: true }).click();
+  await page.getByRole('button', { name: /上下文分片/ }).click();
+  await page.locator('[data-card-id="pr-ascend-23597"]').click();
+  await page.getByRole('dialog').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'modal horizontal overflow');
+  const bounds = await page.getByRole('dialog').boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 391);
+  await page.screenshot({ path: '.qa/distributed-parallel/mobile-card.png' });
+  await page.getByRole('button', { name: '关闭卡片详情' }).click();
+  await page.getByRole('link', { name: '导引', exact: true }).click();
+  checks.push('390px guide, analysis navigation and readable modal, no horizontal page overflow');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.keyboard.press('Control+k');
+  await page.getByRole('searchbox', { name: '全局搜索关键词' }).fill('66027');
+  await page.getByRole('option').filter({ hasText: 'PR 详情' }).first().click();
+  await page.getByRole('dialog').waitFor();
+  assert.match(page.url(), /card=pr-vllm-66027/);
+  // Focus remains in the existing modal when repeatedly cycling with Tab.
+  for (let index = 0; index < 24; index++) {
+    await page.keyboard.press('Tab');
+    assert.ok(await page.getByRole('dialog').evaluate(el => el.contains(document.activeElement)));
+  }
+  await page.keyboard.press('Escape');
+  await page.goto(base);
+  await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+  await page.screenshot({ path: '.qa/distributed-parallel/dark-guide.png', fullPage: true });
+  checks.push('Global search opens stable card link; Tab remains in modal; dark theme screenshot');
+  assert.deepEqual(errors, []);
+  await writeFile('.qa/distributed-parallel/browser-results.json', JSON.stringify({ browser: await browser.version(), checks, errors }, null, 2));
+  console.log(JSON.stringify({ checks, errors }, null, 2));
+} finally { await browser.close(); }

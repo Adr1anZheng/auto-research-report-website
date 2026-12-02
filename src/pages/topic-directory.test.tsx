@@ -17,10 +17,10 @@ function renderDirectory(topics: Topic[], schemaVersion: TopicIndex["schemaVersi
 }
 
 describe("technical topic directory", () => {
-  it("appends inference diagnosis after existing published topics without reordering them", () => {
+  it("appends distributed parallel optimization after existing published topics without reordering them", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis"]);
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "distributed-parallel-optimization"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
   });
   it("renders every published topic with the same evidence and section slots", () => {
@@ -28,6 +28,7 @@ describe("technical topic directory", () => {
     const paths = [
       "/topics/aclgraph?view=analysis",
       "/topics/inference-diagnosis?view=analysis",
+      "/topics/distributed-parallel-optimization?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
     ];
