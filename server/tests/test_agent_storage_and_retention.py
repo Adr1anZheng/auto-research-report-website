@@ -1,6 +1,7 @@
 """Physical report-location and FTS erasure checks against real owner stores."""
 
 import json
+import os
 
 import pytest
 import test_notes_memory_and_rbac_api as harness
@@ -17,6 +18,7 @@ from test_notes_memory_and_rbac_api import NOW, OWNER, REPORT, item_path, note_e
 
 from research_workbench.agent_notes.validation import json_bytes
 from research_workbench.agent_storage.cold_retention import apply_report_cold_archive
+from research_workbench.agent_storage.control_schema import ControlSchemaError, _check_sidecars
 
 api = harness.api
 api_factory = harness.api_factory
@@ -24,6 +26,52 @@ database_factory = harness.database_factory
 database_templates = harness.database_templates
 python_signer = harness.python_signer
 location_vectors = shared_location_vectors
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize(
+    "replacement", ["absent", "safe", "symlink", "hardlink", "loose", "fifo", "unlinked"]
+)
+def test_sidecar_unlink_retry_revalidates_replacement(tmp_path, monkeypatch, suffix, replacement):
+    target = tmp_path / "target"
+    target.write_bytes(b"")
+    target.chmod(0o600)
+    snapshot = list(target.stat())
+    snapshot[3] = 0
+    name = "workbench.sqlite3" + suffix
+    sidecar = tmp_path / name
+    if replacement in {"safe", "loose"}:
+        sidecar.write_bytes(b"")
+        sidecar.chmod(0o600 if replacement == "safe" else 0o666)
+    elif replacement == "symlink":
+        sidecar.symlink_to(target)
+    elif replacement == "hardlink":
+        os.link(target, sidecar)
+    elif replacement == "fifo":
+        os.mkfifo(sidecar, 0o600)
+
+    stat = os.stat
+    observed = []
+
+    def unlinked(path, *args, **kwargs):
+        if path == name:
+            assert kwargs["follow_symlinks"] is False
+            observed.append(path)
+            if len(observed) == 1 or replacement == "unlinked":
+                return os.stat_result(snapshot)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unlinked)
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if replacement in {"absent", "safe"}:
+            _check_sidecars(directory, "workbench.sqlite3")
+        else:
+            with pytest.raises(ControlSchemaError):
+                _check_sidecars(directory, "workbench.sqlite3")
+    finally:
+        os.close(directory)
+    assert len(observed) == (3 if replacement == "unlinked" else 2)
 
 
 @pytest.mark.parametrize("transport", ["put", "batch"])

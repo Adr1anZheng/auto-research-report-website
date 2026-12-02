@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path
-from time import time
+from time import sleep, time
 from uuid import uuid4
 
 from .. import archive_contract
@@ -503,11 +503,22 @@ def _safe_file(info):
 
 def _check_sidecars(directory, basename):
     for suffix in ("-wal", "-shm", "-journal"):
-        try:
-            info = os.stat(basename + suffix, dir_fd=directory, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        _safe_file(info)
+        for attempt in range(3):
+            try:
+                info = os.stat(basename + suffix, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                break
+            # SQLite's last WAL connection can unlink a sidecar between path
+            # lookup and stat's inode snapshot. Recheck the name, never accept
+            # the unlinked inode or open an auxiliary fd (which drops locks).
+            # Any replacement still has to pass every type/link/mode check.
+            if info.st_nlink == 0 and attempt < 2:
+                # Yield to the unlinking thread; immediate restats can observe
+                # the same in-progress unlink repeatedly.
+                sleep(0.001)
+                continue
+            _safe_file(info)
+            break
 
 
 _CONTROL_DESCRIPTOR_LOCK = threading.RLock()

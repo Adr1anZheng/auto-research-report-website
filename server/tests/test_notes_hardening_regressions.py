@@ -115,6 +115,40 @@ def add_reports(api, specifications):
             )
 
 
+def seed_scaling_notes(api, monkeypatch, events):
+    """Run real commits with verified handles during read-scaling fixture setup.
+
+    The large read-scaling datasets do not need thousands of independent HTTP
+    requests, idempotency receipts or nested pool checkouts. Keep authorization,
+    preflight, provenance, digest and storage-trigger processing; the autocommit
+    catalog still observes current state. Restore normal connection handling
+    before any measured read or lifecycle assertion.
+    """
+    notes = service(api)
+    with (
+        api.control.connection() as catalog,
+        api.kb.transaction(OWNER) as private,
+        monkeypatch.context() as patch,
+    ):
+
+        @contextmanager
+        def connection():
+            yield catalog
+
+        @contextmanager
+        def private_connection(owner):
+            assert owner == OWNER
+            yield private
+
+        patch.setattr(api.control, "connection", connection)
+        patch.setattr(api.kb, "connection", private_connection)
+        member = api.control.get_member_authz(OWNER)
+        for event in events:
+            notes._preflight(private, OWNER, event)
+            result = notes._commit(private, member, event, raw_event=event)
+            assert result["status"] == ("deleted" if event["operation"] == "delete" else "applied")
+
+
 @pytest.fixture(scope="session")
 def location_vectors():
     script = (
@@ -666,12 +700,9 @@ def test_all_bundled_tree_pointers_survive_with_offsets_and_hostile_keys_fail_cl
 def test_clean_archived_reads_skip_repairs_and_writes_in_under_100ms(api, monkeypatch, count):
     cutoff = NOW + 1
     target = api.report(cutoff=cutoff)
-    for start in range(0, count, 100):
-        response = api.batch(
-            [note_event(f"fast-{i}", target=target) for i in range(start, min(start + 100, count))]
-        )
-        assert response.status_code == 200
-        assert all(item["status"] == "applied" for item in response.json()["results"])
+    seed_scaling_notes(
+        api, monkeypatch, [note_event(f"fast-{i}", target=target) for i in range(count)]
+    )
     notes = service(api, cutoff)
     member = api.control.get_member_authz(OWNER)
     previous = export(api, notes)
@@ -904,15 +935,14 @@ def test_clean_get_list_and_empty_export_have_bounded_sqlite_vm_steps(api, monke
                 for i in range(max(2, previous + 1), count + 1)
             ],
         )
-        for start in range(previous, count, 100):
-            response = api.batch(
-                [
-                    note_event(f"vm-{i + 1}", target={**target, "reportId": report_ids[i]})
-                    for i in range(start, min(start + 100, count))
-                ]
-            )
-            assert response.status_code == 200
-            assert all(item["status"] == "applied" for item in response.json()["results"])
+        seed_scaling_notes(
+            api,
+            monkeypatch,
+            [
+                note_event(f"vm-{i + 1}", target={**target, "reportId": report_ids[i]})
+                for i in range(previous, count)
+            ],
+        )
         notes = service(api, cutoff)
         checkpoint = None
         while True:
@@ -1033,27 +1063,17 @@ def test_filtered_list_and_empty_export_seek_only_matching_entries(
             i: f"{i:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa" for i in range(previous + 1, count + 1)
         }
         add_reports(api, [(rid, i, NOW + 86400, "online") for i, rid in report_ids.items()])
-        with api.kb.transaction(OWNER):
-            for i, rid in report_ids.items():
-                event = note_event(
-                    f"unrelated-{i}", sourceApp="other-reader", target={**target, "reportId": rid}
+        events = []
+        for i, rid in report_ids.items():
+            event = note_event(
+                f"unrelated-{i}", sourceApp="other-reader", target={**target, "reportId": rid}
+            )
+            events.append(event)
+            if unrelated_tombstones:
+                events.append(
+                    {**delete_event(event["externalNoteId"]), "sourceApp": "other-reader"}
                 )
-                events = [event]
-                if unrelated_tombstones:
-                    events.append(
-                        {**delete_event(event["externalNoteId"]), "sourceApp": "other-reader"}
-                    )
-                for event in events:
-                    result = notes.write_item(
-                        member,
-                        event["sourceApp"],
-                        event["externalNoteId"],
-                        f"filtered-{i}-{event['version']}",
-                        json_bytes(event),
-                        item_path(event["externalNoteId"]),
-                        event=event,
-                    )
-                    assert result["status"] in {"applied", "deleted"}
+        seed_scaling_notes(api, monkeypatch, events)
         # Complete dirty bookkeeping before measuring the unchanged read path.
         assert notes.get_item(member, SOURCE_APP, "matching")["version"] == 1
         steps = {"private": 0, "catalog": 0}
