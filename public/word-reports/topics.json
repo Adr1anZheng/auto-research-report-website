@@ -5958,6 +5958,25 @@
         "days": 2,
         "prs": 3
       }
+    },
+    {
+      "id": "inference-diagnosis",
+      "title": "推理优化定位",
+      "description": "面向不同负载与运行环境的 LLM 推理性能分析、瓶颈定位与优化决策。",
+      "labels": {},
+      "coverage": {
+        "firstDay": "2026-09-01",
+        "lastDay": "2026-12-01",
+        "days": 4,
+        "prs": 4
+      },
+      "counts": {
+        "total": 4,
+        "byRepository": {
+          "vllm": 4
+        }
+      },
+      "entries": []
     }
   ]
 }
