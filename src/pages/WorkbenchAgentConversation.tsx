@@ -55,7 +55,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
         {turn.thinkingPhase && <ThinkingPhaseCard phase={turn.thinkingPhase} status={turn.thinkingStatus} />}
         {turn.toolCalls.map(call => <div key={call.callId}>
           {(call.hits || call.resultSummary) && <RetrievalTraceCard hits={call.hits || []} sourceArchived={call.sourceArchived} summary={call.resultSummary} onOpenReport={props.onOpenReport} />}
-          {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">研究查询等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>读取研究确认卡</button></div>}
+          {call.tool === "research_query" && call.status === "pending_confirmation" && !state.researchCards.some(card => card.callId === call.callId) && <div role="status">深度研究等待确认。<button onClick={() => props.onRefreshResearch(call.callId)}>查看研究请求</button></div>}
         </div>)}
         {!merged && (turn.streamingBody || turn.citations.length > 0) && <WorkbenchAgentMessage streaming={streaming} onOpenReport={props.onOpenReport}
           message={{ messageId: turn.messageId || `${turn.turnId}:live`, turnId: turn.turnId, sessionId: turn.sessionId, role: "assistant", body: turn.streamingBody, sourceRefs: [], createdAt: "", citations: turn.citations }} />}

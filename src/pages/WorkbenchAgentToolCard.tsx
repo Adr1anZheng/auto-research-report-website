@@ -55,7 +55,7 @@ export function ResearchConfirmCard({ card, projects, standalone, memberRole, us
       {RESEARCH_DAYS.map(value => <option key={value} value={value}>{value} 天</option>)}</select></label>
     <p className="wb-agent-confirm-eta">预计需要十几分钟。点击开始研究后会消耗 1 次研究次数。</p>
     {(remaining === 0 || (quota && quota.remainingActive <= 0)) && <p role="status">当前请求次数较多，请稍后再试。</p>}
-    {readonly && <p className="wb-agent-readonly-banner">Viewer 角色为只读权限，不可发起研究。</p>}
+    {readonly && <p className="wb-agent-readonly-banner">当前账号为只读权限，不能发起研究。</p>}
     {expired && <p role="status">确认已过期，开始研究时将重新核对。</p>}
     {serverCard?.lastErrorCode && <p role="status">上次请求未能执行，请核对后重试。</p>}
     {changed && <p role="status">将按修改后的问题与范围开始研究。</p>}
@@ -96,7 +96,7 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
     {failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}
     {onRefresh && <button disabled={disabled} onClick={onRefresh}>{failure.category === "status_unknown" ? "刷新状态" : "刷新查看状态"}</button>}
     {onDismiss && <button disabled={disabled} onClick={onDismiss}>{failure.operationKind === "turn" ? "我已核对会话记录，解除锁定" : "我已核对并关闭提示"}</button>}
-    {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重试作废旧草案</button>}
+    {onRetrySupersede && <button disabled={disabled} onClick={onRetrySupersede}>重新核对研究请求</button>}
     {onRetryUncertainTurn && <button disabled={disabled} onClick={onRetryUncertainTurn}>核实原请求</button>}
   </section>;
 }

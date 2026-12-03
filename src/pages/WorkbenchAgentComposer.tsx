@@ -47,7 +47,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
       {composer.references.map(reference => <span className="wb-agent-reference-chip" data-ref-id={reference.id} data-kind={reference.kind} key={reference.id}><span>{reference.label}</span>
         <button className="wb-agent-reference-remove" type="button" aria-label={`移除引用：${reference.label}`} onClick={() => props.onChange({ references: composer.references.filter(item => item.id !== reference.id) })}>×</button></span>)}
     </div>
-    <label className="wb-sr-only" htmlFor={`${listId}-text`}>Agent 消息</label>
+    <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
     <textarea id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder="提出问题，或输入 @ 选择技能与报告引用" disabled={disabled}
       aria-autocomplete="list" aria-expanded={!!mention} aria-controls={mention ? listId : undefined}
       aria-activedescendant={mention && options.length ? `${listId}-${active}` : undefined}
@@ -69,7 +69,7 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
     <div className="wb-agent-composer-controls"><button type="button" className="wb-agent-icon-button" title="选择技能与引用" aria-label="选择技能与引用" aria-haspopup="listbox" aria-expanded={!!mention} disabled={disabled}
       onClick={() => { const caret = textareaRef.current?.selectionStart ?? composer.text.length; setMention({ start: caret, end: caret, filter: "" }); setSelected(0); textareaRef.current?.focus(); }}>@</button>
       {props.streaming ? <button type="button" className="wb-agent-cancel-execution" onClick={props.onCancelTurn}>取消当前执行</button>
-        : <button type="submit" className="wb-agent-primary wb-agent-send" title={composer.selectedSkill === "research_query" ? "发送" : "发送"} aria-label={composer.selectedSkill === "research_query" ? "发送" : "发送"} disabled={disabled || !composer.text.trim()}><ArrowUp size={19} aria-hidden="true" /></button>}
+        : <button type="submit" className="wb-agent-primary wb-agent-send" title="发送" aria-label="发送" disabled={disabled || !composer.text.trim()}><ArrowUp size={19} aria-hidden="true" /></button>}
     </div>
   </form><p className="wb-agent-composer-hint">{readonly ? "当前账号可浏览、删除自己的内容，不能新增。" : "Ctrl / ⌘ + Enter 发送"}</p></div>;
 }

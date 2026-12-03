@@ -135,7 +135,7 @@ describe("deterministic report projections and safe rendering", () => {
     expect(report.claims.every(claim => claim.projectionBadge === "派生阅读投影")).toBe(true);
     expect(report.claims.find(claim => claim.pointer === pointer)?.sources).toEqual([expect.objectContaining({ id: "paper:1", status: "resolved" }), { id: "missing/raw~id", status: "unresolved", resolved: false }]);
     render(<WorkbenchReportOutline report={report} />);
-    expect(screen.getAllByText("派生阅读投影").length).toBeGreaterThan(0); expect(screen.getAllByText("假设 / 研究空白").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("报告要点").length).toBeGreaterThan(0); expect(screen.getAllByText("假设 / 研究空白").length).toBeGreaterThan(0);
   });
   it("escapes RFC 6901 dictionary keys deterministically", () => {
     const report = model({ taxonomy: { "a/b~c": { problem: "P" } }, pullRequests: { "entry/42~main": { id: "PR", summary: "S" } } });

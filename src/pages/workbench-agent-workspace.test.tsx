@@ -198,7 +198,7 @@ function calls(path: string | RegExp, method?: string) {
 }
 const turnPosts = () => calls(/\/sessions\/[^/]+\/turns$/, "POST");
 const confirmations = () => calls(/\/tool-calls\/[^/]+\/confirm$/, "POST");
-const composer = () => screen.getByRole("textbox", { name: "Agent 消息" }) as HTMLTextAreaElement;
+const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 const currentWorkspace = () => document.querySelector(".wb-agent-workspace") as HTMLElement;
 async function flush() { await act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); }); }
 function Harness({ overrides = {} }: { overrides?: Partial<WorkbenchAgentWorkspaceProps> }) {
@@ -483,7 +483,7 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
   it("blocks all knowledge writes, sending, and research confirmation for viewers", async () => {
     cards = [researchCard()]; show(undefined, { session: login("viewer", 2, "viewer") });
     await screen.findByRole("region", { name: "深度研究确认" }); await waitFor(() => expect(allSourceSwitches()).toHaveLength(4));
-    expect(document.body.textContent).toContain("Viewer 角色为只读权限");
+    expect(document.body.textContent).toContain("当前账号为只读权限");
     for (const control of allSourceSwitches() as HTMLButtonElement[]) { expect(control.disabled).toBe(true); fireEvent.click(control); }
     expect(composer().disabled).toBe(true); expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "开始研究" }) as HTMLButtonElement).disabled).toBe(true);
@@ -588,8 +588,8 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     if (change === "cleanup-failure") {
       expect(confirmations()).toHaveLength(0);
       for (const button of screen.getAllByRole("button", { name: "开始研究" }) as HTMLButtonElement[]) expect(button.disabled).toBe(true);
-      intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重试作废旧草案" }));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull());
+      intercept = undefined; fireEvent.click(screen.getByRole("button", { name: "重新核对研究请求" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull());
       fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
     }
     await waitFor(() => expect(confirmations()).toHaveLength(1));
@@ -1852,17 +1852,17 @@ describe("R3 reservation, supersede and cross-turn privacy regressions", () => {
       expect(within(progress).getByRole("status").textContent).toBe("搜索");
       expect(screen.getByRole("alert").textContent).toContain("原研究草案已确认执行，已保留原任务进度卡；请勿重复确认新草案以免二次扣费。");
       expect(screen.getByRole("alert").textContent).toContain("old-call");
-      expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull();
       // Refresh the retained old card to completion; its report link must use the original job.
       intercept = path => path === "/api/agent/tool-calls/old-call" ? json({ ...authoritative, status: "confirmed", progressPhase: "ready", reportReady: true }) : undefined;
       fireEvent.click(within(progress).getByRole("button", { name: "刷新研究状态" }));
       fireEvent.click(await screen.findByRole("button", { name: "打开报告" }));
       expect(screen.getByTestId("location").textContent).toContain("job=j-tab2");
     } else if (status === "rejected") {
-      expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "重试作废旧草案" })).toBeNull();
+      expect(screen.getByRole("region", { name: "研究进度" })).toBeTruthy(); expect(screen.queryByRole("button", { name: "重新核对研究请求" })).toBeNull();
       expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
     } else {
-      expect(screen.getByRole("button", { name: "重试作废旧草案" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "重新核对研究请求" })).toBeTruthy();
       expect(screen.getAllByRole("region", { name: "深度研究确认" })).toHaveLength(2);
     }
   });

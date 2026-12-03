@@ -97,7 +97,7 @@ function accountMenu() {
 async function readyWorkbench(withReport = true) {
   await screen.findByRole("region", { name: "个人 Agent 研究工作区" });
   await screen.findAllByText("TraceLoom 研究对话");
-  await waitFor(() => expect((screen.getByRole("textbox", { name: "Agent 消息" }) as HTMLTextAreaElement).disabled).toBe(false));
+  await waitFor(() => expect((screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement).disabled).toBe(false));
   for (const pane of [".wb-agent-sidebar", ".wb-agent-main", ".wb-agent-reader"]) expect(document.querySelector(pane)).toBeTruthy();
   if (withReport) {
     const frame = await screen.findByRole("article", { name: "结构化报告" });

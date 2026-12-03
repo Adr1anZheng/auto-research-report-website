@@ -33,7 +33,7 @@ export function mountWorkbench(path: string) {
   const view = render(<MemoryRouter initialEntries={[path]}><WorkbenchSessionProvider><Observe /><ResearchWorkbench /></WorkbenchSessionProvider></MemoryRouter>);
   return { ...view, state: () => { if (!state) throw new Error("Session provider not ready"); return state; } };
 }
-export const composer = () => screen.getByRole("textbox", { name: "Agent 消息" }) as HTMLTextAreaElement;
+export const composer = () => screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 export async function settle() { await act(async () => { for (let n = 0; n < 20; n++) await Promise.resolve(); }); }
 export async function readyAgent() {
   await screen.findByRole("region", { name: "个人 Agent 研究工作区" });

@@ -56,7 +56,7 @@ try {
     });
     await page.goto('http://127.0.0.1:5173/#/research?project=demo-project&session=demo-session');
     await page.getByRole('heading', { name: '从一个研究问题开始' }).waitFor();
-    await page.getByRole('textbox', { name: 'Agent 消息' }).waitFor();
+    await page.getByRole('textbox', { name: phase === 'before' ? 'Agent 消息' : '消息' }).waitFor();
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: resolve(output, `${phase}-${name}.png`) });
     if (phase === 'after') {
@@ -77,7 +77,7 @@ try {
       assert.equal(dimensions.reader !== 'none', width >= 1440, `${name}: report defaults`);
       assert.equal(await page.getByText('Track 1 Deep Research', { exact: true }).count(), 0);
       await page.getByRole('button', { name: '总结本项目最新报告的关键结论', exact: true }).click();
-      assert.equal(await page.getByRole('textbox', { name: 'Agent 消息' }).inputValue(), '总结本项目最新报告的关键结论');
+      assert.equal(await page.getByRole('textbox', { name: phase === 'before' ? 'Agent 消息' : '消息' }).inputValue(), '总结本项目最新报告的关键结论');
       await page.getByRole('button', { name: width >= 1440 ? '收起报告栏' : '打开报告栏', exact: true }).click();
       if (width < 1440) {
         await page.getByRole('button', { name: '关闭报告栏', exact: true }).click();

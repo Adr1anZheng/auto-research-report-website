@@ -186,7 +186,7 @@ export function WorkbenchReportOutline({
       <p role="status">显示 {visibleClaims.length} / {report.claims.length} 条要点</p>
       {visibleClaims.map((claim) => <article className="wb-outline-claim" key={claim.claimId}>
         <div className="wb-outline-actions">
-          <span className="wb-badge-projection">{claim.projectionBadge}</span>
+          <span className="wb-badge-projection">报告要点</span>
           {claim.isHypothesis && <span className="wb-badge-hypothesis">假设 / 研究空白</span>}
         </div>
         <h4>{claim.sectionTitle}</h4>

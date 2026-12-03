@@ -67,7 +67,7 @@ export function ReportSourceChips({ report, sourceIds }: {
     {sourceIds.map((id, index) => {
       const source = Object.hasOwn(report.knownSources, id) ? report.knownSources[id] : undefined;
       const safeUrl = sanitizeHttpUrl(source?.url);
-      const label = source ? `${id} · ${source.title}` : `${id} · unresolved`;
+      const label = source ? `${id} · ${source.title}` : `${id} · 来源待核对`;
       const className = `wb-source-chip${source ? "" : " wb-source-chip-unresolved"}`;
       return safeUrl
         ? <a key={`${index}:${id}`} className={className} href={safeUrl} target="_blank" rel="noopener noreferrer">{label}</a>
@@ -79,7 +79,7 @@ export function ReportSourceChips({ report, sourceIds }: {
 export function ReportUnresolvedSourceNotice({ report }: { report: StructuredReportDocument }) {
   if (!report.unresolvedSourceIds.length) return null;
   return <aside className="wb-reader-archived" role="alert" data-selection-ignore="true">
-    <strong>未解析来源（unresolved）</strong>
+    <strong>来源待核对</strong>
     <p>以下编号未在报告的文献 / PR / 参考资料目录中登记：</p>
     <ul>{report.unresolvedSourceIds.map((id, index) => <li key={`${index}:${id}`}><code>{id}</code></li>)}</ul>
   </aside>;
