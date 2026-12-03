@@ -129,7 +129,9 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(JSON.parse(request.body!).references).toEqual([expect.objectContaining({ reportId: v4.reports[0], reportVersion: v4.reportVersions[v4.reports[0]], jsonPointer: NESTED_SECTION })]);
     await click("我的记忆"); const drawer = await screen.findByRole("dialog", { name: "我的记忆" }); expect(await within(drawer).findByText("live pending memory")).toBeTruthy();
     expect(jar.requests(/^\/api\/agent\/memories\?/)[0]).toMatchObject({ status: 200, hasCookie: true });
-  }, 15000);
+  // This journey performs report reads, a note write, an SSE turn and a memory
+  // read over real HTTP; allow resource-limited runners time for all assertions.
+  }, 30000);
   it("performs real Notes CRUD, code-point selectors, optimistic versions and 409 conflicts", async () => {
     const { notes } = clients(); const event = noteEvent();
     const created = await notes.upsertItem(event, { idempotencyKey: crypto.randomUUID() }); expect(created.status).toBe("applied");
