@@ -186,8 +186,14 @@ export default function AclGraphCardModal({
       <div className="acl-modal-body" ref={bodyRef}>
         {card.kind === "paper" ? <>
           <section className="acl-v2-section" aria-labelledby="acl-v2-problem">
-            <h3 id="acl-v2-problem">1. 研究问题</h3>
-            <FieldGrid fields={[["场景", card.problem.scenario], ["已有 Gap", card.problem.existingGap], ["影响", card.problem.impact]]} />
+            {"question" in card.problem ? <>
+              <h3 id="acl-v2-problem">1. 问题定义</h3>
+              <Prose text={card.problem.question} />
+              <FieldGrid fields={[["输入", card.problem.inputs], ["输出", card.problem.output], ["约束", card.problem.constraints]]} />
+            </> : <>
+              <h3 id="acl-v2-problem">1. 研究问题</h3>
+              <FieldGrid fields={[["场景", card.problem.scenario], ["已有 Gap", card.problem.existingGap], ["影响", card.problem.impact]]} />
+            </>}
           </section>
           <section className="acl-v2-section" aria-labelledby="acl-v2-method">
             <h3 id="acl-v2-method">2. 优化方法</h3>
