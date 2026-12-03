@@ -156,11 +156,7 @@ class SessionService:
         )
 
     def summary(self, owner, session_id):
-        return {
-            key: value
-            for key, value in self.runtime.session_detail(owner, session_id).items()
-            if key != "messages"
-        }
+        return self.runtime.session_detail(owner, session_id, include_messages=False)
 
     def rename(self, owner, session_id, title, epoch, session_hash):
         if (

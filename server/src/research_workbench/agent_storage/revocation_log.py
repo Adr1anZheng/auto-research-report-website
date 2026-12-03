@@ -1486,12 +1486,16 @@ def _control_snapshot_apply(db, spool, cursors, data, artifacts, *, layout=None,
     if "wb_runtime_meta" not in _tables(db):
         raise RevocationReplayError("schema_invalid")
     applied, already = 0, None
+    first = True
     while True:
         with ExitStack() as stack:
-            if layout is not None:
+            # The caller already validated this snapshot. Reopen only after a
+            # replay batch; the writer path below always takes a fresh snapshot.
+            if layout is not None and not first:
                 current, heads = stack.enter_context(_snapshot(layout))
             else:
                 current, heads = spool, cursors
+            first = False
             try:
                 saved = _applied(db, heads, current)
             except (RevocationIntegrityError, RecoveryRequiredError):

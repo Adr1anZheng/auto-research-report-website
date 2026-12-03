@@ -1740,6 +1740,10 @@ class AgentRuntimeService:
             raise fail("stream_conflict")
 
     async def wait_connected(self, state):
+        # Storage/replay checks below are synchronous, as are many local skills.
+        # Let the SSE task renew its fenced lease before the next checked step.
+        # Yield before authorization, never across a private/control transaction.
+        await asyncio.sleep(0)
         self.streams.refresh_execution_connection(state)
         while not state.allow_new_side_effects:
             if state.terminal or state.cancelled or state.cancel_event.is_set():
@@ -2505,7 +2509,7 @@ class AgentRuntimeService:
             finally:
                 self.tree_cache.close()
 
-    def session_detail(self, owner, session_id):
+    def session_detail(self, owner, session_id, *, include_messages=True):
         session = self.live_session(owner, session_id)
         if session["archived_at"] is not None:
             with closing_cold_records(
@@ -2514,15 +2518,23 @@ class AgentRuntimeService:
                 messages = [
                     record["row"] for record in records if record["table"] == "agent_messages"
                 ]
+                message_count = len(messages)
         else:
             with self.kb_store.connection(owner) as db:
-                messages = [
-                    dict(row)
-                    for row in db.execute(
-                        "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
-                        (session_id,),
-                    )
-                ]
+                if include_messages:
+                    messages = [
+                        dict(row)
+                        for row in db.execute(
+                            "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
+                            (session_id,),
+                        )
+                    ]
+                    message_count = len(messages)
+                else:
+                    message_count = db.execute(
+                        "SELECT count(*) FROM agent_messages WHERE session_id=?", (session_id,)
+                    ).fetchone()[0]
+                    messages = []
         with self.kb_store.connection(owner) as db:
             refs = [
                 row[0]
@@ -2535,6 +2547,10 @@ class AgentRuntimeService:
             self.journal.verify_sources(owner, refs)
         except AgentRuntimeError:
             session.update(title="", summary="", notepad_json="{}")
+        if not include_messages:
+            # Index DTOs expose only the checked session header and a count.
+            # Do not load/revalidate every message body just to discard it.
+            return session_payload(session, message_count)
         for message in messages:
             try:
                 with self.kb_store.connection(owner) as db:
