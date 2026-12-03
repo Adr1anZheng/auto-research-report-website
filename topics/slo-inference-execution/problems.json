@@ -417,7 +417,7 @@
         "ascendApplicability": "unverified",
         "ascendEvidence": "该 PR 位于 vLLM 上游，所列验证没有覆盖昇腾后端。",
         "summaryLine": "早期 vLLM 将两类 token 拼成扁平输入，注意力按阶段分段写回，未算完提示时不发布生成结果。",
-        "problem": "Prefill 中途已有历史 KV，Decode 每条请求的查询长度又很短。组批后两类行需要不同的索引和历史长度。",
+        "problem": "一轮中，长提示 A 只算其中一块，正在生成的 B 只算下一个 token。A 要区分已缓存的前缀和本次输入，B 要用自己的历史长度查 KV。旧 FlashAttention 后端用一个 is_prompt 标志为整批选择 Prefill 或 Decode，无法在同一次前向中分别按这两套索引处理 A 和 B。\n返回结果时还有一道独立的问题：旧引擎更新已计算 token 数后，直接处理这一轮的生成结果。A 若只完成中间块，此时应保留进度，等最后一块算完才交付首 token。",
         "optimization": "模型执行器传入两套注意力元数据。FlashAttention 后端用 Prefill 区间处理新查询、需要时读取已有 KV，用 Decode 区间处理生成行。引擎更新已计算 token 数，只有提示算完才处理该序列的输出。",
         "effectsAndLimits": {
           "resultSummary": "补丁增加分块与非分块比较、分布式等正确性用例。原 PR 没有给出对应的 TTFT、逐 token 间隔或容量对照。",
@@ -427,16 +427,16 @@
         "evidenceRefs": [
           {
             "refId": "E1",
-            "section": "FlashAttentionImpl.forward · 扁平布局及两个输出区间",
-            "sourceUrl": "https://github.com/vllm-project/vllm/blob/67b4221a61ace91a79aff507df0a95a01978300e/vllm/attention/backends/flash_attn.py#L105-L140",
-            "quoteExcerpt": "补丁摘要 · 同一前向复用批次，注意力使用各阶段的元数据与输出切片。",
+            "section": "FlashAttentionImpl.forward · 从整批选一路到分段执行",
+            "sourceUrl": "https://github.com/vllm-project/vllm/blob/67b4221a61ace91a79aff507df0a95a01978300e/vllm/attention/backends/flash_attn.py#L198-L265",
+            "quoteExcerpt": "补丁摘要 · 原来的 if is_prompt / else 为整批二选一。改动后按两段 token 数切分查询，各自读取 Prefill 或 Decode 元数据并写回相应输出区间。",
             "metrics": []
           },
           {
             "refId": "E2",
             "section": "LLMEngine._process_model_outputs",
             "sourceUrl": "https://github.com/vllm-project/vllm/blob/67b4221a61ace91a79aff507df0a95a01978300e/vllm/engine/llm_engine.py#L633-L642",
-            "quoteExcerpt": "源码复核 · 先按块长推进进度，到剩余未计算 token 为零才处理输出。",
+            "quoteExcerpt": "补丁摘要 · 以前推进进度后直接处理输出；现在先检查未计算的 token 数，只有降至零才处理该序列的生成结果。",
             "metrics": []
           },
           {
@@ -701,8 +701,8 @@
         "ascendEvidence": "实测使用 NVIDIA GPU。昇腾 #20242 使用 MC2 遮罩处理相似问题，两条实现路径不同。",
         "hardwareDependency": "4 张 GB200",
         "summaryLine": "把无效行直接标为无专家，省去单独改写专家编号的一次张量操作。",
-        "problem": "当图容量或数据并行对齐宽于真实批次时，有些行只用于凑齐形状。旧路径另行调用 torch.where 修改选中的专家编号。",
-        "optimization": "Top-K CUDA 内核读取 is_padding，把填充行的专家编号写成 −1。支持该标记的分派和专家内核跳过这些行。此提交也把 VLLM_MOE_SKIP_PADDING 默认值改为开启。",
+        "problem": "图重放或数据并行对齐会在真实 token 后补占位行。旧版本默认关闭跳过填充的开关，占位行可能像真实行一样被路由给专家。打开开关且执行器提供填充掩码时，旧路径已经能跳过它们，但要先做 Top-K，再调用 torch.where 读一遍选出的专家编号，把占位行改成 −1，供后续分派使用。这里多了一次张量读写。",
+        "optimization": "让 Top-K 内核读 is_padding，在首次写出专家编号时就把占位行标为 −1，从而省去后续的 torch.where。这个提交也把 VLLM_MOE_SKIP_PADDING 改为默认开启；后端需识别 −1 才能在分派和专家计算中跳过占位行。",
         "effectsAndLimits": {
           "resultSummary": "DeepEP V2、并发 64 的输出吞吐从 4273.25 增到 4462.10 token/s（+4.42%）。同为并发 128，AllGather/ReduceScatter 仅从 8126.78 增到 8132.84（+0.07%）。",
           "experimentalConditions": "作者使用 DeepSeek-V4-Flash、4 张 GB200、Sonnet、输入/输出 512/512，对比基线与开启跳过填充的结果，覆盖不同通信后端和并发 8–128。",
@@ -730,6 +730,13 @@
             "section": "版本 · v0.27.0 包含合入提交",
             "sourceUrl": "https://github.com/vllm-project/vllm/compare/85f638a2b8f9838275b911c44fb0c2abdf604476...v0.27.0",
             "quoteExcerpt": "自行核查 · GitHub 比较显示该标签包含合入提交。",
+            "metrics": []
+          },
+          {
+            "refId": "E4",
+            "section": "改动前 · _prepare 中独立改写 Top-K 结果",
+            "sourceUrl": "https://github.com/vllm-project/vllm/blob/08e50675615fc0b3e4e458645d8dd16cefb371bd/vllm/model_executor/layers/fused_moe/modular_kernel.py#L1144-L1161",
+            "quoteExcerpt": "源码摘要 · 旧版本仅在跳过填充开关开启且取得 is_padding 后调用 torch.where。PR 表格给出服务吞吐，未单独测量这次改写的耗时。",
             "metrics": []
           }
         ]
@@ -792,9 +799,9 @@
           ]
         },
         "effectsAndLimits": {
-          "performanceSummary": "作者图 8 比较不同 Flash Decoding 块大小下的 TBT。§6 报告整个系统相对所选基线的 token goodput 提升 1.4–6.3 倍。",
-          "experimentalConditions": "图 8 横轴为块大小 32–512。服务评测使用 16 张 A100，涵盖 Llama-3.1-8B、Qwen2.5-14B 等模型、聊天与多阶段工作负载，每组在线运行至少一小时且超过一万个请求。",
-          "limitations": "论文 §3 对按时流式 token、按时整答和多阶段任务分别计分。整系统提升还包含调度、长度预测及依赖估计，不能单独归因于组批。",
+          "performanceSummary": "图 11 的一小时在线实验按模型分别画出每秒达标 token 数。作者在 §6.2 报告，JITServe 达到 LTR 的 1.3–1.7 倍、Autellix 的 5.3–6.1 倍。LTR 优先服务预测输出较短的请求；Autellix 按程序已经获得的服务量排序。这两个区间分别对应各自的基线。",
+          "experimentalConditions": "服务实验使用 16 张 A100，图 11 覆盖 Llama-3.1-8B、Qwen2.5-14B、Llama-70B 和 Qwen3-30B-A3B，采用按集群规模缩放的真实到达轨迹。§6.1 的默认组合含流式、整答限时和多阶段三类请求；每轮超过一万个请求，结果取五次独立运行的平均。图 8 是另一组测量，只比较 Flash Decoding 块大小 32–512 时的 TBT。\n流式回答：逐个数输出 token。每个 token 都有一个从请求开始算起的目标时刻，即首 token 时限加上此前各个目标间隔。该 token 按时到达就计 1，迟到就计 0；后面的 token 仍按各自的时刻判断。\n整答限时（例如工具调用）：整条请求在截止时间内完成，就计入全部输入和输出 token；到期仍未完成，整条计 0。\n多阶段任务：看最后一次生成是否在端到端截止时间内完成。按时则计入所有子请求的 token 总数；到期仍未完成，整个任务计 0，即使前几步已经交付。",
+          "limitations": "图 11 的 token goodput 是计入的 token 总数除以统计时长。请求级达标率则是达标请求数除以总请求数，每条请求权重相同。例如同一秒内只有两条整答任务，分别有 100 和 1000 个输入加输出 token。若仅一条按时，达标率都是 50%；短任务按时计 100 token/s，长任务按时则计 1000 token/s。图 11 的系统结果还包含剩余长度预测、调度与依赖估计，不能单独归因于组批。",
           "engineeringApplicability": "作者在 vLLM 上实现了原型。专题核对图表与算法，未复现内核或服务实验。"
         },
         "evidenceRefs": [
@@ -807,12 +814,19 @@
           },
           {
             "refId": "E2",
-            "section": "§3 计分口径，§6.1–6.2 图 11",
+            "section": "§6.1–6.2 图 11 · 每秒达标 token 数",
             "sourceUrl": "https://www.usenix.org/system/files/nsdi26-zhang-wei.pdf#page=11",
-            "quoteExcerpt": "原文摘要 · 流式、整答和多阶段任务使用不同的成功条件；图 11 的统计对象是系统交付的有效 token。",
+            "quoteExcerpt": "作者报告 · 同一小时在线部署对比中，论文分别列出 LTR、Autellix 两种基线的 token goodput 倍率；图 12 另以达标请求数计量。",
             "metrics": [
-              "1.4–6.3 倍为作者跨对照报告的服务 goodput。"
+              "图 11：JITServe / LTR 为 1.3–1.7，JITServe / Autellix 为 5.3–6.1。"
             ]
+          },
+          {
+            "refId": "E3",
+            "section": "§3 Design Space · 三种任务的计分单位",
+            "sourceUrl": "https://www.usenix.org/system/files/nsdi26-zhang-wei.pdf#page=5",
+            "quoteExcerpt": "原文摘要 · 流式按 token 的累计目标时刻判断；整答按请求截止时间判断；多阶段按最后一次生成的端到端截止时间判断。后两类未赶上时限时整体计零。",
+            "metrics": []
           }
         ]
       },
@@ -1200,9 +1214,9 @@
           ]
         },
         "effectsAndLimits": {
-          "performanceSummary": "§6.3 图 8 在 tree-of-thought 负载改变命中率并同时观察首 token、总延迟、批宽和吞吐。§6 报告的整系统最高 6.4 倍还包含其他优化。",
-          "experimentalConditions": "结构化推理程序具有重复前缀，作者另对消融、线上多模态流量做了检查。",
-          "limitations": "冷请求或不同 token 前缀不能获得这段复用。更高命中率还会改变可组成的批宽，单看吞吐难以分离两者贡献。",
+          "performanceSummary": "图 8(a)(b) 在同一套 SGLang 上运行 Tree-of-Thought，比较放弃部分已匹配前缀与实际复用更多前缀两种条件。命中率升高时，能同时执行的批宽增大，每秒处理的 token 增多，首 token 和总延迟都下降。图 8(c) 另比较关闭缓存（No Cache）和打开全部优化（Full Optimization）等配置，纵轴是归一化吞吐。",
+          "experimentalConditions": "Tree-of-Thought 用树搜索求解 GSM-8K 问题。作者在运行时让一部分已经匹配的 token 不复用，得到不同命中率。图 8(a) 的吞吐单位为 token/s；§6.2 图 5 的跨系统测试则统计每秒完成的程序实例数（programs/s）。",
+          "limitations": "更多命中同时节省 Prefill 重算和 KV 空间，后者还会改变批宽。整系统对照还包含程序内并行和约束解码等优化，不能把整系统吞吐的变化全部归给前缀树。不同 token 前缀或冷缓存没有这部分复用。",
           "engineeringApplicability": "应成对记录前缀 token 命中长度、实际计算量、以及缓存驱逐。"
         },
         "evidenceRefs": [
@@ -1215,9 +1229,9 @@
           },
           {
             "refId": "E2",
-            "section": "§6.3 图 8",
+            "section": "§6.3 图 8(a–c) · 同一系统的命中率与组件消融",
             "sourceUrl": "https://proceedings.neurips.cc/paper_files/paper/2024/file/724be4472168f31ba1c9ac630f15dec8-Paper-Conference.pdf#page=9",
-            "quoteExcerpt": "原文摘要 · 在同类任务上比较缓存消融与不同命中条件。",
+            "quoteExcerpt": "原文摘要 · (a)(b) 在树搜索任务中部分禁用已匹配 token，观察批宽、token/s 和延迟。(c) 分别关闭缓存、替换树结构或改变调度等，比较各配置的归一化吞吐。",
             "metrics": []
           }
         ]
