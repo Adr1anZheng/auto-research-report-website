@@ -263,14 +263,14 @@ class EventJournal:
                 or db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
             ):
                 continue
-            message = self.history_message(db, key)
-            session = self.kb_store._session(db, message["session_id"])
+            self.history_message(db, key)
+            # Identity revocation must not add a study restriction to global
+            # memories. Their evidence parents retain the existing source scopes.
             self.kb_store.upsert_kb_source(
                 owner,
                 key.partition(":")[2],
                 source_key=key,
                 source_type="history",
-                study_id=session["study_id"],
                 now=self.clock(),
             )
 

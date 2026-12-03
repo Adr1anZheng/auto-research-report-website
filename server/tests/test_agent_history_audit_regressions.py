@@ -218,6 +218,53 @@ def test_memory_confirmation_and_reading_inherit_history_revocation(env, mode, k
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_history_identity_preserves_global_memory_evidence_scope(env, with_evidence):
+    async def scenario():
+        runtime = harness.service(env)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        refs = ()
+        if with_evidence:
+            env.kb.upsert_kb_source(
+                OWNER,
+                "private-evidence",
+                source_key="document:private-evidence",
+                source_type="document",
+                study_id=env.studies[OWNER],
+            )
+            refs = ("document:private-evidence",)
+        original.seed(env, session, answer="memory basis", refs=refs)
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE agent_sessions SET memory_mode='auto_commit_with_undo',consent_version='consent-v1' WHERE session_id=?",
+                (session,),
+            )
+        context, _ = harness.context_for(env, runtime, session=session)
+        original.history(runtime, context)
+        runtime._memories(context.state, ["global preference"])
+        with env.kb.connection(OWNER) as db:
+            memory = db.execute("SELECT memory_id FROM agent_memories").fetchone()[0]
+        other_study = str(uuid4())
+        with env.control.transaction() as db:
+            db.execute(
+                "INSERT INTO wb_research_studies VALUES(?,?,?,?,?,?,1)",
+                (other_study, OWNER, "Other study", "", env.clock(), env.clock()),
+            )
+        target = env.kb.create_session(OWNER, study_id=other_study)
+        env.control.upsert_project_settings(OWNER, other_study, use_global_memory=True)
+        if with_evidence:
+            with pytest.raises(harness.AgentRuntimeError):
+                runtime.journal.verify_sources(OWNER, (f"memory:{memory}",), session_id=target)
+        else:
+            verified, _ = runtime.journal.verify_sources(
+                OWNER, (f"memory:{memory}",), session_id=target
+            )
+            assert f"memory:{memory}" in verified
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_revoke_after_producer_scheduling_is_provably_unsent(env, monkeypatch):
     async def scenario():
         runtime = harness.service(env)
