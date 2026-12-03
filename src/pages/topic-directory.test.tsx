@@ -30,8 +30,10 @@ describe("technical topic directory", () => {
       "/topics/inference-diagnosis?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
+      "/topics/pipeline-reordering?view=analysis",
     ];
-    expect(cards).toHaveLength(index.topics.length);
+    expect(cards).toHaveLength(index.topics.length + 1);
+    expect(cards.join("")).not.toContain("/topics/kv-cache");
     for (const path of paths) {
       const card = cards.find(html => html.includes('href="' + path + '"'));
       expect(card).toBeDefined();
