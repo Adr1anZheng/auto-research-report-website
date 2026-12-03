@@ -6,7 +6,7 @@ export type AclGraphBadgeTone = "green" | "blue" | "orange" | "indigo" | "gold" 
 export type AclGraphBadgeSpec = { label: string; tone: AclGraphBadgeTone };
 export type AclGraphVenueTier = "ccf_a" | "top_venue" | "peer_reviewed" | "preprint" | "unknown";
 export type AclGraphPublicationStatus = "accepted" | "preprint";
-export type AclGraphReadDepth = "fulltext" | "abstract_only";
+export type AclGraphReadDepth = "fulltext" | "sections" | "abstract_only";
 export type AclGraphVllmStatus = "merged_core" | "merged_recent" | "open_pr" | "rfc_or_draft" | "paper_prototype" | "not_verified_in_vllm";
 export type AclGraphAscendApplicability = "ascend_native" | "ascend_pr_available" | "portable_framework" | "cuda_specific_needs_port" | "unverified";
 export type AclGraphPrState = "open" | "merged" | "closed";
@@ -95,6 +95,7 @@ export const ASCEND_APPLICABILITY_BADGES: Readonly<Record<AclGraphAscendApplicab
 };
 export const READ_DEPTH_BADGES: Readonly<Record<AclGraphReadDepth, AclGraphBadgeSpec>> = {
   fulltext: { label: "全文精读", tone: "green" },
+  sections: { label: "正文重点核读", tone: "blue" },
   abstract_only: { label: "基于摘要", tone: "gray" },
 };
 export const VENUE_TIER_LABELS: Readonly<Record<AclGraphVenueTier, string | null>> = {

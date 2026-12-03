@@ -20,6 +20,17 @@ from time import monotonic, sleep, time
 from uuid import UUID, uuid4
 
 from ..runtime import open_private_directory
+from .note_sync import (
+    EXPIRY_MIGRATION,
+    EXPORT_READ_INDEXES,
+    MAX_NOTE_VERSION,
+    install_expiry_tracking,
+    install_export_sequence,
+    install_repair_tracking,
+    item_key,
+    migrate_before_redaction,
+)
+from .note_targets import sanitize_report_target
 
 MAX_RETAINED_SUMMARY_CHARS = 1200
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -442,10 +453,16 @@ def _source_key(db, identity):
 def _source_ancestors(db, source_keys):
     result = set()
     for key in source_keys:
+        # Keep the discovered frontier outermost: reordering this join can walk
+        # every source edge instead of seeking (target_type, target_id).
         result.update(
             r[0]
             for r in db.execute(
-                _SOURCE_LINEAGE + " SELECT ancestor_key FROM source_lineage WHERE source_key=?",
+                """WITH RECURSIVE ancestors(source_key) AS (
+                 SELECT source_key FROM kb_sources WHERE source_key=?
+                 UNION SELECT r.source_id FROM ancestors a CROSS JOIN agent_source_refs r
+                 ON r.target_type='source' AND r.target_id=a.source_key
+                ) SELECT source_key FROM ancestors""",
                 (key,),
             )
         )
@@ -456,7 +473,11 @@ def _derived_sources(db, source_key):
     return {
         r[0]
         for r in db.execute(
-            _SOURCE_LINEAGE + " SELECT source_key FROM source_lineage WHERE ancestor_key=?",
+            """WITH RECURSIVE derived(source_key) AS (
+             SELECT source_key FROM kb_sources WHERE source_key=?
+             UNION SELECT r.target_id FROM derived d JOIN agent_source_refs r
+             ON r.source_id=d.source_key AND r.target_type='source'
+            ) SELECT source_key FROM derived""",
             (source_key,),
         )
     }
@@ -592,23 +613,66 @@ class UserKBConnectionPool:
                     }
                     - existing_sidecars,
                 )
-                db.execute("BEGIN IMMEDIATE")
-                try:
-                    exists = db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_kb_meta'"
-                    ).fetchone()
-                    if exists:
+                exists = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_kb_meta'"
+                ).fetchone()
+                migrations = (
+                    "@notes-v1:migration:wire-fts-v2",
+                    "@notes-v1:migration:repair-tracking-v1",
+                    EXPIRY_MIGRATION,
+                )
+                if exists:
+                    _check_owner(db, owner)
+                initialized = (
+                    exists
+                    and db.execute(
+                        "SELECT count(*) FROM note_sync_cursors WHERE source_app IN (?,?,?)",
+                        migrations,
+                    ).fetchone()[0]
+                    == len(migrations)
+                    and db.execute(
+                        "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ("
+                        + ",".join("?" for _ in EXPORT_READ_INDEXES)
+                        + ")",
+                        EXPORT_READ_INDEXES,
+                    ).fetchone()[0]
+                    == len(EXPORT_READ_INDEXES)
+                )
+                # Reopening an initialized owner is a read, including while
+                # another pool/process holds a reserved WAL writer lock.
+                if not initialized:
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
+                        if not db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_kb_meta'"
+                        ).fetchone():
+                            _execute_schema(db)
+                            db.execute(
+                                "INSERT INTO agent_kb_meta(singleton,owner_user_id,schema_version,kb_generation) VALUES(1,?,1,1)",
+                                (owner,),
+                            )
                         _check_owner(db, owner)
-                    else:
-                        _execute_schema(db)
-                        db.execute(
-                            "INSERT INTO agent_kb_meta(singleton,owner_user_id,schema_version,kb_generation) VALUES(1,?,1,1)",
-                            (owner,),
-                        )
-                    db.commit()
-                except BaseException:
-                    db.rollback()
-                    raise
+                        # Old writers briefly indexed wire bodies before clearing
+                        # search_text. Visible rows cannot reveal those FTS segments.
+                        migration = migrations[0]
+                        if not db.execute(
+                            "SELECT 1 FROM note_sync_cursors WHERE source_app=?", (migration,)
+                        ).fetchone():
+                            db.execute(
+                                "UPDATE kb_nodes SET search_text='' WHERE kind='notes_wire_metadata'"
+                            )
+                            _rebuild_fts(db)
+                            db.execute(
+                                "INSERT INTO note_sync_cursors VALUES(?,?,?)",
+                                (migration, "true", 0),
+                            )
+                        install_repair_tracking(db)
+                        install_expiry_tracking(db)
+                        install_export_sequence(db)
+                        db.commit()
+                    except BaseException:
+                        db.rollback()
+                        raise
                 _check_kb_inode(directory, identity)
                 _sidecars(
                     directory,
@@ -1027,7 +1091,7 @@ class UserKBStore:
                 retention_class,
                 title,
                 body,
-                build_search_text(title + " " + body),
+                "" if kind == "notes_wire_metadata" else build_search_text(title + " " + body),
                 study_id if study_id is not None else source["study_id"],
                 session_id,
                 memory_id,
@@ -1393,6 +1457,9 @@ class UserKBStore:
         return memory_id
 
     def _undo_memory(self, db, memory_id, now):
+        db.execute(
+            "DELETE FROM note_sync_cursors WHERE source_app=?", (f"@memory-v1:meta:{memory_id}",)
+        )
         self._delete_nodes(
             db,
             [
@@ -1438,6 +1505,72 @@ class UserKBStore:
                 raise ValueError("memory not found")
             self._undo_memory(db, memory_id, self._now(now))
             self._bump(db, generation=True)
+
+    @staticmethod
+    def _redact_note_metadata(db, note_id, now, *, report_id=None):
+        """Migrate original semantics before erasure; synchronize the repair target."""
+        note = db.execute("SELECT * FROM highlight_notes WHERE note_id=?", (note_id,)).fetchone()
+        if note is None:
+            return False
+        identity = item_key(note["source_app"], note["external_note_id"])
+        saved = db.execute(
+            "SELECT cursor FROM note_sync_cursors WHERE source_app=?", (identity,)
+        ).fetchone()
+        record = json.loads(saved[0]) if saved else None
+        reports = {note["report_id"]} - {None}
+        for key in _source_ancestors(db, [note["source_id"]]):
+            source = db.execute(
+                "SELECT source_id FROM kb_sources WHERE source_key=? AND source_type='report'",
+                (key,),
+            ).fetchone()
+            if source:
+                reports.add(source[0])
+        preferred = record.get("reportId") if record else None
+        canonical = (
+            preferred
+            if preferred in reports
+            else report_id
+            if report_id in reports
+            else next(iter(sorted(reports)), None)
+        )
+        content_changed = bool(reports and note["highlight_text"])
+        physical_changed = False
+        for row in db.execute(
+            "SELECT node_id,body,search_text FROM kb_nodes WHERE note_id=? AND kind='notes_wire_metadata'",
+            (note_id,),
+        ).fetchall():
+            wire = json.loads(row["body"])
+            migrate_before_redaction(db, note, wire, record)
+            before = dict(wire)
+            if "target" in wire:
+                wire["target"] = sanitize_report_target(wire["target"], report_id=canonical)
+                if canonical is not None:
+                    wire["target"]["reportId"] = canonical
+            wire.pop("highlightText", None)
+            content_changed |= before != wire
+            body = _json(wire)
+            if body != row["body"] or row["search_text"]:
+                db.execute(
+                    "UPDATE kb_nodes SET body=?,search_text='',updated_at=? WHERE node_id=?",
+                    (body, now, row["node_id"]),
+                )
+                physical_changed = True
+        if physical_changed:
+            _rebuild_fts(db)
+        if record:
+            if canonical is not None and record.get("reportId") != canonical:
+                record["reportId"] = canonical
+                content_changed = True
+            if content_changed:
+                # The service will publish this mandatory erasure at a fresh
+                # checkpoint, even if retention ran before the first retry.
+                record["archivalRedactionPending"] = True
+            body = _json(record)
+            if body != saved[0]:
+                db.execute(
+                    "UPDATE note_sync_cursors SET cursor=? WHERE source_app=?", (body, identity)
+                )
+        return content_changed
 
     @staticmethod
     def _note_tombstone_id(source_app, external_note_id):
@@ -1607,6 +1740,7 @@ class UserKBStore:
         version,
         idempotency_key=None,
         now=None,
+        retention_delete=False,
     ):
         _version(version)
         if (source_app is None) != (external_note_id is None):
@@ -1665,7 +1799,8 @@ class UserKBStore:
                     return self._note_result(
                         db, idempotency_key, digest, "duplicate", note_id, version, now
                     )
-                raise VersionConflictError("delete must advance version")
+                if not (retention_delete and version == MAX_NOTE_VERSION):
+                    raise VersionConflictError("delete must advance version")
             db.execute(
                 "INSERT INTO kb_tombstones VALUES('note',?,?,1,?) ON CONFLICT(source_type,source_id) DO UPDATE SET version=max(version,excluded.version),permanently_blocked=1",
                 (tombstone_id, version, now),

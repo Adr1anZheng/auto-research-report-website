@@ -422,6 +422,12 @@ test("real current site corpus retains the known PR sources and prerequisite wit
   assert.equal(counts.totalUniquePRs, built.works.works.length);
   assert.equal(counts.totalObservations, built.works.works.reduce((sum, work) => sum + work.observations.length, 0));
   const works = new Map(built.works.works.map(work => [work.workId, work]));
+  for (const number of [54136, 55809, 70837, 63096]) {
+    const work = works.get("github:vllm-project/vllm#" + number);
+    assert.ok(work.observations.some(row => row.topicId === "inference-diagnosis"
+      && row.href.includes("/topics/inference-diagnosis?view=analysis")
+      && row.href.includes("card=pr-" + number)));
+  }
   const dependency = works.get("github:vllm-project/vllm#65102");
   const source = dependency.observations.find(row => row.day === "2026-11-02" && row.entryNumber === "V17" && row.role === "daily_reference");
   assert.equal(source.mainWorkId, "github:vllm-project/vllm#65103");

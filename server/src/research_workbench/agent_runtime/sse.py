@@ -23,6 +23,8 @@ from starlette.responses import Response
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
+    "state_conflict": "The requested state transition is unavailable.",
+    "version_conflict": "The source version has changed.",
     "unauthenticated": "Authentication is required.",
     "authz_stale": "Please authenticate again.",
     "forbidden": "This operation is not permitted.",
@@ -39,6 +41,8 @@ SAFE_ERROR_MESSAGES = {
 }
 ERROR_STATUS = dict(
     invalid_request=400,
+    state_conflict=409,
+    version_conflict=409,
     unauthenticated=401,
     authz_stale=401,
     forbidden=403,
@@ -224,6 +228,13 @@ class EventJournal:
 
     def update_metadata(self, owner, turn_id, **values):
         with self.kb_store.transaction(owner) as db:
+            # Liveness and insertion share the private writer lock. A disconnect
+            # may have read the turn before another process committed deletion.
+            if not db.execute(
+                "SELECT 1 FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='turn' AND k.source_id=t.turn_id AND k.permanently_blocked=1) AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.source_type='session' AND k.source_id=s.session_id AND k.permanently_blocked=1)",
+                (turn_id,),
+            ).fetchone():
+                return {}
             meta = self.metadata(db, turn_id) | values
             db.execute(
                 "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,output_json,created_at) "
@@ -437,7 +448,8 @@ class EventJournal:
         validate_event(event_type, payload)
         with self.kb_store.transaction(owner) as db:
             row = db.execute(
-                "SELECT state,session_id FROM agent_turns WHERE turn_id=?", (turn_id,)
+                "SELECT t.state,t.session_id FROM agent_turns t JOIN agent_sessions s ON s.session_id=t.session_id WHERE t.turn_id=? AND s.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM kb_tombstones k WHERE k.permanently_blocked=1 AND ((k.source_type='session' AND k.source_id=s.session_id) OR (k.source_type='turn' AND k.source_id=t.turn_id)))",
+                (turn_id,),
             ).fetchone()
             if row is None:
                 raise fail("not_found")
@@ -657,6 +669,7 @@ class TurnRuntimeState:
     source_ids: set[str] = field(default_factory=set)
     excerpt_source_ids: set[str] = field(default_factory=set)
     retained_source_ids: set[str] = field(default_factory=set)
+    references: list[dict] = field(default_factory=list)
 
 
 class StreamHandle(NamedTuple):
@@ -952,6 +965,48 @@ class StreamCoordinator:
                 authz_version=state.authz_version,
                 lease_seconds=self.lease_seconds,
             )
+            # Deletion on another worker can commit after the initial session read
+            # and before lease acquisition. Serialize this final private write with
+            # erasure, and remove only our own lease if the session has gone away.
+            try:
+                with service.kb_store.transaction(state.owner_user_id):
+                    session = service.live_session(state.owner_user_id, state.session_id)
+                    if session["archived_at"] is not None:
+                        raise fail("stream_resume_unavailable")
+                    service.journal.update_metadata(
+                        state.owner_user_id,
+                        state.turn_id,
+                        fence=lease["fence"],
+                        disconnectDeadline=None,
+                    )
+            except BaseException as exc:
+                if isinstance(exc, AgentRuntimeError) and exc.code == "not_found":
+                    state.terminal = state.cancelled = True
+                    state.allow_new_side_effects = False
+                    state.cancel_event.set()
+                    state.thread_cancel_event.set()
+                    state.revoked_event.set()
+                    state.superseded_event.set()
+                    state.connected.set()
+                    for task in (state.task, state.monitor, state.watcher):
+                        if (
+                            task is not None
+                            and task is not asyncio.current_task()
+                            and not task.done()
+                        ):
+                            task.cancel()
+                with service.control_store.transaction() as control:
+                    deleted = isinstance(exc, AgentRuntimeError) and exc.code == "not_found"
+                    control.execute(
+                        (
+                            "DELETE FROM wb_agent_stream_leases"
+                            if deleted
+                            else "UPDATE wb_agent_stream_leases SET lease_until=0"
+                        )
+                        + " WHERE turn_id=? AND connection_id=? AND fence=?",
+                        (state.turn_id, connection_id, lease["fence"]),
+                    )
+                raise
             # Expired leases are retained as durable fence high-water marks.
             fence = lease["fence"]
             state.superseded_event.set()
@@ -963,9 +1018,6 @@ class StreamCoordinator:
             state.disconnect_monotonic_deadline = None
             state.allow_new_side_effects = not state.terminal and not state.cancelled
             state.connected.set()
-            service.journal.update_metadata(
-                state.owner_user_id, state.turn_id, fence=fence, disconnectDeadline=None
-            )
             if not state.terminal:
                 service.start_turn(state)
             return StreamHandle(

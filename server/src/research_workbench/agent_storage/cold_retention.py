@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from .note_sync import MAX_NOTE_VERSION
 from .user_kb_store import (
     MAX_RETAINED_SUMMARY_CHARS,
     SourceDeletedError,
@@ -180,10 +181,12 @@ def _scrub_hot(kb_store, db, report_id, now, *, deleted):
             kb_store.delete_highlight_note(
                 db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0],
                 note["note_id"],
-                version=note["version"] + int(note["deleted_at"] is None),
+                version=min(note["version"] + int(note["deleted_at"] is None), MAX_NOTE_VERSION),
+                retention_delete=True,
                 now=now,
             )
         else:
+            kb_store._redact_note_metadata(db, note["note_id"], now)
             db.execute(
                 "UPDATE highlight_notes SET highlight_text='',source_archived=1,updated_at=? WHERE note_id=?",
                 (now, note["note_id"]),
@@ -260,7 +263,15 @@ def apply_report_cold_archive(kb_store, owner_user_id, report_id, *, now=None):
             # Never reuse the old search_text; its producer may have included excerpts.
             db.execute(
                 "UPDATE kb_nodes SET title=?,body=?,search_text=?,updated_at=? WHERE node_id=?",
-                (title, body, build_search_text(title + " " + body), now, node_id),
+                (
+                    title,
+                    body,
+                    ""
+                    if node["kind"] == "notes_wire_metadata"
+                    else build_search_text(title + " " + body),
+                    now,
+                    node_id,
+                ),
             )
         _scrub_hot(kb_store, db, report_id, now, deleted=False)
         _rebuild_fts(db)

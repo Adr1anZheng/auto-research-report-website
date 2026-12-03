@@ -261,9 +261,13 @@ export default function KvQuantizationTopic({ topic }: { topic: Topic }) {
     }))}
   >
     {section === "guide" ? <KvQuantizationGuide /> : <AclGraphAnalysis problems={kvQuantizationProblems} copy={{
+      eyebrow: "",
       title: "量化如何改变缓存、计算和服务表现？",
       scope: "聚焦推理中历史 K/V 的低精度表示与消费。论文和 PR 分别提供算法、实现和服务证据，结论以各自的模型、后端、硬件和负载为准。",
-      progressLinks: ProgressLinks,
-    }} />}
+      background: "背景与场景",
+      progress: "现有工作与进展",
+      opportunity: "研究机会",
+      showStepTags: false,
+    }} renderProgressLinks={ProgressLinks} />}
   </TopicDetailLayout>;
 }
