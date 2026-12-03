@@ -78,7 +78,7 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
       : fileFormats.length ? <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={job.userReadableUntil ?? job.reportExpiresAt} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} />
       : <Notice>{pending(job) ? generationWait : job.status === "failed" ? "本次生成失败，请返回本研究查看重试操作。" : "尚无可用报告文件，请刷新记录或联系管理员。"}</Notice>}
     </>}
-    <details className="wb-report-tools"><summary>报告信息</summary><section className="wb-report-details" aria-label="报告信息"><h3>{job.query}</h3><dl className="wb-metadata"><div><dt>资料检索范围</dt><dd>本次选择：最近 {job.days} 天
+    <details className="wb-report-tools"><summary>报告信息</summary><section className="wb-report-details" aria-label="报告信息"><p>{job.query}</p><dl className="wb-metadata"><div><dt>资料检索范围</dt><dd>本次选择：最近 {job.days} 天
       {coverage && (coverage.startDate || coverage.endDate) ? <span className="wb-report-range">报告记录：{coverage.startDate ? <time dateTime={coverage.startDate}>{coverage.startDate}</time> : "开始日期未提供"} 至 {coverage.endDate ? <time dateTime={coverage.endDate}>{coverage.endDate}</time> : "结束日期未提供"}（北京时间）</span>
         : <span className="wb-report-range">目录未提供实际起止日期。</span>}</dd></div>
     {job.createdAt && <div><dt>提交时刻</dt><dd>{dateText(job.createdAt)}</dd></div>}<div><dt>{job.status === "complete" ? "生成时刻" : "结束时刻"}</dt><dd>{dateText(job.completedAt)}</dd></div>

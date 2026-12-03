@@ -598,7 +598,7 @@ describe("compact report cards and factual quality", () => {
     hook = (path) => path.endsWith("/report.json") ? Promise.reject(new TypeError("private raw transport")) : undefined;
     show("/research?study=s1&job=j1"); await screen.findByTitle("当前报告预览");
     expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.json"))).toHaveLength(0); expect(screen.getByText("目录未提供实际起止日期。")).toBeTruthy();
-    fireEvent.click(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })); await screen.findByRole("button", { name: "重新读取报告" });
+    fireEvent.click(within(screen.getByRole("complementary", { name: "报告阅读" })).getByRole("button", { name: "下载 JSON" })); await screen.findByRole("button", { name: "重试下载 JSON" });
     expect(screen.getByTitle("当前报告预览")).toBeTruthy(); expect(fetcher.mock.calls.filter(([path]) => path.endsWith("/report.html"))).toHaveLength(1);
     expect(document.body.textContent).not.toContain("private raw transport");
   });

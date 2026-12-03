@@ -86,7 +86,7 @@ export default function WorkbenchAgentSessionList(props: WorkbenchAgentSessionLi
     </WorkbenchAgentDialog>}
     {removing && <WorkbenchAgentDialog title="确认删除" alert onClose={() => setRemoving(null)}>
       <p>删除{removing.kind === "session" ? "对话" : "项目"}「{removing.title}」？</p>
-      {removing.kind === "session" ? <p className="wb-agent-meta">将删除这段对话的消息。报告会保留。此操作不可恢复。</p> : <ul className="wb-agent-meta"><li>删除项目中的所有对话与消息。</li><li>撤销并删除本项目的在线与已归档报告，之后不能再读取。</li><li>依赖这些资料的摘录、引用与记忆将不可再用于回答；自行填写的笔记按现有保留规则处理。</li><li>此操作不可恢复，请先保存需要的报告。</li></ul>}
+      {removing.kind === "session" ? <p className="wb-agent-meta">将删除这段对话的消息。报告会保留。此操作不可恢复。</p> : <ul className="wb-agent-meta"><li>移除本项目，项目下的所有对话将无法再访问。</li><li>撤销本项目在线与已归档报告的读取，后台会继续删除文件。</li><li>依赖原文的摘录、引用与记忆将失效；自行填写的笔记按现有保留规则处理。</li><li>此操作不可恢复，请先保存需要的报告。</li></ul>}
       <div className="wb-agent-dialog-actions"><button autoFocus onClick={() => setRemoving(null)}>取消删除</button><button className="wb-agent-danger" disabled={writeDisabled} onClick={() => {
         const operation = removing.kind === "session" ? props.onDeleteSession : props.onDeleteProject;
         void operation(removing.id).then(() => setRemoving(null));
