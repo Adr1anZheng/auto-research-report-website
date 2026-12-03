@@ -8,6 +8,7 @@ high-water mark even when retention or source deletion removes journal rows.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import re
@@ -243,7 +244,56 @@ class EventJournal:
             )
             return meta
 
-    def source_closure(self, db, source_ids):
+    def history_ref(self, db, message):
+        """Bind an identity to this owner's immutable message snapshot, never its text."""
+        version = hashlib.sha256(
+            json_line(
+                {k: message[k] for k in ("body", "role", "created_at", "source_refs_json")}
+            ).encode()
+        ).hexdigest()
+        return "history:" + json_line(
+            [
+                db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0],
+                message["session_id"],
+                message["turn_id"],
+                message["message_id"],
+                version,
+            ]
+        )
+
+    def history_message(self, db, key):
+        try:
+            identity = json.loads(key.removeprefix("history:"))
+            if (
+                not isinstance(identity, list)
+                or len(identity) != 5
+                or any(not isinstance(part, str) or not part for part in identity)
+            ):
+                raise ValueError("invalid history identity")
+            owner, session_id, turn_id, message_id, _ = identity
+            if owner != db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0]:
+                raise ValueError("foreign history owner")
+            self.kb_store._session(db, session_id)
+            row = db.execute(
+                "SELECT m.* FROM agent_messages m JOIN agent_turns t ON t.turn_id=m.turn_id "
+                "AND t.session_id=m.session_id WHERE m.message_id=? AND m.session_id=? "
+                "AND m.turn_id=? AND (m.role='user' OR (m.role='assistant' AND t.state='completed'))",
+                (message_id, session_id, turn_id),
+            ).fetchone()
+            if row is None or not row["body"] or self.history_ref(db, row) != key:
+                raise ValueError("changed history message")
+            if db.execute(
+                "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND "
+                "((source_type='turn' AND source_id=?) OR "
+                "(source_type='message' AND source_id=?))",
+                (turn_id, message_id),
+            ).fetchone():
+                raise ValueError("revoked history message")
+            return row
+        except (ValueError, TypeError, KeyError):
+            raise fail("stream_resume_unavailable") from None
+
+    def source_closure(self, db, source_ids, *, excerpt=False):
         """Include identity-only provenance even before it has a kb_sources row."""
         pending, found = list(source_ids), set()
         while pending:
@@ -266,7 +316,36 @@ class EventJournal:
                 )
             )
             kind, _, identity = key.partition(":")
-            if kind == "memory":
+            if kind == "history":
+                message = self.history_message(db, key)
+                parents = set(json.loads(message["source_refs_json"]))
+                if excerpt:
+                    parents.difference_update(
+                        self.metadata(db, message["turn_id"])
+                        .get("retainedMessages", {})
+                        .get(message["message_id"], [])
+                    )
+                pending.extend(parents)
+            elif source is not None and source["source_type"] == "session":
+                version = db.execute(
+                    "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
+                ).fetchone()[0]
+                if version.startswith("history-"):
+                    manifest = db.execute(
+                        "SELECT output_json FROM agent_tool_calls WHERE call_id=?",
+                        (f"{source['source_id']}:history-index",),
+                    ).fetchone()
+                    if manifest is None:
+                        raise fail("stream_resume_unavailable")
+                    manifest = json.loads(manifest[0])
+                    if (
+                        not isinstance(manifest, dict)
+                        or manifest.get("version") != version
+                        or not isinstance(manifest.get("sources"), list)
+                    ):
+                        raise fail("stream_resume_unavailable")
+                    pending.extend(manifest["sources"])
+            elif kind == "memory":
                 row = db.execute(
                     "SELECT * FROM agent_memories WHERE memory_id=?", (identity,)
                 ).fetchone()
@@ -340,7 +419,7 @@ class EventJournal:
                     )
             refs = self.source_closure(db, source_ids)
             excerpts = (
-                self.source_closure(db, set(source_ids) - set(retained_source_ids))
+                self.source_closure(db, set(source_ids) - set(retained_source_ids), excerpt=True)
                 if excerpt
                 else set()
             )
@@ -359,7 +438,7 @@ class EventJournal:
             for key in refs:
                 source = self.kb_store._live_source(db, key)
                 kind, _, identity = key.partition(":")
-                if kind not in {"memory", "note"}:
+                if kind not in {"memory", "note", "history"}:
                     if source is None:
                         raise ValueError("missing source")
                     kind, identity = source["source_type"], source["source_id"]

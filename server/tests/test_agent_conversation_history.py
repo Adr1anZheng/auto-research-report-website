@@ -221,7 +221,8 @@ def test_hidden_source_bodies_match_session_view_and_never_enter_history(env, ch
         detail = runtime.session_detail(OWNER, session)
         hidden = next(m for m in detail["messages"] if m["messageId"] == f"{turn}:assistant")
         assert hidden["sourceRedacted"] and not hidden["body"]
-        assert not context.state.source_ids
+        assert source not in context.state.source_ids
+        assert len(context.state.source_ids) == 1  # The visible question's identity.
         await runtime.aclose()
 
     asyncio.run(scenario())
@@ -267,7 +268,12 @@ def test_retained_summary_and_history_provenance_remain_revocable(env):
         context, _ = harness.context_for(env, runtime, session=session)
         result = history(runtime, context)
         assert result[-1]["content"] == "retained summary only"
-        assert context.state.source_ids == context.state.retained_source_ids == {source}
+        assert context.state.retained_source_ids == {source}
+        assert {ref for ref in context.state.source_ids if not ref.startswith("history:")} == {
+            source
+        }
+        assert len(context.state.source_ids) == 3
+        runtime.verify_sources(context.state, context.state.source_ids)
         assert harness.PRIVATE not in json.dumps(result)
         with env.kb.transaction(OWNER) as db:
             db.execute("INSERT INTO kb_tombstones VALUES('report',?,1,1,?)", (source, env.clock()))
@@ -285,10 +291,13 @@ def test_evicted_turns_do_not_add_source_dependencies(env):
         source = harness.add_report(env)
         session = env.kb.create_session(OWNER)
         seed(env, session, refs=(source,))
-        seed(env, session, "new question", "new answer")
+        selected = seed(env, session, "new question", "new answer")
         context, _ = harness.context_for(env, runtime, session=session)
         assert len(history(runtime, context, max_turns=1)) == 2
-        assert not context.state.source_ids
+        assert source not in context.state.source_ids
+        assert {
+            json.loads(ref.removeprefix("history:"))[2] for ref in context.state.source_ids
+        } == {selected}
         await runtime.aclose()
 
     asyncio.run(scenario())

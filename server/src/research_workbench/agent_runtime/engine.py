@@ -2169,7 +2169,6 @@ class AgentRuntimeService:
                             },
                         )
                         self._memories(state, proposals)
-                        self._index_session(state)
                         self.journal.update_metadata(
                             state.owner_user_id,
                             state.turn_id,
@@ -2184,6 +2183,7 @@ class AgentRuntimeService:
                                 "UPDATE agent_turns SET state='completed',completed_at=? WHERE turn_id=?",
                                 (self.clock(), state.turn_id),
                             )
+                        self._index_session(state)
                 state.terminal, state.allow_new_side_effects = True, False
                 self.finalize_completed_turn(state.owner_user_id, state.turn_id)
                 state.changed.set()
@@ -2311,7 +2311,15 @@ class AgentRuntimeService:
             ).fetchall()
             visible, refs, retained = [], set(), set()
             for row in rows:
-                if not row["body"]:
+                turn = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (row["turn_id"],)
+                ).fetchone()
+                if (
+                    not row["body"]
+                    or turn is None
+                    or row["role"] not in {"user", "assistant"}
+                    or (row["role"] == "assistant" and turn[0] != "completed")
+                ):
                     continue
                 try:
                     sources, kept = message_sources(self, owner, state.session_id, db, row)
@@ -2319,10 +2327,12 @@ class AgentRuntimeService:
                     continue
                 visible.append(row)
                 refs.update(sources)
+                refs.add(self.journal.history_ref(db, row))
                 retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained)
             if retained or any(
-                not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
+                not ref.startswith("history:")
+                and not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
                 for ref in refs
             ):
                 # Keep the authoritative messages; do not turn retained summaries or
@@ -2354,16 +2364,29 @@ class AgentRuntimeService:
             old = db.execute(
                 "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
             ).fetchone()
-            version = int(old[0]) + 1 if old else 1
+            version = "history-" + str(int(old[0].removeprefix("history-")) + 1 if old else 1)
+            real_refs = {ref for ref in refs if not ref.startswith("history:")}
             self.kb_store.upsert_kb_source(
                 owner,
                 state.session_id,
                 source_key=key,
                 source_type="session",
                 source_version=version,
+                expected_source_version=old[0] if old else None,
                 study_id=session["study_id"],
-                source_refs=refs,
+                source_refs=real_refs,
                 now=self.clock(),
+            )
+            db.execute(
+                "INSERT INTO agent_tool_calls(call_id,turn_id,tool_name,output_json,created_at) "
+                "VALUES(?,?,'_history_index',?,?) ON CONFLICT(call_id) DO UPDATE SET "
+                "turn_id=excluded.turn_id,output_json=excluded.output_json",
+                (
+                    f"{state.session_id}:history-index",
+                    state.turn_id,
+                    json_line(dict(version=version, sources=sorted(refs))),
+                    self.clock(),
+                ),
             )
             old_nodes = [
                 row[0]
@@ -2379,7 +2402,7 @@ class AgentRuntimeService:
                     node.node_id,
                     key,
                     source_version=version,
-                    source_refs=refs,
+                    source_refs=real_refs,
                     level=node.level,
                     kind=node.node_kind,
                     retention_class="source_excerpt",
