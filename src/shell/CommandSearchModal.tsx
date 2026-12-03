@@ -18,6 +18,7 @@ const topicKeywords: Record<string, string> = {
   "pipeline-reordering": "pipeline reordering overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
+  "pd-disaggregation": "PD分离 P/D 分离 Prefill Decode Disaggregation 解耦",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
 };
 
