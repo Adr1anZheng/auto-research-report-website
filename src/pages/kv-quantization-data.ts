@@ -190,7 +190,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         ascendApplicability: "ascend_pr_available", hardwareDependency: "Ascend v2 worker · MXFP8 C8",
         ascendEvidence: "依据为 vLLM Ascend v2 worker 的代码和新增单元测试。具体 NPU 型号仍按目标部署的算子与版本核对。",
         summaryLine: "接入 MXFP8 页规格和视图，并在重分配或清零时处理静态 V scale。",
-        problem: "v2 worker 的全注意力缓存规格和页清理逻辑需要识别 MXFP8 的数据与静态 V scale 布局。",
+        problem: "v2 worker 清空旧请求的 KV 页时，旧 K/V 数据需要清除，静态 V 缩放系数仍是后续读取 V 所需的参数。页重新分给新请求时，也要确保该页具备这个系数，注意力计算才能按 MXFP8 格式解释新写入的 V。",
         optimization: "启用 MXFP8 时改写缓存规格，按布局重塑视图，并在页重新分配时恢复静态 V scale。使用专用页清零逻辑保留应保留的 scale。",
         effectsAndLimits: {
           resultSummary: "PR 增加缓存规格改写、缓存重塑、V scale 填充与清零的单元测试。",
@@ -208,7 +208,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
     id: "attention-consumption", index: 3, slug: "attention-consumption",
     title: "Attention 何时应分块反量化，何时能用低精度直接算？", shortTitle: "注意力计算", priorityBadge: "执行路径",
     gap: {
-      background: "给定低比特缓存页、新 Query、后端支持的矩阵乘格式与质量约束，算子要返回正确的注意力输出。QK、softmax、PV 使用的精度以及 Q 量化、读页、反量化和临时写回的位置，都会影响算子和生成阶段的时延。",
+      background: "生成每个 token 都要读取历史 K/V。如果先把整段 KV 转成 BF16 并写进显存临时区，计算前还要把它再读一遍。某些 FP8 路径还要单独调用算子量化当前 Query，给每步生成增加一笔基本不随上下文长度变化的开销。缓存虽然变小了，这两类开销仍会拖慢生成。问题是如何在满足质量要求的前提下，减少转换和额外读写的时间。",
       existingLimitations: "BitDecoding 在部分 GPU 上融合分块反量化与 Tensor Core 计算，并在 Blackwell 上利用原生 FP4 格式。vLLM 的 Query 量化融合 PR 处理另一处开销，把 FP8 Q 的量化改成编译器可融合的操作。两项证据各自说明读取侧和 Query 准备侧的优化机制。",
       researchOpportunity: "固定模型权重、质量门槛、输入形状与后端，在可用路径之间比较实际 QK/PV 精度、量化或还原成本、临时显存和端到端时延，分别观察继续 Prefill 和单 token Decode。",
     },
@@ -220,7 +220,7 @@ export const kvQuantizationProblems: readonly AclGraphProblem[] = [
         venueOrYear: "HPCA 2026", venueName: "HPCA", venueTier: "peer_reviewed", publicationStatus: "accepted", readDepth: "fulltext",
         summaryLine: "在 GPU 内核中流水化反量化并把乘法交给 Tensor Core，另用 Blackwell 原生 FP4 路径展示不同算术选择。",
         problem: {
-          question: "长上下文 Decode 已经使用低比特 KV 缓存时，怎样在 GPU 上更快地算出当前步的注意力结果？",
+          question: "长上下文解码中，如果先把整段低比特 KV 转成乘法能用的格式，计算就得等转换结束，还要把转换后的数据写入显存再读出。怎样继续用低比特存储 KV，同时减少这些等待和读写，算出当前步的注意力结果？",
           inputs: "当前解码步的 Query、历史 2 位或 4 位 K/V 及其量化参数，以及目标 GPU 支持的矩阵乘格式。",
           output: "当前步的 Attention 输出，并缩短读取、转换和计算合计的时间。",
           constraints: "按模型给定的因果关系和注意力头映射计算。低比特缓存继续留在显存，格式转换和临时写回计入耗时。",
