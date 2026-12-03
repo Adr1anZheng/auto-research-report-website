@@ -4,7 +4,7 @@
 
 - 导引地址 `/#/topics/pd-disaggregation`。剖析地址追加 `?view=analysis`，问题链接再追加 `&problem=<问题 ID>`，卡片追加 `&card=<卡片 ID>`。
 - 导引与算例位于 `src/pages/PdDisaggregationGuide.tsx`。问题与卡片关联位于 `src/pages/pd-disaggregation-data.ts`。论文、PR 与证据分开维护于同目录的 `pd-disaggregation-papers.ts`、`pd-disaggregation-prs.ts`。
-- 目录从 `public/word-reports/topics.json` 注册。PD 目录和剖析的计数直接取已编入页面的卡片。该专题使用人工核查的数据，日报索引条目和覆盖日期字段保持为空。
+- 目录从 `public/word-reports/topics.json` 注册。PD 目录和剖析的计数直接取已编入页面的卡片。发布校验要求覆盖起止日期均有效，因此索引的两个日期字段填写证据核查日。日报索引条目为空，覆盖期数和收录 PR 数均为 0。
 - 仓库的量化专题测试提供现成的问题定义示例，使用「问题、输入、输出、约束」。PD 论文详情沿用该格式，问题正文补充触发条件、当前行为、影响和决策约束。详解保留来源摘要、实验设置和核查边界。
 
 ## 材料索引
