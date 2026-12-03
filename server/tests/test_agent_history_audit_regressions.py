@@ -4,18 +4,21 @@ import asyncio
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
 import test_agent_conversation_history as original
 
+from research_workbench.agent_notes.memories_api import MemoriesService
 from research_workbench.agent_runtime import answer_llm
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     OpenAICompatibleAnswerLLMClient,
     build_answer_generator,
 )
+from research_workbench.agent_storage.user_kb_store import SourceDeletedError
 
 env = original.env
 no_network = original.no_network
@@ -177,6 +180,39 @@ def test_history_identity_cannot_claim_a_different_owner(env):
             runtime.journal.verify_sources(
                 OWNER, ("history:" + json.dumps(identity),), session_id=session
             )
+        await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["confirm_first", "auto_commit_with_undo"])
+@pytest.mark.parametrize("kind", ["message", "turn"])
+def test_memory_confirmation_and_reading_inherit_history_revocation(env, mode, kind):
+    async def scenario():
+        runtime = harness.service(env)
+        session = env.kb.create_session(OWNER)
+        prior = original.seed(env, session, answer="private memory basis")
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE agent_sessions SET memory_mode=?,consent_version='consent-v1' WHERE session_id=?",
+                (mode, session),
+            )
+        context, _ = harness.context_for(env, runtime, session=session)
+        original.history(runtime, context)
+        runtime._memories(context.state, ["derived private memory"])
+        memories = MemoriesService(SimpleNamespace(kb=env.kb, clock=env.clock))
+        with env.kb.transaction(OWNER) as db:
+            memory = db.execute("SELECT * FROM agent_memories").fetchone()
+            assert memory["state"] == ("proposed" if mode == "confirm_first" else "committed")
+            assert memories._readable(db, OWNER, memory)
+            db.execute(
+                "INSERT INTO kb_tombstones VALUES(?,?,1,1,?)",
+                (kind, prior if kind == "turn" else f"{prior}:assistant", env.clock()),
+            )
+            assert not memories._readable(db, OWNER, memory)
+        if mode == "confirm_first":
+            with pytest.raises(SourceDeletedError):
+                env.kb.confirm_memory(OWNER, memory["memory_id"])
         await runtime.aclose()
 
     asyncio.run(scenario())

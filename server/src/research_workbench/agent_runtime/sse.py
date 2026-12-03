@@ -8,7 +8,6 @@ high-water mark even when retention or source deletion removes journal rows.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import re
@@ -21,6 +20,8 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from starlette.responses import Response
+
+from ..agent_storage.history_refs import history_message, history_ref
 
 SAFE_ERROR_MESSAGES = {
     "invalid_request": "The request is invalid.",
@@ -244,54 +245,34 @@ class EventJournal:
             )
             return meta
 
-    def history_ref(self, db, message):
-        """Bind an identity to this owner's immutable message snapshot, never its text."""
-        version = hashlib.sha256(
-            json_line(
-                {k: message[k] for k in ("body", "role", "created_at", "source_refs_json")}
-            ).encode()
-        ).hexdigest()
-        return "history:" + json_line(
-            [
-                db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0],
-                message["session_id"],
-                message["turn_id"],
-                message["message_id"],
-                version,
-            ]
-        )
+    history_ref = staticmethod(history_ref)
 
     def history_message(self, db, key):
         try:
-            identity = json.loads(key.removeprefix("history:"))
-            if (
-                not isinstance(identity, list)
-                or len(identity) != 5
-                or any(not isinstance(part, str) or not part for part in identity)
-            ):
-                raise ValueError("invalid history identity")
-            owner, session_id, turn_id, message_id, _ = identity
-            if owner != db.execute("SELECT owner_user_id FROM agent_kb_meta").fetchone()[0]:
-                raise ValueError("foreign history owner")
-            self.kb_store._session(db, session_id)
-            row = db.execute(
-                "SELECT m.* FROM agent_messages m JOIN agent_turns t ON t.turn_id=m.turn_id "
-                "AND t.session_id=m.session_id WHERE m.message_id=? AND m.session_id=? "
-                "AND m.turn_id=? AND (m.role='user' OR (m.role='assistant' AND t.state='completed'))",
-                (message_id, session_id, turn_id),
-            ).fetchone()
-            if row is None or not row["body"] or self.history_ref(db, row) != key:
-                raise ValueError("changed history message")
-            if db.execute(
-                "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND "
-                "((source_type='turn' AND source_id=?) OR "
-                "(source_type='message' AND source_id=?))",
-                (turn_id, message_id),
-            ).fetchone():
-                raise ValueError("revoked history message")
-            return row
+            return history_message(db, key, session_check=self.kb_store._session)
         except (ValueError, TypeError, KeyError):
             raise fail("stream_resume_unavailable") from None
+
+    def materialize_history_sources(self, owner, db, refs):
+        # Storage consumers (including memory confirmation/listing) use FK source
+        # provenance. The entire verified closure is attached to each derivative;
+        # these rows represent identities, not ungraded copies of retained excerpts.
+        for key in refs:
+            if (
+                not key.startswith("history:")
+                or db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+            ):
+                continue
+            message = self.history_message(db, key)
+            session = self.kb_store._session(db, message["session_id"])
+            self.kb_store.upsert_kb_source(
+                owner,
+                key.partition(":")[2],
+                source_key=key,
+                source_type="history",
+                study_id=session["study_id"],
+                now=self.clock(),
+            )
 
     def source_closure(self, db, source_ids, *, excerpt=False):
         """Include identity-only provenance even before it has a kb_sources row."""

@@ -2233,6 +2233,7 @@ class AgentRuntimeService:
             owner, kb = state.owner_user_id, self.kb_store
             with kb.transaction(owner) as db:
                 refs, _ = self.verify_sources(state, state.source_ids, db=db)
+                self.journal.materialize_history_sources(owner, db, refs)
                 # Derivative memories require FK-addressable identity provenance for
                 # their existing confirmation API. Materialize only verified identities,
                 # atomically with the derivative, never placeholders for missing rows.
@@ -2365,7 +2366,7 @@ class AgentRuntimeService:
                 "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
             ).fetchone()
             version = "history-" + str(int(old[0].removeprefix("history-")) + 1 if old else 1)
-            real_refs = {ref for ref in refs if not ref.startswith("history:")}
+            self.journal.materialize_history_sources(owner, db, refs)
             self.kb_store.upsert_kb_source(
                 owner,
                 state.session_id,
@@ -2374,7 +2375,7 @@ class AgentRuntimeService:
                 source_version=version,
                 expected_source_version=old[0] if old else None,
                 study_id=session["study_id"],
-                source_refs=real_refs,
+                source_refs=refs,
                 now=self.clock(),
             )
             db.execute(
@@ -2402,7 +2403,7 @@ class AgentRuntimeService:
                     node.node_id,
                     key,
                     source_version=version,
-                    source_refs=real_refs,
+                    source_refs=refs,
                     level=node.level,
                     kind=node.node_kind,
                     retention_class="source_excerpt",
