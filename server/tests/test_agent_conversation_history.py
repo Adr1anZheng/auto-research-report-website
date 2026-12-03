@@ -9,6 +9,7 @@ import httpx
 import pytest
 import test_agent_runtime_and_sse as harness
 
+from research_workbench.agent_runtime import answer_llm
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     AnswerLLMError,
@@ -601,6 +602,44 @@ def test_new_answer_retains_history_lineage_for_later_redaction(env):
             messages = runtime.session_detail(OWNER, session)["messages"]
             answer = next(m for m in messages if m["messageId"] == f"{row['turn_id']}:assistant")
             assert answer["sourceRedacted"] and answer["body"] == ""
+            await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_revocation_during_history_loading_prevents_provider_send(env, monkeypatch):
+    async def scenario():
+        source = harness.add_report(env)
+        original = answer_llm.conversation_history
+
+        def load_then_revoke(*args, **kwargs):
+            messages = original(*args, **kwargs)
+            with env.kb.transaction(OWNER) as db:
+                db.execute("UPDATE kb_sources SET state='blocked' WHERE source_key=?", (source,))
+            return messages
+
+        monkeypatch.setattr(answer_llm, "conversation_history", load_then_revoke)
+
+        def model(_request):
+            pytest.fail("revoked history must not be sent to the provider")
+
+        async with OpenAICompatibleAnswerLLMClient(
+            AnswerLLMConfig(api_key="mock-key"), transport=httpx.MockTransport(model)
+        ) as client:
+            runtime = harness.service(env)
+            session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+            seed(env, session, refs=(source,))
+            context, _ = harness.context_for(env, runtime, session=session)
+            stream = build_answer_generator(client)(
+                context=context, query="follow up", evidence=harness.SkillOutput({})
+            )
+            with pytest.raises(harness.AgentRuntimeError):
+                await anext(stream)
+            with env.control.connection() as db:
+                assert not db.execute(
+                    "SELECT 1 FROM wb_agent_calls WHERE turn_id=?", (context.turn_id,)
+                ).fetchone()
+            await stream.aclose()
             await runtime.aclose()
 
     asyncio.run(scenario())

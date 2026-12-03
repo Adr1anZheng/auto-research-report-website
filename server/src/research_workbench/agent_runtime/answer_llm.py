@@ -507,6 +507,8 @@ def build_answer_generator(client, *, allow_fallback=True):
                 max_turns=client.config.history_max_turns,
                 max_tokens=client.config.history_max_tokens,
             )
+            # Reading history can add sources or race with another process's revocation.
+            service.verify_sources(state, state.source_ids)
             messages = [
                 {
                     "role": "system",
