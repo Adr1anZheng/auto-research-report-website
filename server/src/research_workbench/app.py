@@ -42,7 +42,7 @@ from .config import WorkbenchConfig, authentication_config
 from .report_release import LiveReportsManager
 from .runtime import InstanceLock
 from .security import RequestBoundary, StaticCacheToken, error_response
-from .site_budget import MESSAGE, SiteBudget
+from .site_budget import SiteBudget
 from .site_budget_api import SiteBudgetBoundary
 from .web import WorkbenchStaticFiles
 
@@ -161,6 +161,7 @@ def _services(config, auth_config, github, engine_client, dispatcher_factory, cl
         ),
         clock=clock,
     )
+    research.site_budget = SiteBudget(auth_store, config.site_budget, clock=clock)
     require_archive_schema(config.database, website=True)
     research.prune()
     research.process_artifact_operations(limit=20)
@@ -325,7 +326,7 @@ def create_app(
                 0o600,
             )
             os.close(descriptor)
-            application.state.site_budget = SiteBudget(auth.store, config.site_budget, clock=clock)
+            application.state.site_budget = store.site_budget
             application.state.workbench_auth = auth
             application.state.research_store = store
             application.state.research_worker = worker
@@ -742,16 +743,6 @@ def create_app(
         )
         if generation and not generation_ready():
             return error_response(503, "not_ready", "研究服务暂不可接收新的生成，请稍后重试。")
-        new_agent_turn = (
-            request.method == "POST" and path.startswith("/api/agent/") and path.endswith("/turns")
-        )
-        if generation or new_agent_turn:
-            summary = application.state.site_budget.summary()
-            if summary["blocked"] or any(
-                summary["used"][key] + summary["reserved"][key] >= summary["limits"][key]
-                for key in summary["limits"]
-            ):
-                return error_response(429, "site_budget_exhausted", MESSAGE)
         return None
 
     @application.get("/api/admin/site-budget")

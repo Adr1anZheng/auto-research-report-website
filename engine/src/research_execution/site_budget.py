@@ -117,8 +117,11 @@ class BudgetTransport(httpx.BaseTransport):
                     cost_nusd=int(cost),
                     not_sent=False,
                 )
-            return httpx.Response(
-                response.status_code, headers=response.headers, content=bytes(data)
-            )
+            headers = {
+                key: value
+                for key, value in response.headers.items()
+                if key.lower() not in {"content-encoding", "content-length"}
+            }
+            return httpx.Response(response.status_code, headers=headers, content=bytes(data))
         finally:
             response.close()

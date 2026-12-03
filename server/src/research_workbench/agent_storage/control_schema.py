@@ -1442,6 +1442,14 @@ class ControlPlaneStore:
                     raise IdempotencyConflictError()
                 return dict(old)
             day = utc_day_for_timestamp(now)
+            wallet = getattr(self, "site_budget", None)
+            if wallet is not None:
+                from ..site_budget import SiteBudgetError
+
+                try:
+                    wallet.ensure_available(db)
+                except SiteBudgetError as exc:
+                    raise ControlStoreError(exc.code, 429) from None
             usage = self._usage(db, owner_user_id, day)
             active = db.execute(
                 "SELECT count(*) FROM wb_agent_usage_ledger WHERE owner_user_id=? AND state IN ('reserved','running')",

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_agent_runtime_and_sse as runtime_tests
+import test_phase2b_fault_matrix_e2e as matrix
 from test_agent_v4_storage_and_kb import OWNER, baseline
 
 from research_workbench.agent_storage import ControlPlaneStore, migrate_control_plane_to_v4
@@ -20,6 +21,8 @@ from research_workbench.site_budget import SiteBudget, SiteBudgetConfig, SiteBud
 from research_workbench.site_budget_api import SiteBudgetBoundary
 
 runtime_env = runtime_tests.env
+templates = matrix.templates
+worlds = matrix.worlds
 
 
 @pytest.fixture
@@ -71,6 +74,27 @@ def test_failed_agent_intent_refunds_site_reservation(runtime_env, monkeypatch):
     with pytest.raises(RuntimeError):
         env.ledger.prepare_call(turn["turn_id"], 1, site_tokens=30, site_cost_nusd=30)
     assert w.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+
+
+def test_admin_summary_and_new_turn_rejection_preserve_idempotency(worlds):
+    world = worlds()
+    assert world.request("GET", "/api/admin/site-budget").status_code == 403
+    assert world.request("GET", "/api/admin/site-budget", owner=matrix.ADMIN).status_code == 200
+    first = world.turn(key="same-turn")
+    assert first.status_code == 201
+    w = world.control.site_budget
+    summary = w.summary()
+    w.reserve(
+        "research",
+        tokens=summary["limits"]["tokens"],
+        cost_nusd=summary["limits"]["cost_nusd"],
+        track="research",
+    )
+    replay = world.turn(key="same-turn")
+    assert replay.status_code == 201 and replay.json()["turnId"] == first.json()["turnId"]
+    denied = world.turn(key="new-turn")
+    assert denied.status_code == 429
+    assert denied.json()["detail"]["code"] == "site_budget_exhausted"
 
 
 def test_atomic_competing_tracks_and_restart(control):

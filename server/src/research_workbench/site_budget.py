@@ -96,6 +96,15 @@ class SiteBudget:
         with self.store.connection() as db:
             return self._summary(db)
 
+    def ensure_available(self, db):
+        """Admission check after idempotency replay, inside the caller's transaction."""
+        summary = self._summary(db)
+        if summary["blocked"] or any(
+            summary["used"][key] + summary["reserved"][key] >= summary["limits"][key]
+            for key in summary["limits"]
+        ):
+            raise SiteBudgetError()
+
     def reserve(self, identity, *, tokens, cost_nusd, track):
         if (
             not isinstance(identity, str)

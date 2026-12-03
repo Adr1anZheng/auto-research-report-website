@@ -775,6 +775,14 @@ class ResearchStore(WorkspaceStoreMixin, CatalogStoreMixin, DeliveryStoreMixin):
                 return self._job_payload(existing), True
             if not ready:
                 raise ResearchError("not_ready", "生成服务暂未就绪，请稍后重试。", 503)
+            wallet = getattr(self, "site_budget", None)
+            if wallet is not None:
+                from ..site_budget import MESSAGE, SiteBudgetError
+
+                try:
+                    wallet.ensure_available(conn)
+                except SiteBudgetError as exc:
+                    raise ResearchError(exc.code, MESSAGE, 429) from None
             now = self.clock()
             day = _day(now)
             used = conn.execute(

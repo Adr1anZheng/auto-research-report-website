@@ -359,10 +359,15 @@ def default_quota_seeder():
 
 
 def seed_default_quotas(control_store, *, defaults=None, clock=time):
-    from ..agent_storage.control_schema import seed_default_agent_quotas
+    from ..agent_storage.control_schema import DEFAULT_AGENT_QUOTAS
 
+    defaults = defaults or DEFAULT_AGENT_QUOTAS
+    values = tuple(getattr(defaults, key) for key in defaults.__dataclass_fields__)
     with control_store.transaction() as db:
-        return seed_default_agent_quotas(db, defaults, clock=clock)
+        db.execute(
+            "INSERT INTO wb_agent_meta(owner_user_id,daily_turn_limit,daily_token_limit,daily_cost_nusd_limit,execution_limit,stream_limit,burst_60s_limit,state,updated_at) SELECT user_id,?,?,?,?,?,?,'ready',? FROM wb_auth_members WHERE status='active' ON CONFLICT(owner_user_id) DO NOTHING",
+            (*values, clock()),
+        )
 
 
 def build_notes_secret_resolver(config):
