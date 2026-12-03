@@ -16,6 +16,7 @@ import httpx
 import pytest
 import test_phase2d_security_and_pull as support
 
+from research_workbench import agent_storage
 from research_workbench.agent_notes import EnvOrFileIntegrationSecretResolver, SecretNotFoundError
 from research_workbench.agent_notes import service as service_module
 from research_workbench.agent_notes.memories_api import MemoriesService
@@ -210,6 +211,7 @@ def test_h2_trusted_ceiling_path_cannot_overwrite_unrelated_content(api, change)
 def _install_revocation_failure(monkeypatch, failure):
     native = importlib.import_module(REVOCATION_MODULE)
     monkeypatch.delitem(sys.modules, REVOCATION_MODULE, raising=False)
+    monkeypatch.delattr(agent_storage, "revocation_log")
     if failure.startswith("missing_"):
         module = ModuleType(REVOCATION_MODULE)
         module.__dict__.update(vars(native))
@@ -217,6 +219,7 @@ def _install_revocation_failure(monkeypatch, failure):
         module.note_revocation_identity = lambda *args: "identity"
         delattr(module, failure.removeprefix("missing_"))
         monkeypatch.setitem(sys.modules, REVOCATION_MODULE, module)
+        monkeypatch.setattr(agent_storage, "revocation_log", module, raising=False)
         return AttributeError
 
     class BrokenModule(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -274,8 +277,10 @@ def test_h3_present_broken_revocation_module_never_commits(api, monkeypatch, fai
 
 
 def test_h3_exact_premerge_module_absence_is_allowed(api, monkeypatch):
+    importlib.import_module(REVOCATION_MODULE)
     original = importlib.util.find_spec
     monkeypatch.delitem(sys.modules, REVOCATION_MODULE, raising=False)
+    monkeypatch.delattr(agent_storage, "revocation_log")
     monkeypatch.setattr(
         importlib.util,
         "find_spec",

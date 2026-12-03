@@ -16,6 +16,7 @@ import httpcore
 import httpx
 import pytest
 
+from research_workbench import agent_storage
 from research_workbench.agent_notes import (
     BoundedRateLimiter,
     EnvOrFileIntegrationSecretResolver,
@@ -833,6 +834,7 @@ def test_bypass_revocations_match_track_one_contract(
 
         module.note_revocation_identity = note_identity
         monkeypatch.setitem(sys.modules, module.__name__, module)
+        monkeypatch.setattr(agent_storage, "revocation_log", module)
     if kb_directory:
         monkeypatch.setattr(api.kb, "revocation_dir", tmp_path / "kb-revocations", raising=False)
     notes = service(
