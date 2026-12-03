@@ -409,6 +409,8 @@ class AgentLedgerManager:
         model_id="jev-1.14",
         canonical_id="typesafe/jev-1.14.0",
         price_version=None,
+        site_tokens=0,
+        site_cost_nusd=0,
     ):
         identity = self.call_identity(turn_id, call_index)
         with _LEDGER_LOCK:
@@ -426,17 +428,31 @@ class AgentLedgerManager:
             # Claim execution BEFORE a call intent. This closes the race against
             # the primitive's release operation, which only checks sent calls.
             self.control_call(self.control_store.mark_turn_running, turn_id)
-            row = self.control_call(
-                self.control_store.record_agent_call,
-                turn_id,
-                call_id=identity,
-                provider=provider,
-                model_id=model_id,
-                canonical_id=canonical_id,
-                usage_identity=identity,
-                state="prepared",
-                price_version=version,
-            )
+            wallet = getattr(self.control_store, "site_budget", None)
+            if wallet is not None:
+                from ..site_budget import SiteBudgetError
+
+                try:
+                    wallet.reserve(
+                        identity, tokens=site_tokens, cost_nusd=site_cost_nusd, track="agent"
+                    )
+                except SiteBudgetError as exc:
+                    raise fail(exc.code) from None
+            try:
+                row = self.control_call(
+                    self.control_store.record_agent_call,
+                    turn_id,
+                    call_id=identity,
+                    provider=provider,
+                    model_id=model_id,
+                    canonical_id=canonical_id,
+                    usage_identity=identity,
+                    state="prepared",
+                    price_version=version,
+                )
+            except BaseException:
+                self._settle_site(identity, 0, 0, not_sent=True)
+                raise
             return row | {"created": True}
 
     def _transition(self, call_id, state, **usage):
@@ -529,10 +545,24 @@ class AgentLedgerManager:
             )
 
     def mark_call_sent_unknown(self, call_id):
-        return self._transition(call_id, "sent_unknown")
+        wallet = getattr(self.control_store, "site_budget", None)
+        if wallet is not None:
+            wallet.sent(call_id)
+        try:
+            return self._transition(call_id, "sent_unknown")
+        except BaseException:
+            self._settle_site(call_id, 0, 0, not_sent=True)
+            raise
 
     def mark_call_not_started(self, call_id):
-        return self._transition(call_id, "not_started")
+        result = self._transition(call_id, "not_started")
+        self._settle_site(call_id, 0, 0, not_sent=True)
+        return result
+
+    def _settle_site(self, call_id, tokens, cost_nusd, *, not_sent=False):
+        wallet = getattr(self.control_store, "site_budget", None)
+        if wallet is not None:
+            wallet.settle(call_id, tokens=tokens, cost_nusd=cost_nusd, not_sent=not_sent)
 
     def mark_call_provably_unsent(self, call_id):
         """Only a trusted transport's explicit not_sent result permits this."""
@@ -553,6 +583,7 @@ class AgentLedgerManager:
 
         with _LEDGER_LOCK:
             self.control_call(mark)
+            self._settle_site(call_id, 0, 0, not_sent=True)
 
     def complete_call(
         self,
@@ -576,7 +607,7 @@ class AgentLedgerManager:
             raise fail("not_found")
         if price_version is not None and price_version != old["price_version"]:
             raise fail("idempotency_conflict")
-        return self._transition(
+        result = self._transition(
             call_id,
             "completed",
             input_tokens=input_tokens,
@@ -584,6 +615,9 @@ class AgentLedgerManager:
             cached_tokens=cached_tokens,
             cost_nusd=cost_nusd,
         )
+
+        self._settle_site(call_id, input_tokens + output_tokens, cost_nusd)
+        return result
 
     def extend_turn_reservation(self, turn_id, *, additional_tokens=0, additional_cost_nusd=0):
         integer(additional_tokens)

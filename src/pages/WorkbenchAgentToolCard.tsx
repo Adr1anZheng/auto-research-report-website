@@ -90,7 +90,7 @@ export function AgentFailureCard({ failure, onResend, onRefresh, onDismiss, onRe
   return <section role="alert" className="wb-agent-failure-card" data-category={failure.category}><h3>{titles[failure.category]}</h3><p>{failure.message}</p>
     {failure.category === "status_unknown" && <p>请求可能已被执行。请勿盲目重新发送，以免重复执行或重复计费；请先刷新查看状态。</p>}
     {failure.category === "not_sent" && <p>请求尚未进入执行，可明确重新发送。</p>}
-    {failure.category === "quota_exceeded" && <p>请等待额度重置或联系管理员调整限额。Track 1 按北京时间 (Asia/Shanghai) 日界重置；Track 2 按 UTC 日界重置。</p>}
+    {failure.code === "site_budget_exhausted" ? <p>今日全站试用额度已用完，明天 00:00 恢复</p> : failure.category === "quota_exceeded" && <p>请等待额度重置或联系管理员调整限额。Track 1 按北京时间 (Asia/Shanghai) 日界重置；Track 2 按 UTC 日界重置。</p>}
     {failure.traceId && <p className="wb-agent-meta">追踪编号：{failure.traceId}</p>}
     {failure.retryAfterSeconds !== undefined && <p>建议等待 {failure.retryAfterSeconds} 秒后再操作。</p>}
     {failure.category !== "status_unknown" && failure.canResendDraft && onResend && <button disabled={disabled} onClick={onResend}>{failure.category === "not_sent" ? "重新发送" : "明确重试"}</button>}

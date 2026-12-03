@@ -112,14 +112,31 @@ class ServerBoundary:
 
 
 def _query(text, *, days, progress):
+    from dataclasses import replace
+
+    from sage_vllm_daily.agents.harness import LLMClient
+    from sage_vllm_daily.config import ModelConfig
     from sage_vllm_daily.topics.query import run_query
 
-    return run_query(
-        text,
-        days=days,
-        backend=os.getenv("RESEARCH_MODEL_BACKEND") or None,
+    from .site_budget import BudgetTransport
+
+    config = replace(
+        ModelConfig.for_report(os.getenv("RESEARCH_MODEL_BACKEND") or None),
+        timeout_seconds=65,
+        max_tokens=5000,
+    )
+    transport = BudgetTransport(
+        config,
+        origin=os.environ.get("ENGINE_SITE_BUDGET_ORIGIN", "http://127.0.0.1:8767"),
+        token=os.environ.get("ENGINE_SERVER_TOKEN", ""),
         progress=progress,
     )
+    try:
+        with LLMClient(config, transport=transport) as model:
+            return run_query(text, days=days, model=model, progress=progress)
+    finally:
+        if transport.exhausted:
+            progress("site_budget_exhausted")
 
 
 def _pdf(report, output):

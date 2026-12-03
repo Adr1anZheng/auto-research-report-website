@@ -358,18 +358,11 @@ def default_quota_seeder():
     return None
 
 
-def seed_default_quotas(control_store, *, clock=time):
-    # Six quota columns in one owner row, not six key/value rows. INSERT OR IGNORE
-    # preserves manually configured budgets and blocked/deleting state.
+def seed_default_quotas(control_store, *, defaults=None, clock=time):
+    from ..agent_storage.control_schema import seed_default_agent_quotas
+
     with control_store.transaction() as db:
-        db.execute(
-            """INSERT OR IGNORE INTO wb_agent_meta
-            (owner_user_id,daily_turn_limit,daily_token_limit,daily_cost_nusd_limit,
-             execution_limit,stream_limit,burst_60s_limit,state,updated_at)
-            SELECT user_id,100,1000000,5000000000,1,2,30,'ready',?
-            FROM wb_auth_members WHERE status='active'""",
-            (clock(),),
-        )
+        return seed_default_agent_quotas(db, defaults, clock=clock)
 
 
 def build_notes_secret_resolver(config):

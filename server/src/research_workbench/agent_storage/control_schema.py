@@ -1175,6 +1175,7 @@ SAFE_ERROR_CODES = frozenset(
         "authz_stale",
         "source_deleted",
         "source_archived",
+        "site_budget_exhausted",
         "quota_exceeded",
     }
 )

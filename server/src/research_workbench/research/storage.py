@@ -51,6 +51,7 @@ STAGES = {
 }
 FAILURES = {
     "generation_failed": "报告生成失败，请稍后重试。",
+    "site_budget_exhausted": "今日全站试用额度已用完，明天 00:00 恢复",
     "configuration_changed": "服务配置已变更，请重新提交生成。",
     "interrupted": "服务重启中断了生成，请在本研究中重试。",
     "member_inactive": "成员资格已停用，本次生成已停止。",

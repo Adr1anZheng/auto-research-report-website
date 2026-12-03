@@ -242,6 +242,9 @@ class EngineStore:
             row = self._row(conn, identity)
             if row["cancel_requested"] or row["status"] != "running":
                 raise ExecutionCancelled()
+            if stage == "site_budget_exhausted":
+                self._finish(conn, row, "failed", "site_budget_exhausted")
+                return
             conn.execute(
                 "UPDATE executions SET stage=?,updated=?,revision=revision+1 WHERE id=?",
                 (stage if stage in STAGES else "processing", self.clock(), identity),
