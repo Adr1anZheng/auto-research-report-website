@@ -32,7 +32,7 @@ SAFE_ERROR_MESSAGES = {
     "idempotency_conflict": "The request conflicts with an earlier operation.",
     "stream_conflict": "The stream limit has been reached.",
     "stream_resume_unavailable": "This stream cannot be resumed.",
-    "site_budget_exhausted": "今日全站试用额度已用完，明天 00:00 恢复",
+    "site_budget_exhausted": "全站试用额度暂不可用，请稍后重试或联系管理员",
     "quota_exceeded": "The configured quota has been reached.",
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",

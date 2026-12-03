@@ -6,13 +6,14 @@ An uncertain sent call never expires: only definitive provider usage can release
 
 import json
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from time import time
 
 PREFIX = "site_budget:v1:"
-MESSAGE = "今日全站试用额度已用完，明天 00:00 恢复"
+MESSAGE = "全站试用额度暂不可用，请稍后重试或联系管理员"
 MAX_VALUE = 10**15
 
 
@@ -105,7 +106,7 @@ class SiteBudget:
         ):
             raise SiteBudgetError()
 
-    def reserve(self, identity, *, tokens, cost_nusd, track):
+    def reserve(self, identity, *, tokens, cost_nusd, track, db=None):
         if (
             not isinstance(identity, str)
             or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", identity)
@@ -114,7 +115,7 @@ class SiteBudget:
             raise ValueError("invalid reservation identity")
         amount(tokens)
         amount(cost_nusd)
-        with self.store.transaction() as db:
+        with self.store.transaction() if db is None else nullcontext(db) as db:
             old = self._read(db, "call:" + identity)
             if old:
                 if (old["tokens"], old["cost_nusd"], old["track"]) != (tokens, cost_nusd, track):
@@ -134,8 +135,8 @@ class SiteBudget:
             self._write(db, "held", {key: summary["reserved"][key] + values[key] for key in values})
             return row
 
-    def sent(self, identity, *, track=None):
-        with self.store.transaction() as db:
+    def sent(self, identity, *, track=None, db=None):
+        with self.store.transaction() if db is None else nullcontext(db) as db:
             row = self._read(db, "call:" + identity)
             if (
                 not row
@@ -147,14 +148,33 @@ class SiteBudget:
             row["state"] = "sent"
             self._write(db, "call:" + identity, row)
 
-    def settle(self, identity, *, tokens, cost_nusd, not_sent=False, track=None):
+    def settle(self, identity, *, tokens, cost_nusd, not_sent=False, track=None, db=None):
         amount(tokens)
         amount(cost_nusd)
         if type(not_sent) is not bool or not_sent and (tokens or cost_nusd):
             raise ValueError("invalid unsent usage")
-        with self.store.transaction() as db:
+        with self.store.transaction() if db is None else nullcontext(db) as db:
             row = self._read(db, "call:" + identity)
             actual = dict(tokens=tokens, cost_nusd=cost_nusd)
+            if row is None and not_sent and track == "research":
+                # Fence a lost reserve response, including a request still in flight.
+                if not isinstance(identity, str) or not re.fullmatch(
+                    r"[a-zA-Z0-9:_-]{1,128}", identity
+                ):
+                    raise ValueError("invalid reservation identity")
+                self._write(
+                    db,
+                    "call:" + identity,
+                    dict(
+                        day=day_at(self.clock()),
+                        track=track,
+                        state="settled",
+                        tokens=0,
+                        cost_nusd=0,
+                        actual=actual,
+                    ),
+                )
+                return
             if not row or track is not None and row["track"] != track:
                 raise SiteBudgetError("idempotency_conflict")
             if row["state"] == "settled":

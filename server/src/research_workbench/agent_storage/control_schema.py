@@ -19,7 +19,7 @@ import struct
 import threading
 import weakref
 from collections.abc import Callable, Mapping
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -1515,8 +1515,8 @@ class ControlPlaneStore:
                 ).fetchone()
             )
 
-    def mark_turn_running(self, turn_id):
-        with self.transaction() as db:
+    def mark_turn_running(self, turn_id, *, db=None):
+        with self.transaction() if db is None else nullcontext(db) as db:
             row = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()
@@ -1543,6 +1543,7 @@ class ControlPlaneStore:
         cached_tokens=0,
         cost_nusd=0,
         price_version: str | None = None,
+        db=None,
     ):
         for value in (input_tokens, output_tokens, cached_tokens, cost_nusd):
             _integer(value)
@@ -1550,7 +1551,7 @@ class ControlPlaneStore:
             raise ValueError("invalid call state")
         if state != "completed" and any((input_tokens, output_tokens, cached_tokens, cost_nusd)):
             raise ValueError("only completed calls carry definitive usage")
-        with self.transaction() as db:
+        with self.transaction() if db is None else nullcontext(db) as db:
             turn = db.execute(
                 "SELECT * FROM wb_agent_usage_ledger WHERE turn_id=?", (turn_id,)
             ).fetchone()

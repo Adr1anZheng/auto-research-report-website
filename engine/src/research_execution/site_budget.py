@@ -6,25 +6,25 @@ explicit proxy, redirects disabled and no implicit retries.
 
 import json
 from decimal import Decimal
-from urllib.parse import urlsplit
-from uuid import uuid4
 
 import httpx
 
+from .budget_recovery import BudgetClient
+
 
 class BudgetTransport(httpx.BaseTransport):
-    def __init__(self, config, *, origin, token, progress, upstream=None, callback=None):
-        parsed = urlsplit(origin)
-        if (
-            parsed.scheme != "http"
-            or parsed.hostname not in {"127.0.0.1", "::1"}
-            or parsed.username
-            or parsed.password
-            or parsed.path
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("explicit loopback budget origin required")
+    def __init__(
+        self,
+        config,
+        *,
+        origin,
+        token,
+        progress,
+        journal,
+        execution_id,
+        upstream=None,
+        callback=None,
+    ):
         if config.provider != "opencode-go" or config.model not in {
             "deepseek-v4.1-flash",
             "kimi-k2.5",
@@ -35,29 +35,28 @@ class BudgetTransport(httpx.BaseTransport):
             "https://opencode.ai/inference/go/v1",
         }:
             raise ValueError("unreviewed provider budget")
-        self.config, self.progress, self.exhausted = config, progress, False
-        self.origin, self.token = origin, token
+        self.config, self.progress = config, progress
+        self.journal, self.execution_id = journal, execution_id
         self.upstream = upstream or httpx.HTTPTransport(
             proxy=config.proxy, trust_env=False, retries=0
         )
-        self.callback = httpx.Client(
-            transport=callback, trust_env=False, follow_redirects=False, timeout=10
-        )
+        self.callback = BudgetClient(origin, token, transport=callback)
+
+    @property
+    def exhausted(self):
+        return self.callback.exhausted
 
     def close(self):
         self.upstream.close()
         self.callback.close()
 
     def _budget(self, action, **value):
-        response = self.callback.post(
-            self.origin + "/internal/site-budget/" + action,
-            headers={"Authorization": "Bearer " + self.token},
-            json=value,
-        )
-        if response.status_code != 200:
-            if response.status_code == 429:
-                self.exhausted = True
-            raise ValueError("site_budget_exhausted" if self.exhausted else "budget_unavailable")
+        self.callback.send(action, **value)
+
+    def _receipt(self, identity, *, tokens, cost_nusd, not_sent):
+        # Save authoritative amounts before attempting an unreliable callback.
+        self.journal.receipt(identity, tokens=tokens, cost_nusd=cost_nusd, not_sent=not_sent)
+        self.callback.replay(self.journal, identity)
 
     def handle_request(self, request):
         if self.progress:
@@ -79,19 +78,21 @@ class BudgetTransport(httpx.BaseTransport):
         if any(not isinstance(m.get("content"), str) for m in payload.get("messages", [])):
             raise ValueError("text-only model budget required")
         tokens = len(encoded) + 1024 + output
-        identity = str(uuid4())
-        self._budget("reserve", identity=identity, tokens=tokens, cost_nusd=tokens * 10_000)
+        identity = self.journal.create(self.execution_id, tokens=tokens, cost_nusd=tokens * 10_000)
         try:
+            self._budget("reserve", identity=identity, tokens=tokens, cost_nusd=tokens * 10_000)
             if self.progress:
                 self.progress("processing")
+            self._budget("sent", identity=identity)
+            # Durable send fence, before entering the provider transport.
+            self.journal.sent(identity)
         except BaseException:
-            self._budget("settle", identity=identity, tokens=0, cost_nusd=0, not_sent=True)
+            self._receipt(identity, tokens=0, cost_nusd=0, not_sent=True)
             raise
-        self._budget("sent", identity=identity)
         try:
             response = self.upstream.handle_request(request)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-            self._budget("settle", identity=identity, tokens=0, cost_nusd=0, not_sent=True)
+            self._receipt(identity, tokens=0, cost_nusd=0, not_sent=True)
             raise
         try:
             data = bytearray()
@@ -110,9 +111,8 @@ class BudgetTransport(httpx.BaseTransport):
                 cost = Decimal(str(billing.get("list_cost"))) * 1_000_000_000
                 if not cost.is_finite() or cost < 0 or cost != cost.to_integral_value():
                     raise ValueError("definitive model cost required")
-                self._budget(
-                    "settle",
-                    identity=identity,
+                self._receipt(
+                    identity,
                     tokens=inp + out,
                     cost_nusd=int(cost),
                     not_sent=False,

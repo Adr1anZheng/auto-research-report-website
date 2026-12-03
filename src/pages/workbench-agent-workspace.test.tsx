@@ -653,7 +653,7 @@ describe("real fetch SSE streaming, cancellation, reconnection and terminal safe
     const resend = vi.fn(), refresh = vi.fn();
     render(<AgentFailureCard failure={agentFailure(new AgentApiError("可读错误", code, status, { write: true }))} onResend={resend} onRefresh={refresh} />);
     expect(screen.getByRole("heading", { name: title })).toBeTruthy(); expect(screen.getByRole("alert").getAttribute("data-category")).toBe(category);
-    if (code === "site_budget_exhausted") expect(screen.getByText("今日全站试用额度已用完，明天 00:00 恢复")).toBeTruthy();
+    if (code === "site_budget_exhausted") expect(screen.getByText("全站试用额度暂不可用，请稍后重试或联系管理员")).toBeTruthy();
     if (action) { fireEvent.click(screen.getByRole("button", { name: action })); expect(resend).toHaveBeenCalledTimes(1); }
     else { expect(screen.queryByRole("button", { name: "重新发送" })).toBeNull(); expect(screen.queryByRole("button", { name: "明确重试" })).toBeNull(); }
     fireEvent.click(screen.getByRole("button", { name: category === "status_unknown" ? "刷新状态" : "刷新查看状态" })); expect(refresh).toHaveBeenCalledTimes(1);
