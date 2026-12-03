@@ -48,6 +48,7 @@ from ..retrieval.tree_builder import (
 )
 from ..retrieval.tree_cache import KBTreeCache, TreeCacheCapacityError, estimate_tree_entry_bytes
 from .answer_llm import deterministic_answer
+from .conversation_history import message_sources
 from .ledger import AgentLedgerManager, integer
 from .reference_contract import ReferenceResolver, clean_string
 from .session_service import SessionService, closing_cold_records, session_payload
@@ -2308,14 +2309,16 @@ class AgentRuntimeService:
                 "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
                 (state.session_id,),
             ).fetchall()
-            refs = {source for row in rows for source in json.loads(row["source_refs_json"])}
-            retained = set()
+            refs, retained = set(), set()
             for row in rows:
-                retained.update(
-                    self.journal.metadata(db, row["turn_id"])
-                    .get("retainedMessages", {})
-                    .get(row["message_id"], [])
-                )
+                try:
+                    sources, kept = message_sources(self, owner, state.session_id, db, row)
+                except AgentRuntimeError:
+                    # Preserve authoritative messages without reindexing hidden history.
+                    # Existing derived sources remain behind their original replay gates.
+                    return
+                refs.update(sources)
+                retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained)
             if retained or any(
                 not db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (ref,)).fetchone()
@@ -2554,18 +2557,7 @@ class AgentRuntimeService:
         for message in messages:
             try:
                 with self.kb_store.connection(owner) as db:
-                    retained = (
-                        self.journal.metadata(db, message["turn_id"])
-                        .get("retainedMessages", {})
-                        .get(message["message_id"], [])
-                    )
-                    self.journal.verify_sources(
-                        owner,
-                        json.loads(message["source_refs_json"]),
-                        retained_source_ids=retained,
-                        session_id=session_id,
-                        db=db,
-                    )
+                    message_sources(self, owner, session_id, db, message)
             except AgentRuntimeError:
                 message.update(body="", source_refs_json="[]", source_redacted=True)
         normalized = [
