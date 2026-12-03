@@ -312,6 +312,78 @@ def test_delete_scrubs_private_storage_preserves_track1(env):
     error(env.request("DELETE", f"/api/agent/sessions/{env.session}"), 404, "not_found")
 
 
+@pytest.mark.parametrize("source_key_prefix", ["independent-url:", "", "source:session:"])
+def test_delete_preserves_unrelated_url_with_colliding_session_identity(env, source_key_prefix):
+    env.run_turn("session content to erase")
+    source = source_key_prefix + env.session
+    env.kb.upsert_kb_source(OWNER, env.session, source_key=source, source_type="url", title=NEW)
+    session_b = env.new_session()
+    linked = env.kb.append_message(OWNER, session_b, NEW, source_ids=[source])
+    json_only = env.kb.append_message(OWNER, session_b, NEW, source_ids=[source])
+    with env.kb.transaction(OWNER) as db:
+        outbox_sources = {source, env.session}
+        for queued_source in outbox_sources:
+            db.execute(
+                "INSERT INTO kb_ingest_outbox VALUES(?,?,1,1,'upsert','running',?,NULL)",
+                (str(uuid4()), queued_source, env.clock()),
+            )
+        db.execute(
+            "DELETE FROM agent_source_refs WHERE target_type='message' AND target_id=?",
+            (json_only,),
+        )
+        db.execute(
+            "UPDATE agent_sessions SET notepad_json=? WHERE session_id=?",
+            (json.dumps({"source_type": "url", "source_id": env.session, "body": NEW}), session_b),
+        )
+        before = dict(
+            db.execute("SELECT * FROM kb_sources WHERE source_key=?", (source,)).fetchone()
+        )
+        notepad = db.execute(
+            "SELECT notepad_json FROM agent_sessions WHERE session_id=?", (session_b,)
+        ).fetchone()[0]
+    response = env.request("DELETE", f"/api/agent/sessions/{env.session}")
+    assert response.status_code == 200, response.text
+    with env.kb.connection(OWNER) as db:
+        row = db.execute("SELECT * FROM kb_sources WHERE source_key=?", (source,)).fetchone()
+        assert row is not None and dict(row) == before
+        assert dict(env.kb._live_source(db, source)) == before
+        for message in (linked, json_only):
+            assert tuple(
+                db.execute(
+                    "SELECT body,source_refs_json FROM agent_messages WHERE message_id=?",
+                    (message,),
+                ).fetchone()
+            ) == (NEW, json.dumps([source]))
+        assert (
+            db.execute(
+                "SELECT notepad_json FROM agent_sessions WHERE session_id=?", (session_b,)
+            ).fetchone()[0]
+            == notepad
+        )
+        assert db.execute(
+            "SELECT 1 FROM agent_source_refs WHERE source_id=? AND target_type='message' AND target_id=?",
+            (source, linked),
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM kb_tombstones WHERE source_type='url' AND source_id IN (?,?)",
+            (source, env.session),
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM kb_tombstones WHERE source_type='source' AND source_id=?", (source,)
+        ).fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM kb_sources WHERE source_type='session' AND source_id=?", (env.session,)
+        ).fetchone()
+        for queued_source in outbox_sources:
+            assert (
+                db.execute(
+                    "SELECT state FROM kb_ingest_outbox WHERE source_id=?", (queued_source,)
+                ).fetchone()[0]
+                == "running"
+            )
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_delete_cancels_running_stream_and_tasks(env):
     entered, cancelled = asyncio.Event(), asyncio.Event()
 
@@ -1124,7 +1196,10 @@ def test_delete_transitive_json_only_memory_and_all_dependents(env, identity_pre
     with env.kb.transaction(OWNER) as db:
         db.execute(
             "UPDATE agent_memories SET source_refs_json=? WHERE memory_id=?",
-            (json.dumps([identity_prefix + memory]), downstream),
+            (
+                json.dumps([{"source_type": "memory", "source_id": identity_prefix + memory}]),
+                downstream,
+            ),
         )
         db.execute(
             "INSERT INTO agent_tool_calls VALUES(?,?,'note_lookup',?,?,?,?)",

@@ -17,6 +17,7 @@ else:
     import _common as c
 
 STATE = ".rollback-state.json"
+LOCK = ".rollback.lock"
 RESTORE_PENDING = "restore-pending.json"
 
 STEPS = (
@@ -693,7 +694,7 @@ def restore_files(source, target, *, authority=None):
             continue
         if item.is_dir():
             c.private_dir(dest)
-        elif item.name not in {c.BLOCK, RESTORE_PENDING, STATE}:
+        elif item.name not in {c.BLOCK, RESTORE_PENDING, STATE, LOCK}:
             if item.suffix == ".sqlite3":
                 for suffix in ("-wal", "-shm", "-journal"):
                     c.path(Path(str(dest) + suffix)).unlink(missing_ok=True)
@@ -931,16 +932,22 @@ def _run(args, cleanup):
         revocations = (
             c.path(args.revocation_dir, exists=True) if args.revocation_dir else None
         )
+        if revocations is None:
+            binding = data / "recovery-layout.json"
+            if binding.exists():
+                revocations = c.path(
+                    c.read_json(binding)["revocation_dir"], exists=True
+                )
         artifacts = c.artifact_path(args, config)
         preservation_roots = [
             c.path(p, exists=True) for p in args.preserve_revocations_from
         ]
-        c.separate(
+        c.separate_runtime_roots(
             data,
-            config,
-            backup,
             revocations,
             artifacts,
+            config,
+            backup,
             args.receipt,
             *preservation_roots,
         )
@@ -961,9 +968,16 @@ def _run(args, cleanup):
                 or args.current_link.is_symlink(),
                 "release_link_invalid",
             )
-            c.separate(previous, data, config, backup, revocations, args.receipt)
-            c.separate(
-                args.current_link, data, config, backup, revocations, args.receipt
+            c.separate_runtime_roots(
+                data,
+                revocations,
+                artifacts,
+                config,
+                backup,
+                args.receipt,
+                *preservation_roots,
+                previous,
+                args.current_link,
             )
         c.tree(data)
         if revocations:
@@ -972,12 +986,6 @@ def _run(args, cleanup):
             c.tree(artifacts)
         for root in preservation_roots:
             c.tree(root)
-        if revocations is None:
-            binding = data / "recovery-layout.json"
-            if binding.exists():
-                revocations = c.path(
-                    c.read_json(binding)["revocation_dir"], exists=True
-                )
         operation_roots = dict(
             config=str(config),
             revocations=str(revocations) if revocations else None,
@@ -989,9 +997,17 @@ def _run(args, cleanup):
                 data, config, revocations, artifacts
             )
             receipt["staging_directory"] = str(stage)
-        lock_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # Native authority operations lock the authority's parent directory.
+        # For DATA/revocations that is DATA itself, so rollback serialization
+        # needs its own stable inode, retained across restore and retries.
+        lock_fd = os.open(
+            c.path(data / LOCK), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600
+        )
         cleanup.callback(os.close, lock_fd)
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.geteuid() == 0:
+            owner = data.stat()
+            os.fchown(lock_fd, owner.st_uid, owner.st_gid)
         state_file = data / STATE
         # Once verified is durable, writers may have committed newer facts.
         # This phase is irreversible: retries can only finish publication/startup.
@@ -1106,14 +1122,24 @@ def _run(args, cleanup):
                     restore_source = staging / "data"
                     # restore-v4 may inspect/replay the current image. Give it a
                     # disposable relocated copy, never the sealed preservation set.
+                    current_revocations = preserved / "revocations"
+                    if revocations is None:
+                        current_revocations = preserved / "data/revocations"
+                    elif revocations.is_relative_to(data):
+                        current_revocations = (
+                            preserved / "data" / revocations.relative_to(data)
+                        )
+                    current_artifacts = preserved / "artifacts"
+                    if artifacts is None:
+                        current_artifacts = preserved / "data/report-artifacts"
+                    elif artifacts.is_relative_to(data):
+                        current_artifacts = (
+                            preserved / "data" / artifacts.relative_to(data)
+                        )
                     _, current_data, _, _, _ = c.isolated(
                         preserved / "data",
-                        revocations=preserved / "revocations"
-                        if revocations
-                        else preserved / "data/revocations",
-                        artifacts=preserved / "artifacts"
-                        if artifacts
-                        else preserved / "data/report-artifacts",
+                        revocations=current_revocations,
+                        artifacts=current_artifacts,
                     )
                     (current_data / RESTORE_PENDING).unlink(missing_ok=True)
                     command = [
@@ -1345,15 +1371,15 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.receipt:
             c.path(args.receipt)
-            c.separate(
-                args.receipt,
+            for root in (
                 args.data_dir,
                 args.config,
                 args.backup_dir,
                 args.revocation_dir,
                 args.artifact_root,
                 *args.preserve_revocations_from,
-            )
+            ):
+                c.separate(args.receipt, root)
             if args.receipt.exists():
                 state_file = c.path(args.data_dir, exists=True) / STATE
                 c.require(state_file.exists(), "receipt_already_exists")

@@ -270,9 +270,9 @@ class SessionService:
                     private, owner, deleting=session_id, cleanup=archive_cleanup
                 )
                 with service.kb_store.transaction(owner) as db:
-                    identities, targets = self._provenance(db, session_id, archives, intent=intent)
+                    source_keys, targets = self._provenance(db, session_id, archives, intent=intent)
                     intent = dict(
-                        identities=sorted(identities),
+                        sourceKeys=sorted(source_keys),
                         targets=sorted(targets),
                         coldKey=intent["coldKey"] if intent else session["cold_storage_key"],
                     )
@@ -292,7 +292,12 @@ class SessionService:
                     # Retire the old derived summary sources now as well. Native
                     # cold recovery must not mistake a denied summary source for
                     # deletion of all independent records in its live session.
-                    self._erase(db, session_id, now, identities=identities, targets=targets)
+                    source_keys, targets = self._erase_closure(
+                        db, session_id, now, archives, source_keys, targets
+                    )
+                    intent.update(sourceKeys=sorted(source_keys), targets=sorted(targets))
+                    _save_intent(db, _DELETE_INTENT + session_id, intent, now)
+                    self._cancel_states(owner, targets, tasks)
                     # The target is being erased in full, so its SQL rewrite must
                     # never be replayed after its archive pointer is cleared.
                     db.execute(
@@ -302,7 +307,7 @@ class SessionService:
                 # An unfinished target journal can be discarded only after the
                 # deletion is durable, and before clearing/unlinking its archive.
                 self._retire_completed_rewrites(private, owner)
-                self._rewrite_archives(owner, archives, identities, targets)
+                self._rewrite_archives(owner, archives, source_keys, targets)
                 with service.kb_store.transaction(owner) as db:
                     control.execute(
                         "DELETE FROM wb_agent_stream_leases WHERE turn_id IN (SELECT turn_id FROM wb_agent_usage_ledger WHERE owner_user_id=? AND session_id=?)",
@@ -314,9 +319,12 @@ class SessionService:
                     )
                     # Include every write committed since the prepare snapshot,
                     # retaining its edges even after native archive recovery.
-                    identities, targets = self._provenance(db, session_id, archives, intent=intent)
+                    source_keys, targets = self._provenance(db, session_id, archives, intent=intent)
                     self._cancel_states(owner, targets, tasks)
-                    self._erase(db, session_id, now, identities=identities, targets=targets)
+                    source_keys, targets = self._erase_closure(
+                        db, session_id, now, archives, source_keys, targets
+                    )
+                    self._cancel_states(owner, targets, tasks)
                     db.execute(
                         "UPDATE agent_sessions SET deleted_at=?,title='',summary='',notepad_json='{}',cold_storage_key=NULL,cold_sha256=NULL WHERE session_id=?",
                         (now, session_id),
@@ -477,24 +485,28 @@ class SessionService:
         turn_sessions = {
             row["turn_id"]: row["session_id"] for table, row in records if table == "agent_turns"
         }
-        identities = set(intent["identities"]) if intent else set()
         targets = {tuple(t) for t in intent["targets"]} if intent else set()
+        # Source targets retain resolved keys across erasure/retry. Legacy intents'
+        # untyped "identities" also contain object IDs and cannot authorize sources.
+        source_keys = set(intent.get("sourceKeys", ())) if intent else set()
+        source_keys.update(identity for kind, identity in targets if kind == "source")
 
         def add(kind, identity):
             if not identity:
                 return
             kind = "session" if kind == "notepad" else kind
             targets.add((kind, identity))
-            identities.update((identity, f"{kind}:{identity}"))
+            if kind == "source":
+                source_keys.add(identity)
 
         add("session", session_id)
         for table, row in records:
             if row.get("session_id") == session_id:
                 add(*self._target(table, row))
         while True:
-            previous = (len(identities), len(targets))
+            previous = (len(source_keys), len(targets))
             for ref in refs:
-                if ref["source_id"] in identities:
+                if ref["source_id"] in source_keys:
                     add(ref["target_type"], ref["target_id"])
             for table, row in records:
                 kind, identity = self._target(table, row)
@@ -509,6 +521,7 @@ class SessionService:
                     for key in (
                         "source_refs_json",
                         "source_id",
+                        "source_type",
                         "memory_id",
                         "notepad_json",
                         "payload_json",
@@ -520,12 +533,11 @@ class SessionService:
                     dependencies["parent_node_id"] = nodes.get(row["parent_id"])
                 if kind in {"message", "tool", "event"}:
                     dependencies["turn_id"] = row.get("turn_id")
-                typed = self._typed_identities(identities, targets)
+                typed = self._typed_identities(source_keys, targets)
                 if (kind, identity) in targets or _references(dependencies, typed):
                     add(kind, identity)
                     if kind == "source":
-                        identities.add(row["source_id"])
-                        identities.add(row["source_key"])
+                        add(row["source_type"], row["source_id"])
                     if kind in {"message", "tool", "event"}:
                         # Execution metadata and SSE deltas can copy a result without
                         # repeating its sources. Erase the dependent turn as a unit.
@@ -535,15 +547,17 @@ class SessionService:
                             "session",
                             row.get("session_id") or turn_sessions.get(row.get("turn_id")),
                         )
-            if previous == (len(identities), len(targets)):
-                return identities, targets
+            if previous == (len(source_keys), len(targets)):
+                return source_keys, targets
 
     @staticmethod
-    def _typed_identities(identities, targets):
+    def _typed_identities(source_keys, targets):
         # Track 1 replay accepts schema-defined provenance only. Keep the kind
         # of each target; a coincidental ID in prose or another domain is not an edge.
-        typed = {"source": set(identities)}
+        typed = {"source": set(source_keys)}
         for kind, identity in targets:
+            if kind == "source":
+                continue
             kind = {"node": "kb_node", "notepad": "session"}.get(kind, kind)
             typed.setdefault(kind, set()).update((identity, f"{kind}:{identity}"))
         return typed
@@ -679,7 +693,7 @@ class SessionService:
             kb._bump(db)
         _finish_rewrite(kb, owner, intent)
 
-    def _rewrite_archives(self, owner, archives, identities, targets):
+    def _rewrite_archives(self, owner, archives, source_keys, targets):
         for session, records in archives:
             if self.runtime.session(owner, session["session_id"])["deleted_at"] is not None:
                 continue
@@ -688,7 +702,7 @@ class SessionService:
                 row, table = dict(record["row"]), record["table"]
                 if self._target(table, row) in targets or _references(
                     row.get("source_refs_json"),
-                    self._typed_identities(identities, targets),
+                    self._typed_identities(source_keys, targets),
                     source_refs=True,
                 ):
                     changed = True
@@ -723,11 +737,26 @@ class SessionService:
                     )
                 self._finish_rewrite(owner, intent)
 
-    def _erase(self, db, session_id, now, *, identities=None, targets=None):
+    def _erase_closure(self, db, session_id, now, archives, source_keys, targets):
+        # Undo can materialize a memory's tombstone source for the first time.
+        # Resolve those real keys and their dependents before rewriting cold
+        # archives, retaining the typed closure after its original edges vanish.
+        while True:
+            self._erase(db, session_id, now, source_keys=source_keys, targets=targets)
+            expanded = self._provenance(
+                db,
+                session_id,
+                archives,
+                intent=dict(sourceKeys=source_keys, targets=targets),
+            )
+            if expanded == (source_keys, targets):
+                return source_keys, targets
+            source_keys, targets = expanded
+
+    def _erase(self, db, session_id, now, *, source_keys=None, targets=None):
         kb = self.runtime.kb_store
-        if identities is None:
-            identities, targets = self._provenance(db, session_id, [])
-        sources = set(identities)
+        if source_keys is None:
+            source_keys, targets = self._provenance(db, session_id, [])
         nodes = {identity for kind, identity in targets if kind == "node"}
         for kind, target in targets:
             if kind == "memory":
@@ -770,8 +799,9 @@ class SessionService:
             elif kind == "event":
                 turn, _, seq = target.rpartition(":")
                 db.execute("DELETE FROM agent_turn_events WHERE turn_id=? AND seq=?", (turn, seq))
-            # Both raw IDs and their qualified spellings are permanent deny facts.
-            tombstone_ids = {target, f"{kind}:{target}"}
+            # Object aliases stay in their typed domain; generic source denial
+            # names only resolved keys, never an invented "source:" alias.
+            tombstone_ids = {target} if kind == "source" else {target, f"{kind}:{target}"}
             if kind == "session" and target != session_id:
                 # The live session must be able to publish a new clean summary.
                 tombstone_ids.clear()
@@ -796,11 +826,18 @@ class SessionService:
                     (target,),
                 )
         kb._delete_nodes(db, nodes)
-        for source in sources:
+        for source in source_keys:
             row = db.execute(
                 "SELECT source_type,source_id FROM kb_sources WHERE source_key=?", (source,)
             ).fetchone()
             if row:
+                # Legacy outbox entries can name an object's raw source alias.
+                # Resolve it while the source exists: another source's exact key
+                # or an ambiguous cross-domain alias must remain untouched.
+                db.execute(
+                    "UPDATE kb_ingest_outbox SET state='cancelled',error_code='source_deleted' WHERE source_id=? AND state IN ('pending','running') AND NOT EXISTS (SELECT 1 FROM kb_sources WHERE source_key=?) AND NOT EXISTS (SELECT 1 FROM kb_sources WHERE source_id=? AND source_key!=?)",
+                    (row["source_id"], row["source_id"], row["source_id"], source),
+                )
                 tombstone_ids = {source, row["source_id"]}
                 if row["source_type"] == "session" and row["source_id"] != session_id:
                     tombstone_ids.clear()

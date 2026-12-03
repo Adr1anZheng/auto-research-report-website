@@ -990,6 +990,208 @@ def test_native_commands_execute_only_on_clone_during_dry_run(state, native_cli)
         assert Path(command[command.index("--data-dir") + 1]).is_relative_to(stage)
 
 
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize("nested", ["revocations", "artifacts", "both"])
+def test_upgrade_and_rollback_support_nested_runtime_roots(state, tmp_path, dry, nested):
+    if nested in {"revocations", "both"}:
+        destination = state["data"] / "revocations"
+        state["revocations"].rename(destination)
+        state["revocations"] = destination
+    artifacts = c.private_dir(
+        state["data"] / "report-artifacts"
+        if nested in {"artifacts", "both"}
+        else tmp_path / "artifacts"
+    )
+    settings = c.read_json(state["config"])
+    settings.update(
+        WORKBENCH_REVOCATION_DIR=str(state["revocations"]),
+        WORKBENCH_ARTIFACT_ROOT=str(artifacts),
+    )
+    c.write_json(state["config"], settings)
+    enroll_native_fixture(state, artifacts)
+    add_private(state["data"])
+    before = snapshot(state["data"], state["config"], state["revocations"], artifacts)
+    upgraded = cli(
+        "upgrade",
+        state,
+        "--artifact-root",
+        artifacts,
+        "--receipt",
+        tmp_path / "nested-upgrade.json",
+        *(["--dry-run"] if dry else []),
+    )
+    working = dict(state)
+    working_artifacts = artifacts
+    if dry:
+        assert snapshot(state["data"], state["config"], state["revocations"], artifacts) == before
+        assert not state["backup"].exists()
+        stage = Path(upgraded["staging_directory"])
+        working.update(
+            data=stage / "data", config=stage / "config/site.json", backup=stage / "backup"
+        )
+        working["revocations"] = stage / (
+            "data/revocations" if nested in {"revocations", "both"} else "revocations"
+        )
+        working_artifacts = stage / (
+            "data/report-artifacts" if nested in {"artifacts", "both"} else "artifacts"
+        )
+    binding = c.read_json(working["data"] / "recovery-layout.json")
+    assert binding["revocation_dir"] == str(working["revocations"])
+    assert binding["artifact_root"] == str(working_artifacts)
+    assert (
+        c.native_backup_payload(working["backup"], c.validate_backup(working["backup"])) is not None
+    )
+    store = UserKBStore(working["data"], revocation_dir=working["revocations"])
+    try:
+        store.undo_memory(OWNER, "memory")
+    finally:
+        store.pool.close_all()
+    authority_before = snapshot(working["revocations"])
+    rollback_before = snapshot(
+        working["data"], working["config"], working["revocations"], working_artifacts
+    )
+    restored = cli(
+        "rollback",
+        working,
+        "--artifact-root",
+        working_artifacts,
+        "--receipt",
+        tmp_path / "nested-rollback.json",
+        *(["--dry-run"] if dry else []),
+    )
+    target = working["data"]
+    if dry:
+        assert (
+            snapshot(working["data"], working["config"], working["revocations"], working_artifacts)
+            == rollback_before
+        )
+        assert snapshot(state["data"], state["config"], state["revocations"], artifacts) == before
+        target = Path(restored["staging_directory"]) / "data"
+    else:
+        # Native restore may append retained legacy journals, never replace facts.
+        assert authority_before.items() <= snapshot(working["revocations"]).items()
+    binding = c.read_json(target / "recovery-layout.json")
+    assert Path(binding["revocation_dir"]).is_relative_to(target) == (
+        nested in {"revocations", "both"}
+    )
+    assert Path(binding["artifact_root"]).is_relative_to(target) == (
+        nested in {"artifacts", "both"}
+    )
+    if dry:
+        assert Path(binding["revocation_dir"]).is_relative_to(target.parent)
+        assert Path(binding["artifact_root"]).is_relative_to(target.parent)
+    with sql(target / "private-agents" / OWNER / "agent_kb.sqlite3") as conn:
+        assert conn.execute("SELECT body,state FROM agent_memories").fetchone() == ("", "retracted")
+    assert restored["steps"][4]["details"]["native_restore"] == "completed"
+    assert all(step["status"] == "ok" for step in restored["steps"])
+    assert not (target / c.BLOCK).exists()
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_v3_upgrade_clones_nested_authority_and_artifacts(state, tmp_path, dry):
+    nested_authority = state["data"] / "revocations"
+    state["revocations"].rename(nested_authority)
+    state["revocations"] = nested_authority
+    artifacts = c.private_dir(state["data"] / "report-artifacts")
+    settings = c.read_json(state["config"])
+    settings["WORKBENCH_REVOCATION_DIR"] = str(nested_authority)
+    settings["WORKBENCH_ARTIFACT_ROOT"] = str(artifacts)
+    c.write_json(state["config"], settings)
+    before = snapshot(state["data"], state["config"])
+    receipt = cli(
+        "upgrade",
+        state,
+        "--artifact-root",
+        artifacts,
+        "--receipt",
+        tmp_path / "nested-v3-upgrade.json",
+        *(["--dry-run"] if dry else []),
+    )
+    target = Path(receipt["staging_directory"]) / "data" if dry else state["data"]
+    if dry:
+        assert snapshot(state["data"], state["config"]) == before
+        assert not state["backup"].exists()
+    binding = c.read_json(target / "recovery-layout.json")
+    assert binding["revocation_dir"] == str(target / "revocations")
+    assert binding["artifact_root"] == str(target / "report-artifacts")
+    assert c.inventory(target / "workbench.sqlite3")["schema_version"] == 4
+    assert all(step["status"] == "ok" for step in receipt["steps"])
+
+
+def test_rollback_lock_serializes_operations_and_survives_restore(state, tmp_path):
+    cli("upgrade", state)
+    lock = state["data"] / rollback.LOCK
+    c.atomic(lock, b"")
+    state["backup"] = tmp_path / "backup-with-rollback-lock"
+    c.backup(state["data"], state["config"], state["revocations"], state["backup"])
+    inode = lock.stat().st_ino
+    with lock.open("rb") as guard:
+        rollback.fcntl.flock(guard.fileno(), rollback.fcntl.LOCK_EX | rollback.fcntl.LOCK_NB)
+        before = snapshot(state["data"], state["config"], state["revocations"])
+        cli("rollback", state, success=False)
+        assert snapshot(state["data"], state["config"], state["revocations"]) == before
+        assert not (state["data"] / c.BLOCK).exists()
+    cli("rollback", state)
+    assert lock.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("operation", ["upgrade", "rollback"])
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(
+    "trap",
+    [
+        "root_is_data",
+        "root_contains_data",
+        "same_roots",
+        "nested_roots",
+        "config_in_data",
+        "backup_in_data",
+        "receipt_in_data",
+        "receipt_in_authority",
+        "symlink",
+        "traversal",
+    ],
+)
+def test_nested_root_exceptions_retain_path_and_overlap_guards(
+    state, tmp_path, operation, dry, trap
+):
+    if operation == "rollback":
+        cli("upgrade", state)
+    artifacts = c.private_dir(state["data"] / "report-artifacts")
+    extra = ["--artifact-root", artifacts]
+    expected_error = "overlapping_targets"
+    if trap == "root_is_data":
+        state["revocations"] = state["data"]
+    elif trap == "root_contains_data":
+        state["revocations"] = state["data"].parent
+    elif trap == "same_roots":
+        extra = ["--artifact-root", state["revocations"]]
+    elif trap == "nested_roots":
+        extra = ["--artifact-root", c.private_dir(state["revocations"] / "artifacts")]
+    elif trap == "config_in_data":
+        destination = state["data"] / "site.json"
+        c.atomic(destination, state["config"].read_bytes())
+        state["config"] = destination
+    elif trap == "backup_in_data":
+        state["backup"] = c.private_dir(state["data"] / "unsafe-backup")
+    elif trap.startswith("receipt_in_"):
+        root = state["data"] if trap == "receipt_in_data" else state["revocations"]
+        extra += ["--receipt", root / "unsafe-receipt.json"]
+    elif trap == "symlink":
+        destination = tmp_path / "linked-authority"
+        destination.symlink_to(state["revocations"], target_is_directory=True)
+        state["revocations"] = destination
+        expected_error = "symlink_rejected"
+    else:
+        state["revocations"] = state["data"] / ".." / "revocations"
+        expected_error = "path_invalid"
+    before = snapshot(state["data"], state["config"], tmp_path / "revocations")
+    receipt = cli(operation, state, *extra, *(["--dry-run"] if dry else []), success=False)
+    assert expected_error in receipt["errors"]
+    assert snapshot(state["data"], state["config"], tmp_path / "revocations") == before
+    assert not (state["data"] / c.BLOCK).exists()
+
+
 @pytest.mark.parametrize("status", range(2, 9))
 def test_native_envelope_errors_preserve_all_frozen_exit_codes(
     native_cli, monkeypatch, capsys, status

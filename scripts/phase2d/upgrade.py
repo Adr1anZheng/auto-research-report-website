@@ -75,7 +75,9 @@ def run(args):
                 else None
             )
             artifacts = c.artifact_path(args, config)
-            c.separate(data, backup, config, revocations, artifacts, args.receipt)
+            c.separate_runtime_roots(
+                data, revocations, artifacts, backup, config, args.receipt
+            )
             c.require(args.dry_run or not backup.exists(), "backup_already_exists")
             c.tree(data)
             if revocations:
@@ -234,14 +236,14 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.receipt:
             c.path(args.receipt)
-            c.separate(
-                args.receipt,
+            for root in (
                 args.data_dir,
                 args.config,
                 args.backup_dir,
                 args.revocation_dir,
                 args.artifact_root,
-            )
+            ):
+                c.separate(args.receipt, root)
         receipt = run(args)
         if not receipt["ok"] and args.receipt:
             c.write_json(args.receipt, receipt)

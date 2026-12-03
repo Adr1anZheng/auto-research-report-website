@@ -164,14 +164,7 @@ def verify(
         if artifact_root is None and config:
             artifact_root = c.artifact_path(None, config)
         artifact_root = c.path(artifact_root, exists=True) if artifact_root else None
-        # Native layouts may keep authority/artifacts inside the data root.
-        # They must remain distinct from each other and cannot be the data root.
-        roots = [root for root in (revocation_dir, artifact_root) if root is not None]
-        c.require(all(root != data for root in roots), "overlapping_targets")
-        c.separate(*roots)
-        c.separate(
-            data, config, *[root for root in roots if not root.is_relative_to(data)]
-        )
+        c.separate_runtime_roots(data, revocation_dir, artifact_root, config)
         c.tree(data)
         check("permissions", permissions)
         # Dry verification does not permit SQLite to create SHM in the source.
@@ -217,13 +210,13 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.receipt:
             c.path(args.receipt)
-            c.separate(
-                args.receipt,
+            for root in (
                 args.data_dir,
                 args.config,
                 args.revocation_dir,
                 args.artifact_root,
-            )
+            ):
+                c.separate(args.receipt, root)
         receipt = verify(
             args.data_dir,
             args.config,

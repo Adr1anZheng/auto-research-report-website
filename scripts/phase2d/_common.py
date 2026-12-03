@@ -605,6 +605,18 @@ def separate(*paths):
             )
 
 
+def separate_runtime_roots(data, revocations, artifacts, *other_paths):
+    """Only authority/artifact roots may be descendants of the data directory."""
+    roots = [root for root in (revocations, artifacts) if root is not None]
+    require(all(root != data for root in roots), "overlapping_targets")
+    separate(*roots)
+    separate(
+        data,
+        *other_paths,
+        *[root for root in roots if not root.is_relative_to(data)],
+    )
+
+
 def backup(data, config, revocations, target, *, artifact_root=None):
     separate(data, target)
     require(not target.exists(), "backup_already_exists")
