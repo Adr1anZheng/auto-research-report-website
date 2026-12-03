@@ -89,9 +89,11 @@ type ProblemLabels = {
 export type AnalysisCopy = {
   eyebrow?: string;
   title?: string;
+  scope?: string;
   background?: string;
   progress?: string;
   opportunity?: string;
+  showStepTags?: boolean;
 };
 
 export default function AclGraphAnalysis({
@@ -104,6 +106,7 @@ export default function AclGraphAnalysis({
   globalScopeLabel,
   copy = {},
   renderRelatedEvidence,
+  renderProgressLinks,
 }: {
   problems?: readonly AclGraphProblem[]; heading?: string; eyebrow?: string; testId?: string;
   problemLabels?: Partial<ProblemLabels>;
@@ -111,6 +114,7 @@ export default function AclGraphAnalysis({
   renderProblemFooter?: (problem: AclGraphProblem) => ReactNode;
   copy?: AnalysisCopy;
   renderRelatedEvidence?: (problem: AclGraphProblem) => ReactNode;
+  renderProgressLinks?: (problem: AclGraphProblem) => ReactNode;
 }) {
   const labels: ProblemLabels = {
     background: copy.background ?? "背景（痛点与场景）",
@@ -188,8 +192,9 @@ export default function AclGraphAnalysis({
 
   return <div className="acl-analysis" data-testid={testId}>
     <header className="acl-analysis-overview">
-      <p className="acl-analysis-eyebrow">{copy.eyebrow ?? eyebrow}</p>
+      {copy.eyebrow !== "" && <p className="acl-analysis-eyebrow">{copy.eyebrow ?? eyebrow}</p>}
       <h2>{copy.title ?? heading}</h2>
+      {copy.scope && <p>{copy.scope}</p>}
       <div className="acl-analysis-stats" aria-label="专题剖析统计">
         <span><strong>{stats.problems}</strong> {labels.count}</span>
         <span>{stats.papers === stats.fulltextPapers ? `${stats.fulltextPapers} 篇全文论文` : `${stats.papers} 篇论文（全文 ${stats.fulltextPapers}）`}</span>
@@ -241,13 +246,17 @@ export default function AclGraphAnalysis({
         <div className="acl-gap-panel">
           <div className="acl-gap-grid">
             <div className="acl-gap-step acl-gap-background">
-              <span className="acl-gap-step-tag">01</span><h3>{labels.background}</h3><p>{problem.gap.background}</p>
+              {copy.showStepTags !== false && <span className="acl-gap-step-tag">01</span>}
+              <h3>{labels.background}</h3><p>{problem.gap.background}</p>
             </div>
             <div className="acl-gap-step acl-gap-limits">
-              <span className="acl-gap-step-tag">02</span><h3>{labels.progress}</h3><p>{problem.gap.existingLimitations}</p>
+              {copy.showStepTags !== false && <span className="acl-gap-step-tag">02</span>}
+              <h3>{labels.progress}</h3><p>{problem.gap.existingLimitations}</p>
+              {renderProgressLinks?.(problem)}
             </div>
             <div className="acl-gap-step acl-gap-opportunity">
-              <span className="acl-gap-step-tag">03</span><h3>{labels.opportunity}</h3><p>{problem.gap.researchOpportunity}</p>
+              {copy.showStepTags !== false && <span className="acl-gap-step-tag">03</span>}
+              <h3>{labels.opportunity}</h3><p>{problem.gap.researchOpportunity}</p>
             </div>
           </div>
           {problem.gap.keyTakeaway && <div className="acl-gap-takeaway"><strong>关键判断</strong><p>{problem.gap.keyTakeaway}</p></div>}

@@ -12,7 +12,9 @@ export type AclGraphAscendApplicability = "ascend_native" | "ascend_pr_available
 export type AclGraphPrState = "open" | "merged" | "closed";
 export type AclGraphEvidenceRef = { refId: string; section: string; quoteExcerpt: string; metrics: string[]; sourceUrl?: string };
 export type AclGraphPaperDesignPoint = { title: string; challengeAddressed: string; mechanism: string };
-export type AclGraphPaperProblem = { scenario: string; existingGap: string; impact: string };
+export type AclGraphPaperProblem =
+  | { scenario: string; existingGap: string; impact: string }
+  | { question: string; inputs: string; output: string; constraints: string };
 export type AclGraphPaperMethod = { keyIdea: string; designPoints: AclGraphPaperDesignPoint[] };
 export type AclGraphPaperEffectsAndLimits = {
   performanceSummary: string;
@@ -230,7 +232,11 @@ export function validateAclGraphProblems(problems: unknown): string[] {
       if (["ccf_a", "top_venue", "peer_reviewed"].includes(String(row.venueTier)) && row.publicationStatus !== "accepted") fail(`${path}.publicationStatus`, "published venue requires accepted status");
       if (row.citationCount !== undefined && (!Number.isSafeInteger(row.citationCount) || Number(row.citationCount) < 0)) fail(`${path}.citationCount`, "expected a non-negative safe integer");
       array(row.authors, `${path}.authors`, true).forEach((author, i) => string(author, `${path}.authors[${i}]`));
-      strings(object(row.problem, `${path}.problem`), ["scenario", "existingGap", "impact"], `${path}.problem`);
+      const problem = object(row.problem, `${path}.problem`);
+      const problemFields = "question" in problem
+        ? ["question", "inputs", "output", "constraints"]
+        : ["scenario", "existingGap", "impact"];
+      strings(problem, problemFields, `${path}.problem`);
       const method = object(row.method, `${path}.method`);
       string(method.keyIdea, `${path}.method.keyIdea`);
       array(method.designPoints, `${path}.method.designPoints`, true).forEach((point, i) => {
