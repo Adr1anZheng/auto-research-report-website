@@ -117,7 +117,7 @@ describe("Phase 2C live create_app HTTP/SSE full stack", () => {
     expect(anchorParams.has("pre")).toBe(false); expect(anchorParams.has("suf")).toBe(false);
     expect([...anchorParams.keys()]).toEqual(["ptr", "s", "e"]);
     for (const excerpt of [selected, NESTED_TEXT, ...NESTED_TEXT.split(selected)]) expect(decodeURIComponent(body.target.anchor!)).not.toContain(excerpt);
-    await click("原文", "tab"); await click("阅读与笔记"); expect(await screen.findByRole("button", { name: /打开高亮笔记/ })).toBeTruthy();
+    await click("正文", "tab"); expect(await screen.findByRole("button", { name: /打开高亮笔记/ })).toBeTruthy();
     const section = document.querySelector<HTMLElement>(`[data-report-section-anchor="${NESTED_SECTION}"]`)!;
     fireEvent.click(within(section).getByRole("button", { name: "就这节提问" }));
     expect(jar.requests(/\/sessions\/[^/]+\/turns$/, "POST")).toHaveLength(0);
