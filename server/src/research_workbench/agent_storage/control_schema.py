@@ -530,6 +530,18 @@ def _safe_file(info):
         raise ControlSchemaError("unsafe Control-Plane file type, links, or permissions")
 
 
+def _proc_fd_available():
+    try:
+        info = os.stat("/proc/self/fd")
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return False
+        raise
+    if not stat.S_ISDIR(info.st_mode):
+        raise ControlSchemaError("/proc/self/fd must be a directory")
+    return True
+
+
 def _check_sidecars(directory, basename):
     for suffix in ("-wal", "-shm", "-journal"):
         for attempt in range(3):
@@ -618,7 +630,13 @@ class _ControlPathWatch:
             self._entry_names.clear()
             self._entries.clear()
 
-    def add(self, directory, *, entries=False, entry_name=None):
+    def close(self):
+        self._finalize()
+        self._watches.clear()
+        self._entry_names.clear()
+        self._entries.clear()
+
+    def add(self, directory, *, entries=False, entry_name=None, verified_path=None):
         # IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR. Watch the pinned directory
         # inode, so moving any ancestor leaves evidence even after restoration.
         mask = 0x400 | 0x800 | 0x01000000
@@ -627,10 +645,16 @@ class _ControlPathWatch:
             # names when reading: concurrent WAL/SHM/journal churn is harmless.
             # IN_MASK_ADD preserves any existing inode and entry watches.
             mask |= 0x20000000 | 0x40 | 0x80 | 0x100 | 0x200
-        watch = self._add(self.fd, os.fsencode(f"/proc/self/fd/{directory}"), mask)
+        target = f"/proc/self/fd/{directory}"
+        if verified_path is not None:
+            mask |= 0x02000000  # IN_DONT_FOLLOW: never watch a substituted symlink.
+            target = str(verified_path)
+        watch = self._add(self.fd, os.fsencode(target), mask)
         if watch < 0:
             raise OSError(ctypes.get_errno(), "cannot watch Control-Plane directory")
         self._watches.add(watch)
+        if verified_path is not None:
+            _verify_directory_chain(((directory, verified_path),))
         if entry_name is not None:
             self._entry_names.setdefault(watch, set()).add(os.fsencode(entry_name))
         elif entries:
@@ -671,17 +695,117 @@ def _is_unwritable_dir(info):
     return _is_root_immutable_dir(info) or not (info.st_mode & 0o222)
 
 
-def _check_sqlite_inode(path, directory, identity, *, connection):
+def _verify_directory_chain(chain):
+    for descriptor, verified_path in chain:
+        pinned = os.fstat(descriptor)
+        current = os.stat(verified_path, follow_symlinks=False)
+        if (
+            not stat.S_ISDIR(pinned.st_mode)
+            or not stat.S_ISDIR(current.st_mode)
+            or (pinned.st_dev, pinned.st_ino) != (current.st_dev, current.st_ino)
+        ):
+            raise ControlSchemaError("Control-Plane database path changed during open")
+
+
+class _ControlPathGuard:
+    """Own a no-/proc watch queue and pinned descriptors for the full path."""
+
+    def __init__(self, verified_dir, *, entries=False):
+        self.verified_dir = Path(verified_dir)
+        if not self.verified_dir.is_absolute() or ".." in self.verified_dir.parts:
+            raise ControlSchemaError("explicit absolute directory path required")
+        self.chain = []
+        self.watch = _ControlPathWatch()
+        try:
+            ancestor_flags = (
+                getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            )
+            leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            verified_path = Path(self.verified_dir.anchor)
+            anchor_is_leaf = self.verified_dir == verified_path
+            directory = os.open(verified_path, leaf_flags if anchor_is_leaf else ancestor_flags)
+            self.chain.append((directory, verified_path))
+            parent_wd = self.watch.add(
+                directory, entries=anchor_is_leaf and entries, verified_path=verified_path
+            )
+            for index, component in enumerate(self.verified_dir.parts[1:]):
+                parent_info = os.fstat(directory)
+                if parent_info.st_mode & 0o022 and not (
+                    parent_info.st_mode & stat.S_ISVTX and parent_info.st_uid == 0
+                ):
+                    raise ControlSchemaError("unsafe writable ancestor directory")
+                leaf = index == len(self.verified_dir.parts) - 2
+                child = os.open(component, leaf_flags if leaf else ancestor_flags, dir_fd=directory)
+                child_path = verified_path / component
+                self.chain.append((child, child_path))
+                try:
+                    child_wd = self.watch.add(
+                        child, entries=leaf and entries, verified_path=child_path
+                    )
+                except OSError as exc:
+                    if leaf or exc.errno != errno.EACCES or not _is_unwritable_dir(os.fstat(child)):
+                        raise
+                    if parent_wd is not None:
+                        self.watch.add(
+                            directory,
+                            entries=True,
+                            entry_name=component,
+                            verified_path=verified_path,
+                        )
+                    elif not _is_root_immutable_dir(parent_info):
+                        raise
+                    child_wd = None
+                directory, verified_path, parent_wd = child, child_path, child_wd
+            if os.fstat(directory).st_mode & 0o022:
+                raise ControlSchemaError("unsafe writable database parent")
+            self.directory = directory
+            self.verify()
+        except BaseException:
+            self.close()
+            raise
+
+    def enable_entries(self):
+        self.watch.add(self.directory, entries=True, verified_path=self.verified_dir)
+
+    def verify(self):
+        _verify_directory_chain(self.chain)
+
+    def check(self, basename):
+        self.watch.check(basename)
+
+    def close(self):
+        try:
+            self.watch.close()
+        finally:
+            while self.chain:
+                descriptor, _ = self.chain.pop()
+                os.close(descriptor)
+
+
+def _check_sqlite_inode(path, directory, identity, *, connection, verified_dir=None, chain=None):
     current = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     _safe_file(current)
     if (current.st_dev, current.st_ino) != identity:
         raise ControlSchemaError("Control-Plane database replaced during open")
-    canonical = os.readlink(f"/proc/self/fd/{directory}") + "/" + path.name
+    canonical = (
+        os.readlink(f"/proc/self/fd/{directory}") + "/" + path.name
+        if verified_dir is None
+        else str(Path(verified_dir) / path.name)
+    )
     main = next(
         (row[2] for row in connection.execute("PRAGMA database_list") if row[1] == "main"), None
     )
-    if not main or os.path.realpath(main) != canonical:
+    if (
+        not main
+        or os.path.realpath(main) != canonical
+        or (verified_dir is not None and os.path.normpath(main) != canonical)
+    ):
         raise ControlSchemaError("SQLite opened a different database path")
+    if verified_dir is not None:
+        if not chain:
+            raise ControlSchemaError("verified database directory chain required")
+        _verify_directory_chain(chain)
+        return
     # The caller watches every ancestor and the DB entry from BEFORE stat/open
     # through AFTER this check. That proves this filename stayed bound to the
     # pinned inode while SQLite resolved/opened it, including pUnused fd reuse.
@@ -703,7 +827,37 @@ def _check_sqlite_inode(path, directory, identity, *, connection):
 def _open_control(database_path, *, readonly=False):
     path = _path(database_path)
     directory = db = None
+    guard = None
     try:
+        proc_fd = _proc_fd_available()
+        if not proc_fd:
+            with _CONTROL_DESCRIPTOR_LOCK:
+                guard = _ControlPathGuard(path.parent, entries=True)
+                directory = guard.directory
+                info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+                _safe_file(info)
+                identity = info.st_dev, info.st_ino
+                _check_sidecars(directory, path.name)
+                guard.verify()
+                guard.check(path.name)
+                uri = (guard.verified_dir / path.name).as_uri() + (
+                    "?mode=ro" if readonly else "?mode=rw"
+                )
+                db = sqlite3.connect(uri, uri=True, timeout=30, isolation_level=None)
+                guard.check(path.name)
+                db.execute("PRAGMA schema_version").fetchone()
+                _check_sqlite_inode(
+                    path,
+                    directory,
+                    identity,
+                    connection=db,
+                    verified_dir=guard.verified_dir,
+                    chain=guard.chain,
+                )
+                _check_sidecars(directory, path.name)
+                guard.check(path.name)
+            yield db
+            return
         # Bound the number of inotify instances even during a request burst.
         # This mutex is held only through opening/verification, never user SQL.
         with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
@@ -763,7 +917,9 @@ def _open_control(database_path, *, readonly=False):
             if db is not None:
                 db.close()
         finally:
-            if directory is not None:
+            if guard is not None:
+                guard.close()
+            elif directory is not None:
                 os.close(directory)
 
 
