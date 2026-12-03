@@ -25,6 +25,7 @@ def migrate(args, database, revocations=None, artifacts=None, *, operations=None
                 "--seed-default-quotas",
             ],
         )
+        c.private_dir(database.parent / "private-agents")
         return {"migration": "native", "quota_columns": list(c.QUOTAS)}
     else:
         c.target_command(
@@ -100,10 +101,9 @@ def run(args):
             if args.receipt:
                 c.path(args.receipt)
             if args.dry_run:
-                stage, data, config, revocations = c.isolated(data, config, revocations)
-                if artifacts:
-                    c.copy_tree(artifacts, stage / "artifacts", physical=True)
-                    artifacts = stage / "artifacts"
+                stage, data, config, revocations, artifacts = c.isolated(
+                    data, config, revocations, artifacts
+                )
                 backup = stage / "backup"
                 receipt["staging_directory"] = str(stage)
             baseline = c.inventory(data / "workbench.sqlite3")
@@ -139,7 +139,10 @@ def run(args):
             details.update(
                 c.backup(data, config, revocations, backup, artifact_root=artifacts)
             )
-            if operations.supports("backup-v4"):
+            if (
+                operations.supports("backup-v4")
+                and (data / "recovery-layout.json").exists()
+            ):
                 c.write_json(
                     backup / "backup-pending.json",
                     {"status": "native_backup"},
@@ -153,8 +156,10 @@ def run(args):
                     str(native),
                     *c.root_arguments(revocations, artifacts),
                 ]
-                if args.source_commit:
-                    command += ["--source-commit", args.source_commit]
+                source_commit = args.source_commit
+                if source_commit is None:
+                    source_commit = c.source_commit(args)
+                command += ["--source-commit", source_commit]
                 result = operations.run("backup-v4", command)
                 sha256 = c.manifest_digest(native, result)
                 details.update(

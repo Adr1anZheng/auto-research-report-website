@@ -212,16 +212,8 @@ print(json.dumps(available))
         require(self.supports(operation), "operation_unavailable")
         mode_flag = "--dry-run" if dry_run else "--execute"
         argv = ["-m", "research_workbench.operations", operation]
-        help_text = target_command(self.args, [*argv, "--help"])
-        flags = [
-            value
-            for value in arguments
-            if isinstance(value, str) and value.startswith("--")
-        ]
-        require(
-            all(flag.encode() in help_text for flag in [*flags, mode_flag]),
-            "v4_cli_contract_unknown",
-        )
+        # Flags are the frozen v4 protocol. Native operations intentionally does
+        # not expose subcommand --help (it returns an invalid_arguments receipt).
         result = target_process(self.args, [*argv, *map(str, arguments), mode_flag])
         try:
             require(
@@ -266,6 +258,24 @@ print(json.dumps(available))
         if require_ready and ready is not True:
             raise Refused("native_recovery_pending", 7)
         return envelope
+
+
+def source_commit(args):
+    """Pin native backup provenance to the selected release, or require it explicitly."""
+    release = getattr(args, "release_dir", None) or Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        ["git", "-C", str(release), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    value = result.stdout.strip()
+    require(
+        result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", value),
+        "source_commit_required",
+    )
+    return value
 
 
 def root_arguments(revocations=None, artifacts=None):
@@ -519,18 +529,69 @@ def copy_tree(source, target, *, physical=False):
                 integrity(conn)
 
 
-def isolated(data, config=None, revocations=None):
+def relocate_layout(data, revocations, artifacts):
+    """Rebind a copied image only after checking its copied deployment identity."""
+    binding = data / "recovery-layout.json"
+    if not binding.exists():
+        return
+    value = read_json(binding)
+    encoded = (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n"
+    ).encode()
+    require(binding.read_bytes() == encoded, "recovery_layout_noncanonical")
+    require(
+        set(value)
+        == {"schema_version", "deployment_id", "revocation_dir", "artifact_root"},
+        "recovery_layout_invalid",
+    )
+    authority = path(revocations or data / "revocations", exists=True)
+    metadata = read_json(authority / "deployment.json")
+    require(
+        metadata.get("deployment_id") == value["deployment_id"], "deployment_mismatch"
+    )
+    value.update(
+        revocation_dir=str(authority),
+        artifact_root=str(path(artifacts or data / "report-artifacts")),
+    )
+    atomic(
+        binding,
+        (
+            json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            + "\n"
+        ).encode(),
+    )
+
+
+def isolated(data, config=None, revocations=None, artifacts=None):
     stage = Path(tempfile.mkdtemp(prefix="phase2d-drill-"))
+    if (data / "recovery-layout.json").exists():
+        binding = read_json(data / "recovery-layout.json")
+        revocations = revocations or path(binding["revocation_dir"], exists=True)
+        artifacts = artifacts or path(binding["artifact_root"])
     copy_tree(data, stage / "data", physical=True)
     if config:
         atomic(stage / "config" / "site.json", config.read_bytes())
-    if revocations:
-        copy_tree(revocations, stage / "revocations", physical=True)
+    relocated = []
+    for name, source in (("revocations", revocations), ("artifacts", artifacts)):
+        target = None
+        if source is not None:
+            target = (
+                stage / "data" / source.relative_to(data)
+                if source.is_relative_to(data)
+                else stage / name
+            )
+            if not source.is_relative_to(data) and source.exists():
+                copy_tree(source, target, physical=True)
+            elif not source.exists():
+                private_dir(target)
+        relocated.append(target)
+    relocate_layout(stage / "data", *relocated)
     return (
         stage,
         stage / "data",
-        stage / "config" / "site.json" if config else None,
-        stage / "revocations" if revocations else None,
+        stage / "config/site.json" if config else None,
+        *relocated,
     )
 
 
@@ -659,6 +720,49 @@ def native_backup_payload(backup_dir, manifest):
     )
     root = path(backup_dir / native["path"], exists=True)
     return root, manifest_digest(root, expected=native["manifest_sha256"])
+
+
+def merge_native_authorities(data, authority, sources, *, args=None):
+    """Union validated opaque streams through Track 1, preserving sealed sources."""
+    roots = []
+    with tempfile.TemporaryDirectory(prefix="phase2d-authorities-") as temporary:
+        for source in dict.fromkeys(sources):
+            if not source.exists():
+                continue
+            files = tree(source)
+            chained = any(
+                p.name in {"revocations.jsonl", "streams.jsonl"} for p in files
+            )
+            if not (source / "deployment.json").exists():
+                require(not chained, "native_authority_missing")
+                continue
+            target = Path(temporary) / str(len(roots)) / "revocations"
+            copy_tree(source, target)
+            roots.append(target)
+        if not roots:
+            return 0
+        code = """
+import json
+import sys
+from research_workbench.agent_storage.revocation_log import merge_revocation_roots
+from research_workbench.agent_storage.recovery import operation_error
+try:
+    count = merge_revocation_roots(sys.argv[2], sys.argv[3:], data_dir=sys.argv[1])
+except Exception as exc:
+    raise SystemExit(operation_error(exc).exit_code)
+print(json.dumps(count))
+"""
+        result = target_process(
+            args, ["-c", code, str(data), str(authority), *map(str, roots)]
+        )
+        if result.returncode:
+            raise Refused(
+                "native_authority_merge_failed",
+                result.returncode if result.returncode in range(2, 9) else 8,
+            )
+        count = strict_json(result.stdout)
+        require(type(count) is int and count >= 0, "native_authority_merge_contract")
+        return count
 
 
 def native_recovery(

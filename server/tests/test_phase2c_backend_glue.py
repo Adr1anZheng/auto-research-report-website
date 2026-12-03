@@ -4,10 +4,11 @@ import asyncio
 import gzip
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -17,7 +18,7 @@ import pytest
 import test_phase2b_fault_matrix_e2e as matrix
 from test_agent_runtime_and_sse import FakeSystemOne, frames
 from test_phase2b_fault_matrix_e2e import ADMIN, OTHER, OWNER, Browser
-from test_research_skill_and_outbox import EXCERPT, report_data
+from test_research_skill_and_outbox import EXCERPT, raw_rows, report_data
 
 from research_workbench.agent_runtime import AgentRuntimeError, session_service
 from research_workbench.agent_runtime.engine import AgentRuntimeService
@@ -1344,7 +1345,15 @@ def test_cold_rewrite_crash_preserves_independent_message(
     deletion = f"/api/agent/sessions/{env.session}"
     error(env.request("DELETE", deletion), 500, "internal_error")
     assert crashed
-    assert env.runtime.session(OWNER, session_b)["cold_sha256"] == old["cold_sha256"]
+    # Inspect crash state below the public read-before-replay recovery gate.
+    assert (
+        raw_rows(
+            env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3",
+            "SELECT cold_sha256 FROM agent_sessions WHERE session_id=?",
+            (session_b,),
+        )[0]["cold_sha256"]
+        == old["cold_sha256"]
+    )
     assert (hashlib.sha256(path.read_bytes()).hexdigest() != old["cold_sha256"]) == (
         crash_stage == "replaced"
     )
@@ -1497,7 +1506,7 @@ def test_delete_preserves_unrelated_pending_native_rewrite(
                 )
     journal = root / "cold" / ".rewrite-intents" / (session_b + ".json")
     staged = archive.with_name(staged_name)
-    journal_bytes, staged_bytes = journal.read_bytes(), staged.read_bytes()
+    staged_bytes = staged.read_bytes()
     assert intent["old_sha256"] != intent["new_sha256"]
 
     def forbid_sql_replay(*_):
@@ -1519,9 +1528,11 @@ def test_delete_preserves_unrelated_pending_native_rewrite(
         assert (json.loads(pending[0]) if pending else None) == (
             stale if sql_state == "stale" else None
         )
-        assert journal.read_bytes() == journal_bytes and staged.read_bytes() == staged_bytes
-        assert archive.read_bytes() == original
-        assert env.runtime.session(OWNER, session_b)["cold_sha256"] == intent["old_sha256"]
+        # The public checkout completes the native journal; stale SQL intents
+        # cannot overwrite it or erase the unrelated session's independent data.
+        assert not journal.exists() and not staged.exists()
+        assert archive.read_bytes() == staged_bytes
+        assert env.runtime.session(OWNER, session_b)["cold_sha256"] == intent["new_sha256"]
         records = load_cold_session(env.kb, OWNER, session_b)
         assert (
             next(r["row"]["body"] for r in records if r["row"].get("message_id") == message) == NEW
@@ -1895,7 +1906,12 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
     memory, session_b, _ = copy_report_memory(env)
     turn = env.reserve("in-flight independent request", session=session_b)
     kb = UserKBStore(env.kb.data_dir, clock=env.clock)
+    # Pin the second runtime before raw fault injection can exercise SQLite
+    # descriptor reuse; the normal writer still goes through its public gate.
+    with kb.connection(OWNER):
+        pass
     worker = AgentRuntimeService(control_store=env.control, kb_store=kb, clock=env.clock)
+    private_path = env.kb.data_dir / "private-agents" / OWNER / "agent_kb.sqlite3"
     paused, resume = Event(), Event()
     rewrite = env.runtime.sessions._rewrite_archives
 
@@ -1906,11 +1922,27 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
 
     monkeypatch.setattr(env.runtime.sessions, "_rewrite_archives", pause_after_prepare)
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
+        with ThreadPoolExecutor(max_workers=2) as pool:
             deletion = pool.submit(env.request, "DELETE", f"/api/agent/sessions/{env.session}")
             try:
                 assert paused.wait(5)
-                with kb.connection(OWNER) as db:
+                # A public writer may wait for synchronous replay's cold lock,
+                # but must never write through the committed revocation fence.
+                attempted = Event()
+
+                def normal_writer():
+                    attempted.set()
+                    worker.journal.append(
+                        OWNER,
+                        turn["turnId"],
+                        "message.delta",
+                        dict(messageId="late", text=SECRET),
+                        source_ids=["memory:" + memory],
+                    )
+
+                writing = pool.submit(normal_writer)
+                assert attempted.wait(5)
+                with closing(sqlite3.connect(private_path)) as db:
                     assert (
                         db.execute(
                             "SELECT deleted_at FROM agent_sessions WHERE session_id=?",
@@ -1924,18 +1956,10 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
                                 "SELECT 1 FROM kb_tombstones WHERE source_type=? AND source_id=? AND permanently_blocked=1",
                                 (kind, source),
                             ).fetchone()
-                # A normal writer in another runtime must fail closed immediately.
-                with pytest.raises(AgentRuntimeError):
-                    worker.journal.append(
-                        OWNER,
-                        turn["turnId"],
-                        "message.delta",
-                        dict(messageId="late", text=SECRET),
-                        source_ids=["memory:" + memory],
-                    )
                 # Model an already-authorized stale writer, bypassing the new
                 # fence. The final transaction must discover these new edges too.
-                with kb.transaction(OWNER) as db:
+                with closing(sqlite3.connect(private_path)) as db, db:
+                    db.row_factory = sqlite3.Row
                     db.execute(
                         "INSERT INTO agent_turn_events VALUES(?,1,'message.delta',?,?,?)",
                         (
@@ -1945,8 +1969,15 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
                             env.clock(),
                         ),
                     )
-                    kb.append_message(
-                        OWNER, session_b, SECRET, turn_id=turn["turnId"], message_id="late"
+                    from research_workbench.agent_storage.revocation_log import _bound_kb
+
+                    _bound_kb(env.kb.data_dir, db).append_message(
+                        OWNER,
+                        session_b,
+                        SECRET,
+                        turn_id=turn["turnId"],
+                        message_id="late",
+                        now=env.clock(),
                     )
                     db.execute(
                         "UPDATE agent_messages SET source_refs_json=? WHERE message_id='late'",
@@ -1955,6 +1986,8 @@ def test_delete_rechecks_concurrent_derived_sse_and_message_writes(env, monkeypa
             finally:
                 resume.set()
             response = deletion.result(timeout=10)
+            with pytest.raises(AgentRuntimeError):
+                writing.result(timeout=10)
         assert response.status_code == 200, response.text
         with kb.connection(OWNER) as db:
             assert not db.execute(

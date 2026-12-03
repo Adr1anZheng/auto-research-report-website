@@ -784,3 +784,78 @@ def test_control_gate_imports_legacy_private_report_facts(control, tmp_path):
             ).fetchone()
     finally:
         private.pool.close_all()
+
+
+@pytest.mark.parametrize("private_marker", [False, True])
+def test_unenrolled_readiness_rejects_orphaned_replay_markers(control, private, private_marker):
+    from research_workbench.agent_storage.revocation_log import PREFIX
+
+    data = control.database_path.parent
+    private.create_session(OWNER)
+    assert recovery_ready(data)["ready"]
+    if private_marker:
+        with private.transaction(OWNER) as db:
+            db.execute(
+                "INSERT INTO note_sync_cursors VALUES(?,?,?)",
+                (PREFIX + "denied:memory:orphan", "true", NOW),
+            )
+    else:
+        with control.transaction() as db:
+            db.execute(
+                "INSERT INTO wb_runtime_meta VALUES(?,?)", (PREFIX + "denied:pat:orphan", "true")
+            )
+    assert recovery_ready(data)["code"] == "revocation_missing"
+
+
+def test_legacy_expiry_purge_failure_blocks_reads_and_retries_after_checkpoint(
+    control, monkeypatch
+):
+    from research_workbench.agent_storage import RevocationReplayError
+    from research_workbench.research.files import ReportFiles
+    from research_workbench.research.journal import frame
+
+    from ._support import PROJECT, add_report
+
+    artifact = add_report(control)
+    data = control.database_path.parent
+    journal = data / "research-deletions.jsonl"
+    journal.write_bytes(
+        frame(
+            dict(
+                kind="report",
+                objectId=REPORT,
+                ownerUserId=OWNER,
+                studyId=PROJECT,
+                at=NOW,
+                reason="expired",
+            )
+        )
+    )
+    journal.chmod(0o600)
+
+    def fail_purge(self, report_id):
+        raise OSError("injected unavailable filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReportFiles, "purge", fail_purge)
+        with pytest.raises(RevocationReplayError):
+            with control.connection():
+                pytest.fail("failed expiry purge exposed a connection")
+    assert artifact.exists()
+    with closing(sqlite3.connect(control.database_path)) as db:
+        assert db.execute(
+            "SELECT state FROM wb_artifact_operations WHERE kind='purge'"
+        ).fetchone() == ("pending",)
+    with control.connection() as db:
+        assert tuple(
+            db.execute(
+                "SELECT content_state,archive_state,delete_requested_at FROM wb_research_reports"
+            ).fetchone()
+        ) == ("unavailable", "archived", None)
+        assert (
+            db.execute("SELECT state FROM wb_artifact_operations WHERE kind='purge'").fetchone()[0]
+            == "complete"
+        )
+        assert not db.execute("SELECT 1 FROM wb_research_artifacts").fetchone()
+        assert db.execute("SELECT reason FROM wb_research_tombstones").fetchone()[0] == "expired"
+    assert not artifact.exists()

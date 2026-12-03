@@ -1,6 +1,7 @@
 """Security and recovery checks kept inside Track 3's ownership boundary."""
 
 import hashlib
+import importlib
 import json
 import os
 import socket
@@ -821,7 +822,9 @@ def test_bypass_revocations_match_track_one_contract(
 
     identities = []
     if automatic:
-        module = ModuleType("research_workbench.agent_storage.revocation_log")
+        native = importlib.import_module("research_workbench.agent_storage.revocation_log")
+        module = ModuleType(native.__name__)
+        module.__dict__.update(vars(native))
         module.record_revocation = record_revocation
 
         def note_identity(source, external):

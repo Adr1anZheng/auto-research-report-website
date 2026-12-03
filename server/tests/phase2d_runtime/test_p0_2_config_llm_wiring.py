@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from research_workbench import runner
+from research_workbench.agent_notes.secret_resolver import SecretNotFoundError
 from research_workbench.agent_runtime.answer_llm import (
     AnswerLLMConfig,
     AnswerLLMError,
@@ -206,6 +207,17 @@ def test_track3_secret_resolver_uses_from_env(tmp_path, monkeypatch, location):
             return resolved
 
     module = notes
+    if location == "package":
+        from research_workbench.agent_runtime import workers
+
+        original = workers.optional_module
+        monkeypatch.setattr(
+            workers,
+            "optional_module",
+            lambda name: None
+            if name == "research_workbench.agent_notes.secret_resolver"
+            else original(name),
+        )
     if location == "submodule":
         module = ModuleType("research_workbench.agent_notes.secret_resolver")
         monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -306,16 +318,18 @@ def test_private_notes_file_rotation_and_isolation(tmp_path):
     path.chmod(0o600)
     config = NotesConfig(secret_file=path)
     resolver = build_notes_secret_resolver(config)
-    assert resolver("provider", "v1") == SECRET
-    assert resolver("other-provider", "v1") is None
+    assert resolver("provider", "v1") == SECRET.encode()
+    with pytest.raises(SecretNotFoundError):
+        resolver("other-provider", "v1")
     assert SECRET not in repr(config) + repr(resolver)
     path.write_text(json.dumps({"provider": {"v2": SECRET + "new"}}))
-    assert resolver("provider", "v1") is None
-    assert resolver("provider", "v2") == SECRET + "new"
+    with pytest.raises(SecretNotFoundError):
+        resolver("provider", "v1")
+    assert resolver("provider", "v2") == (SECRET + "new").encode()
     path.chmod(0o644)
     with pytest.raises(ValueError):
         NotesConfig(secret_file=path)
-    with pytest.raises(ValueError):
+    with pytest.raises(SecretNotFoundError):
         resolver("provider", "v2")
     link = tmp_path / "link"
     link.symlink_to(path)

@@ -208,9 +208,11 @@ def test_h2_trusted_ceiling_path_cannot_overwrite_unrelated_content(api, change)
 
 
 def _install_revocation_failure(monkeypatch, failure):
+    native = importlib.import_module(REVOCATION_MODULE)
     monkeypatch.delitem(sys.modules, REVOCATION_MODULE, raising=False)
     if failure.startswith("missing_"):
         module = ModuleType(REVOCATION_MODULE)
+        module.__dict__.update(vars(native))
         module.record_revocation = lambda *args, **kwargs: None
         module.note_revocation_identity = lambda *args: "identity"
         delattr(module, failure.removeprefix("missing_"))
@@ -250,12 +252,15 @@ def test_h3_present_broken_revocation_module_never_commits(api, monkeypatch, fai
     memory = api.kb.propose_memory(OWNER, session, "Must survive failed erasure")
     api.kb.confirm_memory(OWNER, memory)
     event = support.harness.note_event("blocked", target=api.report(deleted=True))
-    expected = _install_revocation_failure(monkeypatch, failure)
-    with pytest.raises(expected):
-        if operation == "memory":
-            MemoriesService(notes).transition(api.control.get_member_authz(OWNER), memory, "undo")
-        else:
-            notes.apply_pull_page(support.principal(), OWNER, support.page([event]))
+    with monkeypatch.context() as patch:
+        expected = _install_revocation_failure(patch, failure)
+        with pytest.raises(expected):
+            if operation == "memory":
+                MemoriesService(notes).transition(
+                    api.control.get_member_authz(OWNER), memory, "undo"
+                )
+            else:
+                notes.apply_pull_page(support.principal(), OWNER, support.page([event]))
     with api.kb.connection(OWNER) as db:
         assert (
             db.execute("SELECT state FROM agent_memories WHERE memory_id=?", (memory,)).fetchone()[
@@ -525,7 +530,9 @@ def test_m2_root_handlers_never_receive_cursor_or_query_secrets(api, monkeypatch
         assert sentinel not in "\n".join(records)
         assert "since_cursor" not in "\n".join(records)
         logging.getLogger("httpcore.http11").log(level, "unrelated request remains visible")
-        assert "unrelated request remains visible" in records
+        # Track 2's process-wide guard preserves transport metadata and strips
+        # arbitrary messages even outside the pull request's thread-local guard.
+        assert records[-1] in {"unrelated request remains visible", "http_transport_event"}
     finally:
         root.removeHandler(handler)
         root.setLevel(previous)

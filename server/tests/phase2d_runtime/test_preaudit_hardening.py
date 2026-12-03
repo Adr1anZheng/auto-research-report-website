@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from research_workbench import config, runner
+from research_workbench.agent_notes.secret_resolver import SecretNotFoundError
 from research_workbench.agent_runtime import answer_llm, session_service, workers
 from research_workbench.retrieval.systemone_client import (
     AsyncSystemOneDecisionClient,
@@ -169,9 +170,10 @@ def test_notes_flat_and_nested_secrets_validate_and_resolve(tmp_path, nested, so
         environment["WORKBENCH_NOTES_SECRETS_JSON"] = raw
     notes = config.WorkbenchConfig.from_env(environment).notes
     resolver = workers.build_notes_secret_resolver(notes)
-    assert resolver("provider", "old") == SECRET
-    assert resolver("provider", "active") == SECRET + "-new"
-    assert resolver("other", "active") is None
+    assert resolver("provider", "old") == SECRET.encode()
+    assert resolver("provider", "active") == (SECRET + "-new").encode()
+    with pytest.raises(SecretNotFoundError):
+        resolver("other", "active")
     assert SECRET not in repr(notes) + repr(resolver)
 
 
@@ -251,6 +253,9 @@ def test_existing_partial_optional_module_never_uses_package_fallback(
 
 
 def test_partial_optional_modules_fail_closed_at_call_sites(monkeypatch):
+    from research_workbench.agent_storage import control_schema
+
+    monkeypatch.delattr(control_schema, "seed_default_agent_quotas")
     for suffix in (
         "agent_storage.revocation_log",
         "agent_storage.writer_metrics",

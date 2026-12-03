@@ -231,7 +231,7 @@ def test_notes_documents_pass_config_runner_and_app(
     settings["WORKBENCH_MINIMUM_FREE_BYTES"] = "0"
     path.write_text(json.dumps(settings))
     parsed = config.WorkbenchConfig.from_env(settings)
-    assert build_notes_secret_resolver(parsed.notes)("obsidian", "k1") == SECRET
+    assert build_notes_secret_resolver(parsed.notes)("obsidian", "k1") == SECRET.encode()
     monkeypatch.setattr(os, "environ", dict(os.environ))
     runner.main(["--config", str(path), "--check"])
     assert "Configuration validated" in capsys.readouterr().out
@@ -270,13 +270,12 @@ def test_invalid_notes_documents_are_sanitized(document):
     assert SECRET not in str(caught.value)
 
 
-def test_notes_parser_matches_actual_track3_when_reference_is_available():
+def test_notes_parser_matches_merged_track3():
     reference = (
-        Path(__file__).resolve().parents[4]
-        / "wt-p2d-notes-fe/server/src/research_workbench/agent_notes/secret_resolver.py"
+        Path(__file__).resolve().parents[2]
+        / "src/research_workbench/agent_notes/secret_resolver.py"
     )
-    if not reference.exists():
-        pytest.skip("read-only Track 3 checkout is not available")
+    assert reference.is_file()
     spec = importlib.util.spec_from_file_location(
         "research_workbench.agent_notes._r1_reference", reference
     )

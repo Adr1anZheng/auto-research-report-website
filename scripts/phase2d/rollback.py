@@ -8,7 +8,7 @@ import os
 import tempfile
 import time
 from uuid import uuid4
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 if __package__:
@@ -109,7 +109,9 @@ def journals(root):
     return [
         p
         for p in c.tree(root)
-        if p.is_file() and p.suffix == ".jsonl" and p.name != "revocations.jsonl"
+        if p.is_file()
+        and p.suffix == ".jsonl"
+        and p.name not in {"revocations.jsonl", "streams.jsonl"}
     ]
 
 
@@ -312,9 +314,34 @@ def private_delete(conn, kind, object_id, at):
     )
 
 
+@contextmanager
+def offline_private_store(data, owner):
+    """Use a pinned connection under the rollback fence, never a public pool.
+
+    Public stores must refuse restore-pending. Offline reconciliation is followed
+    by native replay and full verification before that fence can be released.
+    """
+    c.require((data / c.BLOCK).is_file(), "offline_fence_required")
+    native = c.optional_module("research_workbench.agent_storage.revocation_log")
+    if native is not None:
+        with c.db(
+            data / "private-agents" / owner / "agent_kb.sqlite3", readonly=False
+        ) as conn:
+            conn.isolation_level = None
+            conn.execute("PRAGMA secure_delete=ON")
+            yield native._bound_kb(data, conn)
+    else:
+        from research_workbench.agent_storage import UserKBStore
+
+        store = UserKBStore(data)
+        try:
+            yield store
+        finally:
+            store.pool.close_all()
+
+
 def replay_private(data, preserved, facts, expired_reports=(), unavailable_reports=()):
     from research_workbench.agent_storage import (
-        UserKBStore,
         apply_report_cold_archive,
         purge_deleted_report,
         sweep_expired_reports,
@@ -324,11 +351,10 @@ def replay_private(data, preserved, facts, expired_reports=(), unavailable_repor
     root = data / "private-agents"
     if not root.exists():
         return count
-    store = UserKBStore(data)
-    try:
-        for owner in sorted(root.iterdir()):
-            if not owner.is_dir() or not (owner / "agent_kb.sqlite3").exists():
-                continue
+    for owner in sorted(root.iterdir()):
+        if not owner.is_dir() or not (owner / "agent_kb.sqlite3").exists():
+            continue
+        with offline_private_store(data, owner.name) as store:
             current = preserved / "private-agents" / owner.name / "agent_kb.sqlite3"
             c.require(current.exists(), "latest_owner_snapshot_missing")
             pending = {
@@ -439,12 +465,23 @@ def replay_private(data, preserved, facts, expired_reports=(), unavailable_repor
             with store.transaction(owner.name) as conn:
                 # Rebuild FTS after deletion so shadow tables cannot expose removed text.
                 conn.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts) VALUES('rebuild')")
-    finally:
-        store.pool.close_all()
     return count
 
 
 def native_replay(data, revocations, backup, artifacts=None, args=None):
+    operations = c.Operations(args)
+    if operations.supports("verify-v4"):
+        operations.run(
+            "verify-v4",
+            [
+                "--data-dir",
+                str(data),
+                *c.root_arguments(revocations, artifacts),
+                "--replay",
+            ],
+            require_ready=True,
+        )
+        return {"native_recovery": "ready"}
     return c.native_recovery(
         data, revocations, artifacts, replay=True, backup_dir=backup, args=args
     )
@@ -649,9 +686,11 @@ def replay(data, preserved, facts):
     }
 
 
-def restore_files(source, target):
+def restore_files(source, target, *, authority=None):
     for item in c.tree(source):
         dest = target / item.relative_to(source)
+        if authority is not None and dest.is_relative_to(authority):
+            continue
         if item.is_dir():
             c.private_dir(dest)
         elif item.name not in {c.BLOCK, RESTORE_PENDING, STATE}:
@@ -933,6 +972,12 @@ def _run(args, cleanup):
             c.tree(artifacts)
         for root in preservation_roots:
             c.tree(root)
+        if revocations is None:
+            binding = data / "recovery-layout.json"
+            if binding.exists():
+                revocations = c.path(
+                    c.read_json(binding)["revocation_dir"], exists=True
+                )
         operation_roots = dict(
             config=str(config),
             revocations=str(revocations) if revocations else None,
@@ -940,10 +985,9 @@ def _run(args, cleanup):
             external=list(map(str, preservation_roots)),
         )
         if args.dry_run:
-            stage, data, config, revocations = c.isolated(data, config, revocations)
-            if artifacts:
-                c.copy_tree(artifacts, stage / "artifacts", physical=True)
-                artifacts = stage / "artifacts"
+            stage, data, config, revocations, artifacts = c.isolated(
+                data, config, revocations, artifacts
+            )
             receipt["staging_directory"] = str(stage)
         lock_fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         cleanup.callback(os.close, lock_fd)
@@ -990,6 +1034,16 @@ def _run(args, cleanup):
                 fence(data, "rollback")
                 quiesced = True
                 details.update(c.service(args, "stop"))
+                # Tighten validated paths before native replay opens SQLite.
+                # The later repair step also covers newly restored files.
+                for root in (
+                    [data]
+                    + ([revocations] if revocations else [])
+                    + ([artifacts] if artifacts else [])
+                ):
+                    for item in [root, *c.tree(root)]:
+                        item.chmod(0o700 if item.is_dir() else 0o600)
+                config.chmod(0o600)
                 if state is None:
                     details.update(
                         native_replay(data, revocations, backup, artifacts, args)
@@ -1050,6 +1104,18 @@ def _run(args, cleanup):
                         )
                     )
                     restore_source = staging / "data"
+                    # restore-v4 may inspect/replay the current image. Give it a
+                    # disposable relocated copy, never the sealed preservation set.
+                    _, current_data, _, _, _ = c.isolated(
+                        preserved / "data",
+                        revocations=preserved / "revocations"
+                        if revocations
+                        else preserved / "data/revocations",
+                        artifacts=preserved / "artifacts"
+                        if artifacts
+                        else preserved / "data/report-artifacts",
+                    )
+                    (current_data / RESTORE_PENDING).unlink(missing_ok=True)
                     command = [
                         "--backup-dir",
                         str(native),
@@ -1059,7 +1125,7 @@ def _run(args, cleanup):
                         sha256,
                         *c.root_arguments(revocations),
                         "--current-data-dir",
-                        str(preserved / "data"),
+                        str(current_data),
                     ]
                     roots = [
                         preserved / "external" / str(i)
@@ -1072,6 +1138,21 @@ def _run(args, cleanup):
                     operations.run("restore-v4", command, require_ready=True)
                     c.tree(restore_source)
                     validate_preservation(state)
+                if revocations is not None:
+                    details["native_facts_merged"] = c.merge_native_authorities(
+                        data,
+                        revocations,
+                        [
+                            preserved / "revocations",
+                            backup / "revocations",
+                            backup / "data/revocations",
+                            *[
+                                preserved / "external" / str(i)
+                                for i in range(len(preservation_roots))
+                            ],
+                        ],
+                        args=args,
+                    )
                 prevalidate_replay(restore_source, preserved, backup)
                 details["replay_compatibility"] = "verified"
             with c.step(receipt, STEPS[3]) as details:
@@ -1111,9 +1192,14 @@ def _run(args, cleanup):
                 state["phase"] = "replacing"
                 c.write_json(state_file, state)
                 fence(data, "rollback")
-                restore_files(restore_source, data)
-                if artifacts and (backup / "artifacts").exists():
-                    restore_files(backup / "artifacts", artifacts)
+                restore_files(restore_source, data, authority=revocations)
+                artifact_source = (
+                    restore_source / "report-artifacts"
+                    if native_payload is not None
+                    else backup / "artifacts"
+                )
+                if artifacts and artifact_source.exists():
+                    restore_files(artifact_source, artifacts)
                 if native_payload is not None:
                     details["native_restore"] = "completed"
                 if revocations and (backup / "revocations").exists():
@@ -1141,10 +1227,11 @@ def _run(args, cleanup):
                 for root in [data] + ([revocations] if revocations else []):
                     for file in journals(root):
                         facts.extend(fact for _, fact in journal_records(file))
+                details.update(replay(data, preserved / "data", facts))
+                c.relocate_layout(data, revocations, artifacts)
                 details.update(
                     native_replay(data, revocations, backup, artifacts, args)
                 )
-                details.update(replay(data, preserved / "data", facts))
                 details["journal_records_appended"] = count
             with c.step(receipt, STEPS[6]) as details:
                 for root in (

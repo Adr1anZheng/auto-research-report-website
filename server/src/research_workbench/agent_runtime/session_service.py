@@ -5,7 +5,7 @@ import inspect
 import json
 import os
 import re
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from ..agent_storage.cold_retention import (
     _COLD_KEY,
@@ -244,6 +244,7 @@ class SessionService:
             with (
                 service.kb_store.connection(owner) as private,
                 _cold_operations_lock(service.kb_store, owner),
+                ExitStack() as archive_cleanup,
             ):
                 session = private.execute(
                     "SELECT * FROM agent_sessions WHERE session_id=?", (session_id,)
@@ -265,7 +266,9 @@ class SessionService:
                 _record_session_revocation(service, owner, session_id, self.revocation_recorder)
                 service.tree_cache.invalidate_owner(owner)
                 intent = json.loads(pending[0]) if pending else None
-                archives = self._archives(private, owner, deleting=session_id)
+                archives = self._archives(
+                    private, owner, deleting=session_id, cleanup=archive_cleanup
+                )
                 with service.kb_store.transaction(owner) as db:
                     identities, targets = self._provenance(db, session_id, archives, intent=intent)
                     intent = dict(
@@ -403,7 +406,7 @@ class SessionService:
                     task.cancel()
                     tasks.append(task)
 
-    def _archives(self, db, owner, *, deleting):
+    def _archives(self, db, owner, *, deleting, cleanup):
         archives = []
         for session in db.execute(
             "SELECT * FROM agent_sessions WHERE archived_at IS NOT NULL AND cold_storage_key IS NOT NULL AND deleted_at IS NULL",
@@ -430,6 +433,7 @@ class SessionService:
                     continue
                 # Corruption cannot authorize destroying another session's content.
                 raise fail("state_conflict") from None
+            cleanup.enter_context(closing_cold_records(records))
             archives.append((session, records))
         return archives
 
@@ -500,24 +504,24 @@ class SessionService:
                     and ("session", row.get("session_id")) in targets
                 ):
                     add(kind, identity)
-                dependencies = [
-                    row.get(key)
+                dependencies = {
+                    key: row.get(key)
                     for key in (
                         "source_refs_json",
                         "source_id",
                         "memory_id",
                         "notepad_json",
-                        "summary",
                         "payload_json",
                         "input_json",
                         "output_json",
                     )
-                ]
+                }
                 if table == "kb_nodes":
-                    dependencies.append(nodes.get(row["parent_id"]))
+                    dependencies["parent_node_id"] = nodes.get(row["parent_id"])
                 if kind in {"message", "tool", "event"}:
-                    dependencies.append(row.get("turn_id"))
-                if identity in identities or _references(dependencies, identities):
+                    dependencies["turn_id"] = row.get("turn_id")
+                typed = self._typed_identities(identities, targets)
+                if (kind, identity) in targets or _references(dependencies, typed):
                     add(kind, identity)
                     if kind == "source":
                         identities.add(row["source_id"])
@@ -533,6 +537,16 @@ class SessionService:
                         )
             if previous == (len(identities), len(targets)):
                 return identities, targets
+
+    @staticmethod
+    def _typed_identities(identities, targets):
+        # Track 1 replay accepts schema-defined provenance only. Keep the kind
+        # of each target; a coincidental ID in prose or another domain is not an edge.
+        typed = {"source": set(identities)}
+        for kind, identity in targets:
+            kind = {"node": "kb_node", "notepad": "session"}.get(kind, kind)
+            typed.setdefault(kind, set()).update((identity, f"{kind}:{identity}"))
+        return typed
 
     def _retire_completed_rewrites(self, db, owner):
         # Caller holds the cold-operations lock. Native recovery expects a live
@@ -673,7 +687,9 @@ class SessionService:
             for record in records:
                 row, table = dict(record["row"]), record["table"]
                 if self._target(table, row) in targets or _references(
-                    row.get("source_refs_json"), identities
+                    row.get("source_refs_json"),
+                    self._typed_identities(identities, targets),
+                    source_refs=True,
                 ):
                     changed = True
                     if table == "agent_turn_events":

@@ -275,7 +275,7 @@ def test_live_upgrade_verification_custom_quotas_and_tampering(state, tmp_path):
             == 7
         )
         conn.execute("CREATE TABLE unexpected(x)")
-    cli("verify_candidate", state, success=False)
+    cli("verify_candidate", state, success=False, exit_code=4)
 
 
 @pytest.mark.parametrize("target", ["config", "data", "db"])
@@ -283,7 +283,7 @@ def test_wrong_modes_fail_closed(state, target):
     cli("upgrade", state)
     path = state["data"] / "workbench.sqlite3" if target == "db" else state[target]
     path.chmod(0o755 if path.is_dir() else 0o644)
-    cli("verify_candidate", state, success=False)
+    cli("verify_candidate", state, success=False, exit_code=1 if target == "config" else 3)
 
 
 @pytest.mark.parametrize("trap", ["symlink", "hardlink", "pending", "bad_config"])
@@ -374,12 +374,12 @@ def add_private(data):
         store.pool.close_all()
 
 
-def frame(fact):
+def frame(fact, *, private=True):
     payload = json.dumps(fact, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     return (
         json.dumps(
             {
-                "privateJournalVersion": 1,
+                "privateJournalVersion" if private else "journalVersion": 1,
                 "bytes": len(payload),
                 "sha256": hashlib.sha256(payload).hexdigest(),
                 "fact": fact,
@@ -522,7 +522,7 @@ def test_rollback_fails_closed_before_restore(state, tmp_path, fault):
     else:
         file = state["data"] / "private-agents" / OWNER / "private-deletions.jsonl"
         file.write_bytes(file.read_bytes()[:-1])
-    receipt = cli("rollback", state, success=False)
+    receipt = cli("rollback", state, success=False, exit_code=5 if fault == "journal" else 1)
     assert len(receipt["steps"]) == 9
     assert (state["data"] / c.BLOCK).exists()
     assert receipt["steps"][3]["status"] == "skipped"
@@ -629,7 +629,7 @@ def test_failed_candidate_keeps_generation_block_and_writes_safe_receipt(state, 
     with sql(state["data"] / "workbench.sqlite3") as conn:
         conn.execute("CREATE TABLE unexpected(x)")
     receipt_file = tmp_path / "failed.json"
-    receipt = cli("upgrade", state, "--receipt", receipt_file, success=False)
+    receipt = cli("upgrade", state, "--receipt", receipt_file, success=False, exit_code=4)
     assert (state["data"] / c.BLOCK).exists()
     assert json.loads(receipt_file.read_text()) == receipt
     assert receipt["steps"][-1]["status"] == "failed"
@@ -726,10 +726,13 @@ def test_rollback_cold_archive_report_cascade_never_resurrects_content(state, tm
     for archive in state["data"].rglob("*.jsonl.gz"):
         assert BODY not in gzip.decompress(archive.read_bytes()).decode()
     with sql(state["data"] / "workbench.sqlite3") as conn:
-        assert (
-            conn.execute("SELECT content_state FROM wb_research_reports").fetchone()[0]
-            == "deleting"
-        )
+        assert conn.execute("SELECT * FROM wb_research_reports").fetchall() == []
+        assert conn.execute(
+            "SELECT reason FROM wb_research_tombstones WHERE object_id=?", (REPORT,)
+        ).fetchone() == ("deleted",)
+        assert conn.execute(
+            "SELECT state FROM wb_artifact_operations WHERE kind='purge'"
+        ).fetchone() == ("complete",)
     with sql(state["data"] / "private-agents" / OWNER / "agent_kb.sqlite3") as conn:
         assert conn.execute(
             "SELECT note_markdown,highlight_text FROM highlight_notes"
@@ -792,13 +795,13 @@ def main():
         else:
             command.add_argument("--data-dir", required=True)
             command.add_argument("--artifact-root")
-        command.add_argument("--revocation-dir")
+        command.add_argument("--revocation-dir", required=name == "restore-v4")
         if name == "migrate-v4":
             command.add_argument("--seed-default-quotas", action="store_true")
             command.add_argument("--quota-defaults")
         if name == "backup-v4":
             command.add_argument("--output-dir", required=True)
-            command.add_argument("--source-commit")
+            command.add_argument("--source-commit", required=True)
         if name == "verify-v4":
             command.add_argument("--replay", action="store_true")
         modes = command.add_mutually_exclusive_group()
@@ -812,14 +815,9 @@ def main():
     if status == 0:
         envelope["result"]["candidate_ready"] = True
         if args.execute and args.operation == "migrate-v4":
-            from research_workbench.agent_storage.control_schema import migrate_control_plane_to_v4
-            data = Path(args.data_dir)
-            migrate_control_plane_to_v4(data / "workbench.sqlite3")
-            if args.seed_default_quotas:
-                with c.db(data / "workbench.sqlite3", readonly=False) as conn, conn:
-                    keys = ",".join(c.QUOTAS)
-                    conn.execute(f"INSERT OR IGNORE INTO wb_agent_meta(owner_user_id,{keys},state,updated_at) SELECT user_id,{','.join('?' for _ in c.QUOTAS)},'ready',? FROM wb_auth_members WHERE status='active'", (*c.QUOTAS.values(), time.time()))
-            c.private_dir(data / "private-agents")
+            from research_workbench.migration import migrate_v4
+            envelope.update(migrate_v4(Path(args.data_dir), revocation_dir=args.revocation_dir, artifact_root=args.artifact_root, seed_default_quotas=args.seed_default_quotas, dry_run=False))
+            c.private_dir(Path(args.data_dir) / "private-agents")
         elif args.execute and args.operation == "backup-v4":
             output = Path(args.output_dir)
             c.copy_tree(Path(args.data_dir), output)
@@ -837,6 +835,9 @@ def main():
             c.copy_tree(source, target)
             (target / "manifest.json").unlink()
             (target / "manifest.sha256").unlink()
+        elif args.execute and args.operation == "verify-v4" and args.data_dir != "/unused":
+            from research_workbench.agent_storage.recovery import verify_v4
+            envelope.update(verify_v4(Path(args.data_dir), revocation_dir=args.revocation_dir, artifact_root=args.artifact_root, replay=args.replay, dry_run=False))
     fault = os.environ.get("P2D_TEST_NATIVE_FAULT")
     if fault == "missing":
         envelope.pop("result")
@@ -875,10 +876,24 @@ if __name__ == "__main__":
     return package.parents[2], calls
 
 
+def enroll_native_fixture(state, artifacts=None):
+    from research_workbench.migration import migrate_v4
+
+    migrate_v4(
+        state["data"],
+        revocation_dir=state["revocations"],
+        artifact_root=artifacts,
+        seed_default_quotas=True,
+        dry_run=False,
+    )
+    c.private_dir(state["data"] / "private-agents")
+
+
 def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, native_cli):
     release, calls = native_cli
     artifacts = c.private_dir(tmp_path / "artifacts")
     c.atomic(artifacts / "synthetic.txt", b"synthetic artifact")
+    enroll_native_fixture(state, artifacts)
     receipt = cli(
         "upgrade",
         state,
@@ -936,6 +951,8 @@ def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, 
     recorded = [json.loads(line) for line in calls.read_text().splitlines()]
     command = next(row for row in recorded if row[0] == "restore-v4")
     target = Path(command[command.index("--target-dir") + 1])
+    current = Path(command[command.index("--current-data-dir") + 1])
+    assert current.is_dir() and not current.is_relative_to(preserved)
     assert target.is_dir() and not target.is_relative_to(preserved)
     assert [
         "restore-v4",
@@ -948,7 +965,7 @@ def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, 
         "--revocation-dir",
         str(state["revocations"]),
         "--current-data-dir",
-        str(preserved / "data"),
+        str(current),
         "--preserve-revocations-from",
         str(preserved / "revocations"),
         "--preserve-revocations-from",
@@ -960,8 +977,11 @@ def test_native_upgrade_and_rollback_use_exact_frozen_commands(state, tmp_path, 
 
 def test_native_commands_execute_only_on_clone_during_dry_run(state, native_cli):
     release, calls = native_cli
+    enroll_native_fixture(state)
     before = snapshot(state["data"], state["revocations"], state["config"])
-    receipt = cli("upgrade", state, "--release-dir", release, "--dry-run")
+    receipt = cli(
+        "upgrade", state, "--release-dir", release, "--source-commit", "a" * 40, "--dry-run"
+    )
     stage = Path(receipt["staging_directory"])
     assert snapshot(state["data"], state["revocations"], state["config"]) == before
     assert not state["backup"].exists()
@@ -1027,7 +1047,8 @@ def test_native_failures_propagate_and_leave_generation_block(
 ):
     release, _ = native_cli
     if operation == "restore-v4":
-        cli("upgrade", state, "--release-dir", release)
+        enroll_native_fixture(state)
+        cli("upgrade", state, "--release-dir", release, "--source-commit", "a" * 40)
     monkeypatch.setenv("P2D_TEST_FAIL_OPERATION", operation)
     monkeypatch.setenv("P2D_TEST_NATIVE_EXIT", str(status))
     receipt = cli(
@@ -1106,15 +1127,73 @@ def recovery_ready(data_dir, *, owner_user_id=None, revocation_dir=None, artifac
     if fault:
         monkeypatch.setenv("P2D_TEST_HOOK_FAULT", fault)
         with pytest.raises(c.Refused) as error:
-            rollback.native_replay(
-                tmp_path, tmp_path / "authority", tmp_path / "backup", tmp_path / "artifacts"
+            c.native_recovery(
+                tmp_path,
+                tmp_path / "authority",
+                tmp_path / "artifacts",
+                backup_dir=tmp_path / "backup",
+                replay=True,
             )
         assert error.value.exit_code == (5 if fault == "integrity" else 7)
     else:
         assert (
-            rollback.native_replay(
-                tmp_path, tmp_path / "authority", tmp_path / "backup", tmp_path / "artifacts"
+            c.native_recovery(
+                tmp_path,
+                tmp_path / "authority",
+                tmp_path / "artifacts",
+                backup_dir=tmp_path / "backup",
+                replay=True,
             )["native_recovery"]
             == "ready"
         )
     assert SECRET not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dry", [False, True])
+def test_real_native_v4_backup_restore_replays_latest_memory_erasure(state, tmp_path, dry):
+    cli("upgrade", state)
+    assert c.native_backup_payload(state["backup"], c.validate_backup(state["backup"])) is None
+    add_private(state["data"])
+    state["backup"] = tmp_path / "native-backup"
+    cli("upgrade", state)
+    assert c.native_backup_payload(state["backup"], c.validate_backup(state["backup"])) is not None
+    store = UserKBStore(state["data"], revocation_dir=state["revocations"])
+    try:
+        store.undo_memory(OWNER, "memory")
+        with store.connection(OWNER) as db:
+            assert (
+                db.execute("SELECT body,state FROM agent_memories").fetchone()["state"]
+                == "retracted"
+            )
+    finally:
+        store.pool.close_all()
+    before = snapshot(state["data"], state["config"], state["revocations"])
+    result = cli("rollback", state, *(["--dry-run"] if dry else []))
+    target = Path(result["staging_directory"]) / "data" if dry else state["data"]
+    if dry:
+        assert snapshot(state["data"], state["config"], state["revocations"]) == before
+    with sql(target / "private-agents" / OWNER / "agent_kb.sqlite3") as db:
+        assert db.execute("SELECT body,state FROM agent_memories").fetchone() == ("", "retracted")
+        assert (
+            db.execute("SELECT count(*) FROM kb_nodes WHERE memory_id='memory'").fetchone()[0] == 0
+        )
+    assert result["steps"][4]["details"]["native_restore"] == "completed"
+    assert not (target / c.BLOCK).exists() and not (target / "restore-pending.json").exists()
+
+
+def test_portable_rollback_merges_external_native_memory_revocation(state, tmp_path):
+    from research_workbench.agent_storage.revocation_log import record_revocation
+
+    cli("upgrade", state)
+    add_private(state["data"])
+    state["backup"] = tmp_path / "portable-backup"
+    c.backup(state["data"], state["config"], state["revocations"], state["backup"])
+    extra = tmp_path / "extra-authority"
+    c.copy_tree(state["revocations"], extra)
+    other = c.private_dir(tmp_path / "extra-data")
+    record_revocation(
+        other, kind="memory", owner_user_id=OWNER, target_id="memory", revocation_dir=extra
+    )
+    cli("rollback", state, "--preserve-revocations-from", extra)
+    with sql(state["data"] / "private-agents" / OWNER / "agent_kb.sqlite3") as db:
+        assert db.execute("SELECT body,state FROM agent_memories").fetchone() == ("", "retracted")

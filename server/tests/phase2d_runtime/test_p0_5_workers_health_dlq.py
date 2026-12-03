@@ -27,8 +27,9 @@ env, templates, worlds = matrix.env, matrix.templates, matrix.worlds
 
 
 def test_poison_event_quarantines_without_blocking_good_event(env, monkeypatch):
-    poison = env.event(str(uuid4()), "source_deleted")
-    good = env.event(str(uuid4()), "source_deleted")
+    poison_id, good_id = str(uuid4()), str(uuid4())
+    poison = env.event(poison_id, "source_deleted", event_key=f"source_deleted:report:{poison_id}")
+    good = env.event(good_id, "source_deleted", event_key=f"source_deleted:report:{good_id}")
     worker = AgentOutboxWorker(env.control, env.kb, env.research, clock=env.clock, max_retries=2)
     original = worker._prepare
 
@@ -59,7 +60,8 @@ def test_poison_event_quarantines_without_blocking_good_event(env, monkeypatch):
 
 
 def test_outbox_health_failure_and_recovery(env, monkeypatch):
-    event = env.event(str(uuid4()), "source_deleted")
+    report = str(uuid4())
+    event = env.event(report, "source_deleted", event_key=f"source_deleted:report:{report}")
     worker = AgentOutboxWorker(env.control, env.kb, env.research, clock=env.clock)
     original = env.control.claim_agent_outbox
     monkeypatch.setattr(
@@ -111,7 +113,17 @@ def test_admin_worker_health_is_safe_and_member_denied(env):
     assert set(health["workers"]) == {"outbox", "coldRetention", "notesPullSync"}
     assert not health["workers"]["notesPullSync"]["enabled"]
     assert health["retrievalCache"]["max_bytes"] <= 512 * 1024 * 1024
-    assert health["sqliteWriter"] == {"available": False}
+    metrics = health["sqliteWriter"]
+    assert set(metrics) == {
+        "count",
+        "busy_count",
+        "busy_rate",
+        "wait_ms_p50",
+        "wait_ms_p95",
+        "wait_ms_max",
+    }
+    assert metrics["count"] > 0 and 0 <= metrics["busy_rate"] <= 1
+    assert 0 <= metrics["wait_ms_p50"] <= metrics["wait_ms_p95"] <= metrics["wait_ms_max"]
     assert OWNER not in response.text and env.session not in response.text
     ready = env.client.get("/readyz")
     assert ready.status_code == 200 and ready.json()["status"] == "ready"
@@ -266,6 +278,15 @@ def test_track3_exact_pull_constructor_and_threaded_lifecycle(
             return dict(running=self.running, lag_seconds=3, private=secret)
 
     module = notes
+    if location == "package":
+        original = workers.optional_module
+        monkeypatch.setattr(
+            workers,
+            "optional_module",
+            lambda name: None
+            if name == "research_workbench.agent_notes.pull_sync"
+            else original(name),
+        )
     if location == "submodule":
         module = ModuleType("research_workbench.agent_notes.pull_sync")
         monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -276,6 +297,8 @@ def test_track3_exact_pull_constructor_and_threaded_lifecycle(
     ):
         monkeypatch.setattr(module, name, value, raising=False)
     monkeypatch.setattr(notes, "EnvOrFileIntegrationSecretResolver", Resolver, raising=False)
+    resolver_module = importlib.import_module("research_workbench.agent_notes.secret_resolver")
+    monkeypatch.setattr(resolver_module, "EnvOrFileIntegrationSecretResolver", Resolver)
     monkeypatch.setattr(notes, "build_agent_notes_router", notes_router)
     monkeypatch.setattr(matrix, "WorkbenchConfig", config)
     monkeypatch.setattr(matrix, "create_app", create_app)
@@ -335,11 +358,29 @@ def test_track1_frozen_storage_hooks_and_health(worlds, monkeypatch, location):
         if seen.get("fail_revocation"):
             raise RevocationError("private-revocation-failure")
 
-    revocations = writer_metrics = seeding = storage
+    revocations = writer_metrics = storage
+    seeding = schema
+    if location == "package":
+        original = workers.optional_module
+        monkeypatch.setattr(
+            workers,
+            "optional_module",
+            lambda name: None
+            if name
+            in {
+                "research_workbench.agent_storage.revocation_log",
+                "research_workbench.agent_storage.writer_metrics",
+            }
+            else original(name),
+        )
     if location == "submodule":
         seeding = schema
-        revocations = ModuleType("research_workbench.agent_storage.revocation_log")
-        writer_metrics = ModuleType("research_workbench.agent_storage.writer_metrics")
+        native = importlib.import_module("research_workbench.agent_storage.revocation_log")
+        revocations = ModuleType(native.__name__)
+        revocations.__dict__.update(vars(native))
+        native_metrics = importlib.import_module("research_workbench.agent_storage.writer_metrics")
+        writer_metrics = ModuleType(native_metrics.__name__)
+        writer_metrics.__dict__.update(vars(native_metrics))
         for module in (revocations, writer_metrics):
             monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(storage, "ControlPlaneStore", Control)

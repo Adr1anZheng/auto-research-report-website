@@ -116,15 +116,27 @@ def test_retention_and_deletion_remain_distinct(state, tmp_path, reason, authori
                 (NOW + 1,),
             )
     if reason != "missing" and authority == "journal":
-        c.atomic(state["revocations"] / "research-deletions.jsonl", frame(fact))
+        c.atomic(state["revocations"] / "research-deletions.jsonl", frame(fact, private=False))
     cli("rollback", state)
     with sql(state["data"] / "workbench.sqlite3") as conn:
         report = conn.execute(
             "SELECT content_state,delete_requested_at,archive_state FROM wb_research_reports"
         ).fetchone()
-        assert report[0] == ("deleting" if reason == "deleted" else "unavailable")
-        if reason != "deleted":
-            assert report[1] is None
+        if reason == "deleted":
+            if authority == "journal":
+                assert report is None  # Native journal replay completes the purge.
+                assert conn.execute(
+                    "SELECT state FROM wb_artifact_operations WHERE kind='purge'"
+                ).fetchone() == ("complete",)
+            else:
+                # This fixture injects a historical SQL-only tombstone, without
+                # a native journal event. Portable replay retains its denial.
+                assert report[0] == "deleting" and report[1] is not None
+            assert conn.execute(
+                "SELECT reason FROM wb_research_tombstones WHERE object_id=?", (REPORT,)
+            ).fetchone() == ("deleted",)
+        else:
+            assert report[0] == "unavailable" and report[1] is None
         if reason == "expired":
             assert report[2] == "archived"
             assert conn.execute("SELECT reason FROM wb_research_tombstones").fetchone() == (
@@ -132,10 +144,9 @@ def test_retention_and_deletion_remain_distinct(state, tmp_path, reason, authori
             )
         if reason == "missing":
             assert conn.execute("SELECT * FROM wb_research_tombstones").fetchall() == []
-        assert conn.execute("SELECT report_json,html,pdf FROM wb_research_jobs").fetchone() == (
-            None,
-            None,
-            None,
+        job = conn.execute("SELECT report_json,html,pdf FROM wb_research_jobs").fetchone()
+        assert job == (
+            None if reason == "deleted" and authority == "journal" else (None, None, None)
         )
     with sql(private) as conn:
         note = conn.execute(
@@ -181,8 +192,8 @@ import os
 from pathlib import Path
 from scripts.phase2d import rollback
 restore = rollback.restore_files
-def crash(source, target):
-    restore(source, target)
+def crash(source, target, **kwargs):
+    restore(source, target, **kwargs)
     if target == Path(os.environ['R1_DATA']):
         os._exit(71)
 rollback.restore_files = crash
@@ -347,6 +358,9 @@ def test_post_backup_member_credentials_and_accounting_survive(state, tmp_path):
 
 def test_incompatible_parent_identity_refused_before_replacement(state, tmp_path):
     ready_rollback(state, tmp_path)
+    # Establish the native replay/checkpoint baseline before isolating the
+    # incompatible-parent refusal; replay itself legitimately changes SQLite.
+    rollback.native_replay(state["data"], state["revocations"], state["backup"])
     with sql(state["data"] / "workbench.sqlite3") as conn, conn:
         # Conflicting identity on the old backup would make INSERT OR IGNORE
         # omit a required parent. This must fail before any replacement.
@@ -626,8 +640,20 @@ def test_verified_retry_preserves_post_restart_commits(
     state, tmp_path, monkeypatch, capsys, refenced, after_receipt
 ):
     ready_rollback(state, tmp_path)
+    independent_job = "66666666-6666-4666-8666-666666666666"
     with sql(state["data"] / "workbench.sqlite3") as conn, conn:
-        conn.execute("UPDATE wb_research_jobs SET status='queued'")
+        # The original report is permanently revoked by ready_rollback. A
+        # separate live job models commits after the verified restart boundary.
+        job = dict(
+            zip(
+                [row[1] for row in conn.execute("PRAGMA table_info(wb_research_jobs)")],
+                conn.execute("SELECT * FROM wb_research_jobs").fetchone(),
+            )
+        )
+        job.update(
+            id=independent_job, report_id=None, number=2, fingerprint="independent", status="queued"
+        )
+        insert(conn, "wb_research_jobs", job)
     receipt_path = tmp_path / "resumed-receipt.json"
     argv = [
         "--data-dir",
@@ -653,8 +679,12 @@ def test_verified_retry_preserves_post_restart_commits(
             assert not (state["data"] / c.BLOCK).exists()
             assert not (state["data"] / rollback.RESTORE_PENDING).exists()
             with sql(state["data"] / "workbench.sqlite3") as conn, conn:
-                assert conn.execute("SELECT status FROM wb_research_jobs").fetchone() == ("queued",)
-                conn.execute("UPDATE wb_research_jobs SET status='complete'")
+                assert conn.execute(
+                    "SELECT status FROM wb_research_jobs WHERE id=?", (independent_job,)
+                ).fetchone() == ("queued",)
+                conn.execute(
+                    "UPDATE wb_research_jobs SET status='complete' WHERE id=?", (independent_job,)
+                )
             if not after_receipt:
                 raise Interrupted()
         return {"service": action}
@@ -692,7 +722,9 @@ def test_verified_retry_preserves_post_restart_commits(
     assert before == (database.stat().st_ino, c.digest(database))
     assert state["config"].read_bytes() == config_before
     with sql(database) as conn:
-        assert conn.execute("SELECT status FROM wb_research_jobs").fetchone() == ("complete",)
+        assert conn.execute(
+            "SELECT status FROM wb_research_jobs WHERE id=?", (independent_job,)
+        ).fetchone() == ("complete",)
     assert not (state["data"] / rollback.STATE).exists()
     assert not (state["data"] / c.BLOCK).exists()
     assert not (state["data"] / rollback.RESTORE_PENDING).exists()

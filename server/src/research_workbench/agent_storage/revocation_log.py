@@ -2136,6 +2136,33 @@ def _legacy_control_apply(db, data, artifacts, revocation_dir, research_journal=
                     store._apply_fact(db, fact)
                     applied += 1
                 _meta_put(db, key, cursor)
+    # Expiry is a file purge, not a permanent report revocation. Finish it before
+    # the recovery gate returns, including a retry after the journal checkpoint
+    # was committed but a prior filesystem purge failed.
+    pending_expiry = (
+        "SELECT o.report_id,t.deleted_at FROM wb_artifact_operations o "
+        "JOIN wb_research_tombstones t ON t.object_id=o.report_id AND t.owner_user_id=o.owner_user_id "
+        "WHERE o.kind='purge' AND t.kind='report' AND t.reason='expired' "
+        "AND (o.state!='complete' OR EXISTS(SELECT 1 FROM wb_research_reports r WHERE r.report_id=o.report_id AND r.content_state='deleting')) "
+        "AND NOT EXISTS(SELECT 1 FROM wb_research_tombstones d WHERE d.owner_user_id=o.owner_user_id AND d.reason!='expired' "
+        "AND ((d.kind IN ('job','report') AND d.object_id=o.report_id) OR (d.kind='study' AND d.object_id=o.study_id)))"
+    )
+    if db.execute(pending_expiry).fetchone() is None:
+        return applied
+    with writer_transaction(db):
+        rows = db.execute(pending_expiry).fetchall()
+        store = _research_adapter(data, artifacts)
+        for identity, expired_at in rows:
+            store.files.purge(identity)
+            db.execute("DELETE FROM wb_research_artifacts WHERE report_id=?", (identity,))
+            db.execute(
+                "UPDATE wb_research_reports SET content_state='unavailable',delete_requested_at=NULL,archive_state='archived',archived_at=COALESCE(archived_at,?) WHERE report_id=?",
+                (expired_at, identity),
+            )
+            db.execute(
+                "UPDATE wb_artifact_operations SET state='complete',manifest_json='{}',report_version=NULL,lease_token=NULL,lease_until=NULL,error_code=NULL WHERE report_id=?",
+                (identity,),
+            )
     return applied
 
 
@@ -2447,6 +2474,36 @@ def replay_revocations(
         raise RevocationReplayError() from None
 
 
+@contextmanager
+def _readiness_snapshot(layout, owner=None, *, all_owners=False):
+    # A validated, unenrolled fresh/legacy layout has no unified stream yet.
+    # Readiness must still inspect legacy journals and saved database markers.
+    if layout["deployment_id"] is None:
+        with tempfile.TemporaryFile(mode="w+b") as spool:
+            yield spool, {}
+    else:
+        with _snapshot(layout, owner, all_owners=all_owners, adopt=False) as snapshot:
+            yield snapshot
+
+
+def _require_authority_for_markers(db, layout, *, private=False):
+    if layout["deployment_id"] is not None:
+        return
+    table, column, value = (
+        ("note_sync_cursors", "source_app", "cursor")
+        if private
+        else ("wb_runtime_meta", "key", "value")
+    )
+    empty = {"bytes": 0, "count": 0, "sha256": hashlib.sha256(b"").hexdigest()}
+    for row in bounded_rows(
+        db, table, (column, value), where=f"{column} GLOB ?", params=(PREFIX + "*",)
+    ):
+        # Pre-enrollment public gates may checkpoint a verified empty legacy
+        # journal. Every other marker requires its durable unified authority.
+        if not row[column].startswith(PREFIX + "legacy:") or _decode(row[value]) != empty:
+            raise RecoveryRequiredError()
+
+
 def recovery_ready(
     data_dir: Pathish,
     *,
@@ -2462,7 +2519,7 @@ def recovery_ready(
         layout = resolve_recovery_layout(
             data, revocation_dir=revocation_dir, artifact_root=artifact_root
         )
-        with _snapshot(layout, owner_user_id, all_owners=owner_user_id is None, adopt=False) as (
+        with _readiness_snapshot(layout, owner_user_id, all_owners=owner_user_id is None) as (
             _,
             cursors,
         ):
@@ -2483,15 +2540,16 @@ def recovery_ready(
         if _exists(control):
             with (
                 _open_control(control, readonly=True) as db,
-                _snapshot(layout, adopt=False) as (spool, heads),
+                _readiness_snapshot(layout) as (spool, heads),
             ):
+                _require_authority_for_markers(db, layout)
                 saved = _applied(db, heads, spool)
                 pending += sum(heads[key]["seq"] - saved[key]["seq"] for key in heads)
                 for path, owner in _legacy_paths(data):
                     with _legacy_snapshot(path) as (_, cursor):
                         pending += int(_meta_get(db, _legacy_key(path, owner)) != cursor)
-                with _snapshot(
-                    layout, owner_user_id, all_owners=owner_user_id is None, adopt=False
+                with _readiness_snapshot(
+                    layout, owner_user_id, all_owners=owner_user_id is None
                 ) as (private_spool, _):
                     for frame in _frames(private_spool):
                         event = frame["event"]
@@ -2505,7 +2563,7 @@ def recovery_ready(
                 continue
             with (
                 _open_control(path, readonly=True) as db,
-                _snapshot(layout, owner, adopt=False) as (spool, heads),
+                _readiness_snapshot(layout, owner) as (spool, heads),
             ):
                 row = db.execute(
                     "SELECT owner_user_id FROM agent_kb_meta WHERE singleton=1"
@@ -2513,6 +2571,7 @@ def recovery_ready(
                 if row is None or row[0] != owner:
                     raise RevocationIntegrityError("schema_invalid")
                 checked += 1
+                _require_authority_for_markers(db, layout, private=True)
                 saved = _applied(db, heads, spool, private=True)
                 pending += sum(heads[key]["seq"] - saved[key]["seq"] for key in heads)
                 for path, who in _legacy_paths(data, owner):
