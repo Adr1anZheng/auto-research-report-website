@@ -431,7 +431,8 @@ describe("expiry, deletion, auth loss and late-response redaction", () => {
   });
   it.each(["deadline", "reportExpired"] as const)("never loads original content for already archived reports (%s)", async mode => {
     const notesApi = notesClient([note()]); const selectedJob = job(mode === "deadline" ? { userReadableUntil: new Date(NOW - 1).toISOString() } : { reportExpired: true });
-    const view = render(display({ enabled: true, notesApi }, selectedJob)); await settle(); await click("要点", "tab");
+    const view = render(display({ enabled: true, notesApi }, selectedJob)); await settle();
+    expect(screen.getByText("这份报告已超过 30 天，原文不再在线提供；摘要和你的笔记仍保留")).toBeTruthy(); await click("要点", "tab");
     expect(reportRead).not.toHaveBeenCalled(); await click(/笔记/, "tab"); expect(screen.getByText("我的私有想法")).toBeTruthy(); expect(view.container.querySelector("blockquote")).toBeNull();
   });
   it.each(["json", "html", "notes"] as const)("honors 410 report_archived from %s across the whole panel", async origin => {

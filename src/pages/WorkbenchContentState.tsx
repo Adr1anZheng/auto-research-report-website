@@ -1,11 +1,12 @@
 import { FileQuestion, Archive, CircleAlert } from "lucide-react";
 import { loginRouteFor } from "./workbench-navigation";
+import { archivedReportNotice } from "./workbench-retention";
 
 export interface ContentFailure { kind: "login" | "missing" | "archived" | "forbidden" | "retry"; message: string; retryable: boolean; }
 export function contentFailure(error: unknown): ContentFailure {
   const value = error && typeof error === "object" ? error as { status?: number; code?: string } : {};
   if (value.status === 401 || ["authentication_required", "authz_stale", "session_expired"].includes(value.code || "")) return { kind: "login", message: "登录已过期，请重新登录", retryable: false };
-  if (value.status === 410 || ["report_archived", "source_archived", "source_deleted"].includes(value.code || "")) return { kind: "archived", message: "这份报告已超过 30 天归档，原文已清理，仅保留摘要和你的笔记", retryable: false };
+  if (value.status === 410 || ["report_archived", "source_archived", "source_deleted"].includes(value.code || "")) return { kind: "archived", message: archivedReportNotice, retryable: false };
   if (value.status === 404) return { kind: "missing", message: "找不到这条内容，可能已被删除", retryable: false };
   if (value.status === 403) return { kind: "forbidden", message: "当前账号暂时无法查看这条内容", retryable: false };
   return { kind: "retry", message: "加载失败，请稍后重试", retryable: true };

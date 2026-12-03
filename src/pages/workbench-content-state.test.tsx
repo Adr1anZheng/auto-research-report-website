@@ -22,7 +22,7 @@ describe("content read failures use actual status without inferring resource own
   });
   it.each([{ status: 410 }, { code: "source_deleted" }, { code: "report_archived" }, { code: "source_archived" }])("shows an archival empty state for %o", error => {
     render(<WorkbenchContentState failure={contentFailure(error)} onRetry={vi.fn()} />);
-    expect(screen.getByRole("status").textContent).toContain("这份报告已超过 30 天归档，原文已清理，仅保留摘要和你的笔记");
+    expect(screen.getByRole("status").textContent).toContain("这份报告已超过 30 天，原文不再在线提供；摘要和你的笔记仍保留");
     expect(screen.queryByRole("button")).toBeNull();
   });
   it.each([new TypeError("Failed to fetch"), { status: 0 }, { status: 500 }, { status: 503 }])("only offers retries for transient reads: %o", error => {

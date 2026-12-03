@@ -39,7 +39,8 @@ export default function WorkbenchReport({ api, job, available, readReport, enfor
   const readableUntilMs = readableUntil ? Date.parse(readableUntil) : NaN;
   const remainingHours = Number.isFinite(readableUntilMs) ? Math.max(0, Math.ceil((readableUntilMs - Date.now()) / 3600000)) : null;
   const structured = dualView && <>
-    <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={readableUntil} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} previewEnabled={false} />
+    {effectiveArchived || effectiveDeleted ? actions && <div className="wb-actions wb-report-toolbar" role="group" aria-label="报告操作">{actions}</div>
+      : <WorkbenchReportFiles id={job.reportId ?? job.id} formats={fileFormats} readFile={readFile} readableUntil={readableUntil} enforceDeadline={enforceDeadline} readAllowed={readAllowed} available={available} actions={actions} previewEnabled={false} />}
     {effectiveDeleted ? <Notice>报告已删除，内容不可再读。</Notice>
       : effectiveArchived ? <Notice>{archivedReportNotice}</Notice>
       : dualView.structuredLoading ? <Notice>正在按需加载结构化报告正文…</Notice>

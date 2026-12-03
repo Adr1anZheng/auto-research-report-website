@@ -185,7 +185,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     const saved = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     show(); await screen.findByText("第二份报告问题"); const card = within(screen.getByTestId("job-j1"));
     fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); fireEvent.click(card.getByRole("button", { name: "下载 HTML" }));
-    await card.findByText(/报告已到期并存档/); expect(saved).not.toHaveBeenCalled();
+    await card.findByText(/原文不再在线提供/); expect(saved).not.toHaveBeenCalled();
     fireEvent.click(card.getByLabelText("生成记录 #1 更多操作")); expect(card.queryByRole("button", { name: /下载/ })).toBeNull();
   });
   it("retries a failed generation in the original study without deleting older reports", async () => {
@@ -241,7 +241,7 @@ describe("member workbench interactions using controlled fixtures", () => {
     await waitFor(() => expect(screen.queryByText("第一份报告问题")).toBeNull()); expect(screen.getByText("第二份报告问题")).toBeTruthy(); expect(studies).toHaveLength(2); expect(charged).toBe(2);
   });
   it("shows report expiry without requesting expired content", async () => {
-    jobs[0] = { ...jobs[0], completedAt: "2026-09-01T00:00:00Z", userReadableUntil: "2026-10-01T00:00:00Z", reportExpiresAt: "2026-10-01T00:00:00Z", reportExpired: true }; show("/research?study=s1&job=j1"); await screen.findByText(/报告已到期并存档/); expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false); expect(screen.queryByTitle("当前报告预览")).toBeNull();
+    jobs[0] = { ...jobs[0], completedAt: "2026-09-01T00:00:00Z", userReadableUntil: "2026-10-01T00:00:00Z", reportExpiresAt: "2026-10-01T00:00:00Z", reportExpired: true }; show("/research?study=s1&job=j1"); await screen.findByText(/原文不再在线提供/); expect(fetcher.mock.calls.some(([path]) => path.includes("/report."))).toBe(false); expect(screen.queryByTitle("当前报告预览")).toBeNull();
   });
 });
 describe("admin workbench safe views", () => {
