@@ -579,6 +579,8 @@ class _ControlPathWatch:
 
     def __init__(self):
         self._watches = set()
+        self._entry_names: dict[int, set[bytes]] = {}
+        self._entries = set()
         self._initialize()
 
     def _initialize(self):
@@ -613,19 +615,27 @@ class _ControlPathWatch:
             raise
         finally:
             self._watches.clear()
+            self._entry_names.clear()
+            self._entries.clear()
 
-    def add(self, directory, *, entries=False):
+    def add(self, directory, *, entries=False, entry_name=None):
         # IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR. Watch the pinned directory
         # inode, so moving any ancestor leaves evidence even after restoration.
         mask = 0x400 | 0x800 | 0x01000000
         if entries:
             # IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE. Ignore sibling
             # names when reading: concurrent WAL/SHM/journal churn is harmless.
-            mask |= 0x40 | 0x80 | 0x100 | 0x200
+            # IN_MASK_ADD preserves any existing inode and entry watches.
+            mask |= 0x20000000 | 0x40 | 0x80 | 0x100 | 0x200
         watch = self._add(self.fd, os.fsencode(f"/proc/self/fd/{directory}"), mask)
         if watch < 0:
             raise OSError(ctypes.get_errno(), "cannot watch Control-Plane directory")
         self._watches.add(watch)
+        if entry_name is not None:
+            self._entry_names.setdefault(watch, set()).add(os.fsencode(entry_name))
+        elif entries:
+            self._entries.add(watch)
+        return watch
 
     def check(self, basename):
         while True:
@@ -637,16 +647,28 @@ class _ControlPathWatch:
                 raise ControlSchemaError("Control-Plane path watch lost")
             offset = 0
             while offset < len(events):
-                _, mask, _, size = struct.unpack_from("iIII", events, offset)
+                wd, mask, _, size = struct.unpack_from("iIII", events, offset)
                 offset += 16
                 name = events[offset : offset + size].rstrip(b"\0")
                 offset += size
                 # IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_Q_OVERFLOW |
                 # IN_IGNORED: lost watches/events must always fail closed.
-                if mask & (0x400 | 0x800 | 0x2000 | 0x4000 | 0x8000) or name == os.fsencode(
-                    basename
+                if (
+                    mask & (0x400 | 0x800 | 0x2000 | 0x4000 | 0x8000)
+                    or name in self._entry_names.get(wd, ())
+                    or (wd in self._entries and name == os.fsencode(basename))
                 ):
                     raise ControlSchemaError("Control-Plane database path changed during open")
+
+
+def _is_root_immutable_dir(info):
+    # The group write bit includes the POSIX ACL mask: no non-root ACL entry
+    # can write or chmod a root-owned directory when group/other write are absent.
+    return info.st_uid == 0 and not (info.st_mode & 0o022)
+
+
+def _is_unwritable_dir(info):
+    return _is_root_immutable_dir(info) or not (info.st_mode & 0o222)
 
 
 def _check_sqlite_inode(path, directory, identity, *, connection):
@@ -685,20 +707,41 @@ def _open_control(database_path, *, readonly=False):
         # Bound the number of inotify instances even during a request burst.
         # This mutex is held only through opening/verification, never user SQL.
         with _CONTROL_DESCRIPTOR_LOCK, _control_path_watch(os.getpid()) as watch:
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-            directory = os.open(path.anchor, flags)
-            watch.add(directory)
-            for component in path.parts[1:-1]:
+            ancestor_flags = (
+                getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            )
+            leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+            anchor_is_leaf = len(path.parts) <= 2
+            directory = os.open(path.anchor, leaf_flags if anchor_is_leaf else ancestor_flags)
+            parent_wd = watch.add(directory, entries=anchor_is_leaf)
+            for index, component in enumerate(path.parts[1:-1]):
                 mode = os.fstat(directory).st_mode
                 if mode & 0o022 and not (mode & stat.S_ISVTX and os.fstat(directory).st_uid == 0):
                     raise ControlSchemaError("unsafe writable ancestor directory")
-                child = os.open(component, flags, dir_fd=directory)
+                leaf = index == len(path.parts) - 3
+                child = os.open(component, leaf_flags if leaf else ancestor_flags, dir_fd=directory)
+                try:
+                    try:
+                        child_wd = watch.add(child, entries=leaf)
+                    except OSError as exc:
+                        if leaf or exc.errno != errno.EACCES:
+                            raise
+                        child_info, parent_info = os.fstat(child), os.fstat(directory)
+                        if not _is_unwritable_dir(child_info):
+                            raise
+                        if parent_wd is not None:
+                            watch.add(directory, entries=True, entry_name=component)
+                        elif not _is_root_immutable_dir(parent_info):
+                            raise
+                        child_wd = None
+                except BaseException:
+                    os.close(child)
+                    raise
                 os.close(directory)
                 directory = child
-                watch.add(directory)
+                parent_wd = child_wd
             if os.fstat(directory).st_mode & 0o022:
                 raise ControlSchemaError("unsafe writable database parent")
-            watch.add(directory, entries=True)
             info = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
             _safe_file(info)
             _check_sidecars(directory, path.name)

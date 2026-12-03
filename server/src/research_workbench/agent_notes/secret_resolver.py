@@ -175,12 +175,15 @@ class EnvOrFileIntegrationSecretResolver:
         if ".." in parts or not parts[-1] or parts[-1] == ".":
             raise SecretNotFoundError()
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-        directory = os.open("/" if path.startswith("/") else ".", flags | os.O_DIRECTORY)
+        dir_flags = (
+            getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        directory = os.open("/" if path.startswith("/") else ".", dir_flags)
         try:
             for part in parts[:-1]:
                 if part in {"", "."}:
                     continue
-                child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+                child = os.open(part, dir_flags, dir_fd=directory)
                 os.close(directory)
                 directory = child
             return os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=directory)

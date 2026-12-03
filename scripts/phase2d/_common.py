@@ -319,6 +319,65 @@ def path(value, *, exists=False):
     return p
 
 
+def read_log_text(value, *, max_bytes=128 * 1024 * 1024):
+    """Read logs through pinned, non-world-writable ancestors, allowing log ACLs.
+
+    This read-only capability deliberately does not change path()'s stricter
+    policy for configuration, databases, backups, canaries, or receipts.
+    """
+    directory = descriptor = None
+    try:
+        p = Path(value)
+        require(
+            p.is_absolute() and ".." not in p.parts and p != Path(p.anchor),
+            "path_invalid",
+        )
+        flags = (
+            getattr(os, "O_PATH", os.O_RDONLY)
+            | os.O_DIRECTORY
+            | os.O_NOFOLLOW
+            | os.O_CLOEXEC
+        )
+        directory = os.open(p.anchor, flags)
+        for index, component in enumerate(p.parts[1:]):
+            info = os.fstat(directory)
+            require(
+                not info.st_mode & 0o002
+                or (info.st_uid == 0 and info.st_mode & stat.S_ISVTX),
+                "unsafe_ancestor",
+            )
+            if index == len(p.parts) - 2:
+                break
+            child = os.open(component, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        descriptor = os.open(
+            p.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=directory,
+        )
+        info = os.fstat(descriptor)
+        require(stat.S_ISREG(info.st_mode), "log_file_required")
+        require(info.st_nlink == 1, "hardlink_rejected")
+        require(not (info.st_mode & 0o002), "unsafe_log_permissions")
+        require(info.st_size <= max_bytes, "log_too_large_rotate_first")
+        raw = bytearray()
+        while len(raw) <= max_bytes:
+            chunk = os.read(descriptor, min(65536, max_bytes + 1 - len(raw)))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        require(len(raw) <= max_bytes, "log_too_large_rotate_first")
+        return raw.decode("utf-8", errors="replace")
+    except (OSError, ValueError, TypeError):
+        raise Refused("log_unreadable") from None
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        if directory is not None:
+            os.close(directory)
+
+
 def tree(root):
     root = path(root, exists=True)
     require(root.is_dir(), "directory_required")

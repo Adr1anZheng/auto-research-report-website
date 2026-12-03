@@ -189,15 +189,10 @@ def scan(logs, canary_values=()):
     findings = []
     checked = 0
     for value in logs:
-        file = c.path(value, exists=True)
-        c.require(file.is_file(), "log_file_required")
-        # Bound memory; oversize/missing/unreadable input is failure, never a clean scan.
-        c.require(
-            file.stat().st_size <= 128 * 1024 * 1024, "log_too_large_rotate_first"
-        )
+        file = Path(value)
         findings.extend(
             scan_text(
-                file.read_text(encoding="utf-8", errors="replace"),
+                c.read_log_text(file),
                 canary_values,
                 file=str(file),
             )
