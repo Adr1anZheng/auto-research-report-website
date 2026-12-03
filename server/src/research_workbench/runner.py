@@ -94,13 +94,18 @@ def read_private_file(path, *, max_bytes, exact_mode=True):
         raise ValueError("private file requires an absolute non-symlink path")
     directory = descriptor = None
     try:
-        directory = os.open(candidate.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        dir_flags = (
+            getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        directory = os.open(candidate.anchor, dir_flags)
         for part in candidate.parts[1:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            child = os.open(part, dir_flags, dir_fd=directory)
             os.close(directory)
             directory = child
         descriptor = os.open(
-            candidate.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+            candidate.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+            dir_fd=directory,
         )
         info = os.fstat(descriptor)
         if (

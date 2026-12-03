@@ -227,7 +227,7 @@ def _read_registry(directory, deployment, *, adopt=True, output=None):
         stream_id = head.get("stream_id")
         _check_cursor(head, stream_id)
         control_fd = os.open(
-            "control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+            "control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory
         )
         try:
             if os.fstat(control_fd).st_mode & 0o077:
@@ -339,7 +339,9 @@ def _write_registry(directory, deployment, streams, previous=None):
             os.close(fd)
         cursor = _cursor(frame)
     _atomic(directory, "streams.head.json", cursor)
-    control_fd = os.open("control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    control_fd = os.open(
+        "control", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory
+    )
     try:
         head = _read_json(control_fd, "head.json")
         _atomic(control_fd, "head.json", dict(head, enrollment=cursor))
@@ -488,24 +490,47 @@ def _path(value):
     return path
 
 
+def _fsync_dir(fd):
+    if hasattr(os, "O_PATH"):
+        sync_fd = os.open(
+            ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd
+        )
+        try:
+            os.fsync(sync_fd)
+        finally:
+            os.close(sync_fd)
+    else:
+        os.fsync(fd)
+
+
 @contextmanager
 def _directory(path, *, create=False, private=True):
     """Pin every component without following a symlink."""
     path = _path(path)
-    fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    ancestor_flags = (
+        getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    )
+    leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path.anchor, ancestor_flags)
     try:
         for index, part in enumerate(path.parts[1:]):
-            if create:
+            last = index == len(path.parts) - 2
+            flags = leaf_flags if last else ancestor_flags
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
-                    os.fsync(fd)
                 except FileExistsError:
                     pass
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                else:
+                    _fsync_dir(fd)
+                child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
             info = os.fstat(fd)
-            last = index == len(path.parts) - 2
             if (last and private and info.st_mode & 0o077) or (
                 info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX
             ):
@@ -583,10 +608,29 @@ def _exists(path):
 @contextmanager
 def _authority_lock(root, *, shared=False):
     root = _path(root)
-    # Directory flock coordinates initialization without creating a file during
-    # recovery_ready's read-only inspection of a copied authority.
-    with _directory(root.parent, create=not shared, private=False) as directory:
-        fcntl.flock(directory, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+    # Existing authorities always lock the root inode, even with an execute-only
+    # parent. Only first-time creation takes parent -> root, in that order.
+    with ExitStack() as stack:
+        try:
+            directory = stack.enter_context(_directory(root))
+        except FileNotFoundError:
+            if shared:
+                raise
+            with _directory(root.parent, create=True, private=False) as parent:
+                fcntl.flock(parent, fcntl.LOCK_EX)
+                try:
+                    try:
+                        os.mkdir(root.name, 0o700, dir_fd=parent)
+                    except FileExistsError:
+                        pass
+                    else:
+                        os.fsync(parent)
+                    directory = stack.enter_context(_directory(root))
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                finally:
+                    fcntl.flock(parent, fcntl.LOCK_UN)
+        else:
+            fcntl.flock(directory, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         try:
             yield
         finally:

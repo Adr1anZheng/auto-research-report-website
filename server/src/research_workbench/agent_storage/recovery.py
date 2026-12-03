@@ -244,41 +244,62 @@ def safe_path(value) -> Path:
     ):
         raise OperationError("unsafe_path", 3)
     # Pin and inspect every existing component, including ancestors of new paths.
-    with directory(path.parent, private=False, missing=True):
+    with directory(path.parent, private=False, missing=True, traverse=True):
         pass
     if path.is_symlink():
         raise OperationError("unsafe_path", 3)
     return path
 
 
+def _fsync_dir(fd, *, is_opath=False):
+    # O_PATH pins traversal, but cannot be fsynced. Reopen the pinned inode only
+    # when a new entry needs durability; existing execute-only ancestors need no read access.
+    if is_opath or hasattr(os, "O_PATH"):
+        sync_fd = os.open(
+            ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd
+        )
+        try:
+            os.fsync(sync_fd)
+        finally:
+            os.close(sync_fd)
+    else:
+        os.fsync(fd)
+
+
 @contextmanager
-def directory(path, *, create=False, private=True, missing=False):
+def directory(path, *, create=False, private=True, missing=False, traverse=False):
     path = Path(path)
     if not path.is_absolute() or ".." in path.parts:
         raise OperationError("unsafe_path", 3)
-    fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    ancestor_flags = (
+        getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    )
+    leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path.anchor, ancestor_flags if len(path.parts) > 1 or traverse else leaf_flags)
     try:
-        for component in path.parts[1:]:
+        for index, component in enumerate(path.parts[1:]):
             info = os.fstat(fd)
             if info.st_mode & 0o022 and not (info.st_mode & stat.S_ISVTX and info.st_uid == 0):
                 raise OperationError("unsafe_path", 3)
-            if create:
-                try:
-                    os.mkdir(component, 0o700, dir_fd=fd)
-                    os.fsync(fd)
-                except FileExistsError:
-                    pass
+            open_flags = (
+                leaf_flags if index == len(path.parts) - 2 and not traverse else ancestor_flags
+            )
             try:
-                child = os.open(
-                    component,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
-                    dir_fd=fd,
-                )
+                child = os.open(component, open_flags, dir_fd=fd)
             except FileNotFoundError:
-                if missing:
+                if create:
+                    try:
+                        os.mkdir(component, 0o700, dir_fd=fd)
+                    except FileExistsError:
+                        pass
+                    else:
+                        _fsync_dir(fd)
+                    child = os.open(component, open_flags, dir_fd=fd)
+                elif missing:
                     yield None
                     return
-                raise
+                else:
+                    raise
             os.close(fd)
             fd = child
         if private and stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
@@ -299,7 +320,7 @@ def file_info(info, *, private=True):
 @contextmanager
 def private_file(path, flags=os.O_RDONLY, *, private=True):
     path = safe_path(path)
-    with directory(path.parent, private=private) as parent:
+    with directory(path.parent, private=private, traverse=True) as parent:
         fd = os.open(
             path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=parent
         )
@@ -512,13 +533,14 @@ class Lock(ctypes.Structure):
                 ("pid", ctypes.c_int)]
 def probe(path, identity, checks):
     parts = path.split("/")
-    directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open("/", flags)
     try:
         for name in parts[1:-1]:
-            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            child = os.open(name, flags, dir_fd=directory)
             os.close(directory)
             directory = child
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -653,9 +675,9 @@ def offline_fence(data, *, has_database=True):
 
 @contextmanager
 def authority_fence(root):
-    # Wave 1 appends hold an exclusive flock on the authority's parent. A
-    # shared nonblocking fence freezes all streams and permits layout reads.
-    with directory(root.parent, private=False) as fd:
+    # Match revocation_log._authority_lock on the authority root inode, including
+    # when its parent grants the service only execute permission.
+    with directory(root) as fd:
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
