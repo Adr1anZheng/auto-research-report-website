@@ -225,8 +225,8 @@ function ReportSectionFrame({ target, active, noteCount, children, headingLevel 
   >
     <Heading data-selection-ignore="true">{target.title}</Heading>
     {(onAskSection || onDeriveResearch || onOpenSectionNotes) && <div className="wb-outline-actions" role="group" aria-label={`${target.title} 操作`} data-selection-ignore="true">
-      {onAskSection && <button type="button" onClick={() => onAskSection(target)}>向 Agent 追问此节</button>}
-      {onDeriveResearch && <button type="button" onClick={() => onDeriveResearch(target)}>衍生子调研</button>}
+      {onAskSection && <button type="button" onClick={() => onAskSection(target)}>就这节提问</button>}
+      {onDeriveResearch && <button type="button" onClick={() => onDeriveResearch(target)}>基于此节再做深度研究</button>}
       {onOpenSectionNotes && <button type="button" onClick={() => onOpenSectionNotes(target.sectionId)}>关联笔记 ({noteCount})</button>}
     </div>}
     {children}
@@ -412,6 +412,7 @@ export function WorkbenchStructuredReport({
   >
     <header>
       <h1 data-selection-ignore="true">{report.title}</h1>
+      <details data-selection-ignore="true"><summary>报告信息</summary>
       <div className="wb-outline-actions" data-selection-ignore="true">
         {report.version !== undefined && <span className="wb-retention-badge">版本 {report.version}</span>}
         {report.asOf !== undefined && <span>asOf: {report.asOf}</span>}
@@ -420,6 +421,7 @@ export function WorkbenchStructuredReport({
         {report.status !== undefined && <span>status: {report.status}</span>}
       </div>
       <ReportMetadataSummary report={report} includeCoverageNotice={false} />
+      </details>
       <ReportUnresolvedSourceNotice report={report} />
     </header>
     {report.singletonSections.map(section => sectionView(section))}

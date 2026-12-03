@@ -41,7 +41,14 @@ export async function readyAgent() {
   await settle();
   await waitFor(() => { if (composer().disabled) throw new Error("Composer not ready"); });
 }
-export async function click(name: string | RegExp, role: "button" | "tab" = "button") { fireEvent.click(screen.getByRole(role, { name })); await settle(); }
+export async function click(name: string | RegExp, role: "button" | "tab" = "button") {
+  for (const element of document.querySelectorAll<HTMLDetailsElement>("details")) {
+    if ([...element.querySelectorAll("button")].some(button => typeof name === "string" ? button.textContent === name : name.test(button.textContent || ""))) {
+      if (!element.open) fireEvent.click(element.querySelector("summary")!);
+    }
+  }
+  fireEvent.click(screen.getByRole(role, { name })); await settle();
+}
 export function selectNestedText(start = 1, end = 8) {
   const block = document.querySelector<HTMLElement>(`[data-report-pointer="${NESTED_BLOCK}"]`);
   if (!block) throw new Error("Nested report block missing");
