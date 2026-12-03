@@ -2309,14 +2309,15 @@ class AgentRuntimeService:
                 "SELECT * FROM agent_messages WHERE session_id=? ORDER BY created_at,message_id",
                 (state.session_id,),
             ).fetchall()
-            refs, retained = set(), set()
+            visible, refs, retained = [], set(), set()
             for row in rows:
+                if not row["body"]:
+                    continue
                 try:
                     sources, kept = message_sources(self, owner, state.session_id, db, row)
                 except AgentRuntimeError:
-                    # Preserve authoritative messages without reindexing hidden history.
-                    # Existing derived sources remain behind their original replay gates.
-                    return
+                    continue
+                visible.append(row)
                 refs.update(sources)
                 retained.update(kept)
             self.verify_sources(state, refs, retained_source_ids=retained)
@@ -2327,19 +2328,29 @@ class AgentRuntimeService:
                 # Keep the authoritative messages; do not turn retained summaries or
                 # identity-only evidence into ungraded derived excerpt nodes.
                 return
+            key = f"session:{state.session_id}"
+            if (
+                len(visible) != len(rows)
+                and db.execute("SELECT 1 FROM kb_sources WHERE source_key=?", (key,)).fetchone()
+            ):
+                try:
+                    # An existing derived source retains its old provenance. Do not
+                    # overwrite or resurrect it after that lineage becomes unreadable.
+                    self.verify_sources(state, (key,), db=db)
+                except AgentRuntimeError:
+                    return
             session = self.live_session(owner, state.session_id)
             tree = build_session_tree(
                 dict(
                     session_id=state.session_id,
-                    title=session["title"],
+                    title=session["title"] if len(visible) == len(rows) else "",
                     messages=[
                         dict(body=row["body"], source_ids=json.loads(row["source_refs_json"]))
-                        for row in rows
+                        for row in visible
                     ],
                 ),
                 study_id=session["study_id"],
             )
-            key = f"session:{state.session_id}"
             old = db.execute(
                 "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
             ).fetchone()

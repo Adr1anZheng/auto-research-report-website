@@ -464,8 +464,40 @@ def test_hidden_history_does_not_break_new_answer_or_reenter_retrieval(env):
                 nodes = db.execute(
                     "SELECT body FROM kb_nodes WHERE source_id=?", (f"session:{session}",)
                 ).fetchall()
-                assert not nodes  # Hidden history prevents rebuilding the derived index.
+                assert nodes and all("expired secret answer" not in row[0] for row in nodes)
             await runtime.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_unreadable_existing_index_is_not_resurrected(env):
+    async def scenario():
+        runtime = harness.service(env)
+        source = harness.add_report(env)
+        session = env.kb.create_session(OWNER, study_id=env.studies[OWNER])
+        seed(env, session, answer="formerly authorized answer", refs=(source,))
+        context, _ = harness.context_for(env, runtime, session=session)
+        runtime._index_session(context.state)
+        key = f"session:{session}"
+        with env.kb.transaction(OWNER) as db:
+            version = db.execute(
+                "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE kb_sources SET readable_until=? WHERE source_key=?", (env.clock(), source)
+            )
+        runtime._index_session(context.state)
+        with env.kb.connection(OWNER) as db:
+            assert (
+                db.execute(
+                    "SELECT source_version FROM kb_sources WHERE source_key=?", (key,)
+                ).fetchone()[0]
+                == version
+            )
+            with pytest.raises(harness.AgentRuntimeError):
+                runtime.journal.verify_sources(OWNER, (key,), session_id=session, db=db)
+        assert history(runtime, context) == [dict(role="user", content="question")]
+        await runtime.aclose()
 
     asyncio.run(scenario())
 
