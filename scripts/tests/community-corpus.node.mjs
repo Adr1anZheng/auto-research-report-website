@@ -441,6 +441,9 @@ test("real current site corpus retains the known PR sources and prerequisite wit
   assert.equal(counts.totalUniquePRs, built.works.works.length);
   assert.equal(counts.totalObservations, built.works.works.reduce((sum, work) => sum + work.observations.length, 0));
   const works = new Map(built.works.works.map(work => [work.workId, work]));
+  const slo = works.get("github:vllm-project/vllm-ascend#20242");
+  assert.ok(slo?.observations.some(row => row.role === "topic" && row.topicId === "slo-inference-execution"
+    && row.href === "/topics/slo-inference-execution?view=analysis&problem=graph-padding&card=pr-20242"));
   for (const number of [54136, 55809, 70837, 63096]) {
     const work = works.get("github:vllm-project/vllm#" + number);
     assert.ok(work.observations.some(row => row.topicId === "inference-diagnosis"

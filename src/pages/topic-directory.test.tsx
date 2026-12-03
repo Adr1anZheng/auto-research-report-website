@@ -20,7 +20,7 @@ describe("technical topic directory", () => {
   it("renders the published topics in index order", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "kv-quantization"]);
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
   });
   it("renders every published topic with the same evidence and section slots", () => {
@@ -28,6 +28,7 @@ describe("technical topic directory", () => {
     const paths = [
       "/topics/aclgraph?view=analysis",
       "/topics/inference-diagnosis?view=analysis",
+      "/topics/slo-inference-execution?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
       "/topics/kv-quantization?view=analysis",

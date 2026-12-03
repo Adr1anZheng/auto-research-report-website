@@ -5979,6 +5979,26 @@
       "entries": []
     },
     {
+      "id": "slo-inference-execution",
+      "title": "面向 SLO 的推理执行优化",
+      "description": "从首 token 到整答完成，沿八个执行问题核对 Prefill 计算、Decode 访存、KV 恢复、跨卡通信和主机等待。",
+      "labels": {},
+      "entries": [],
+      "counts": {
+        "total": 6,
+        "byRepository": {
+          "vllm": 5,
+          "vllm-ascend": 1
+        }
+      },
+      "coverage": {
+        "firstDay": "2024-04-11",
+        "lastDay": "2026-11-13",
+        "days": 6,
+        "prs": 6
+      }
+    },
+    {
       "id": "kv-quantization",
       "title": "KV Cache 量化",
       "description": "长上下文推理中，如何用更少的显存存储历史 K 和 V。导引讲清缓存读写，专题剖析覆盖量化粒度、分页布局、注意力计算和服务收益。",
