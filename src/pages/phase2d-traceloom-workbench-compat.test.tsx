@@ -107,7 +107,7 @@ async function readyWorkbench(withReport = true) {
   await settle();
 }
 async function structured() {
-  
+
   await screen.findByRole("article", { name: "结构化报告" });
 }
 async function openNotes() { await click(/笔记/, "tab"); await screen.findByText("PRIVATE_EXISTING_NOTE"); }

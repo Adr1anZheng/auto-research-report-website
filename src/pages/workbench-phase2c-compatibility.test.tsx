@@ -205,7 +205,7 @@ describe("Phase 2C real A/B/C compatibility", () => {
     expect([...anchorParams.keys()]).toEqual(["ptr", "s", "e"]);
     for (const excerpt of [exact, NESTED_TEXT, ...NESTED_TEXT.split(exact)]) expect(decodeURIComponent(event.target.anchor!)).not.toContain(excerpt);
     expect(new Headers(put[1]?.headers).get("Idempotency-Key")).toMatch(/^[\w-]+$/);
-    await click("正文", "tab"); 
+    await click("正文", "tab");
     expect(await screen.findByRole("button", { name: /打开高亮笔记/ })).toBeTruthy(); expect(calls(/\/report\.json$/)).toHaveLength(1);
     const section = document.querySelector<HTMLElement>(`[data-report-section-anchor="${NESTED_SECTION}"]`)!;
     fireEvent.click(within(section).getByRole("button", { name: "就这节提问" })); await settle();

@@ -12,7 +12,7 @@ export interface WorkbenchAgentConversationProps {
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
   readerOpen?: boolean; onExample: (text: string) => void;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
-  onToggleDrawer: () => void; onMemory: () => void; onCancelTurn: () => void; onRefresh: () => void; onResend?: () => void;
+  onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
   onDismissFailure?: (failure: AgentFailureRecord) => void; onRefreshFailure: (failure: AgentFailureRecord) => void;
   onRetrySupersede: (failure: AgentFailureRecord) => void; recoveryBusy?: boolean;
   onRetryUncertainTurn: (sessionId: string) => void;

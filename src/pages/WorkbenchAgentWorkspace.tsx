@@ -1028,8 +1028,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             else if (state.reader.jobId) openReport(state.reader.jobId, state.reader.sectionId);
             else dispatch({ type: "READER", patch: { open: true, mobilePane: "reader" } });
           }}
-          onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })} onMemory={() => dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true } })}
-          onCancelTurn={() => void cancelTurn()} onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
+          onToggleDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: !state.drawerOpen } })}
+          onRefresh={() => void refreshStatus()} onResend={() => void sendTurn()}
           onRefreshFailure={failure => void refreshStatus(failure.key)}
           onRetryUncertainTurn={sessionId => void retryUncertainTurn(sessionId)}
           onDismissFailure={failure => { if (failure.inspected && !reconciling && !writeLock.current && (failure.operationKind !== "turn" || !isTurnStreaming(current.current.activeTurn))) resolveFailure(failure); }}
