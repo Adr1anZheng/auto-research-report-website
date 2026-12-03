@@ -1,184 +1,146 @@
-import { useState } from "react";
-import { ArrowRight, BookOpen, CircleCheck, Cpu, GitBranch, Network, Timer } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import PipelineStageExperiment from "./PipelineStageExperiment";
-import { PipelineGlossary, PipelineEvaluationNotes } from "./PipelineReorderingReading";
+import PipelineForwardOverview from "./PipelineForwardOverview";
+import { PipelineGlossary, PipelineTutorials, PipelineRelatedMaterials } from "./PipelineReorderingReading";
 import {
-  PIPELINE_PATH, buildPipelineSchedule, getPipelineCategoryProblems, pipelineCategoryHref, pipelineCardHref, pipelineScenarios,
-  type PipelineCategory, type PipelineScenario, type PipelineTask,
+  PIPELINE_CATEGORIES, PIPELINE_SCOPE, PIPELINE_REFERENCES, PIPELINE_PROBLEMS, PIPELINE_PATH, pipelineStats,
+  buildOperatorPipelineSchedule, pipelineCategoryHref, pipelineCardHref, pipelineScenarios,
+  type PipelineScenario, type PipelineCategory, type OperatorPipelineTask,
 } from "./pipeline-reordering";
 
-function Timeline({ overlap, compute, communication, penalty, scale }: { overlap: boolean; compute: number; communication: number; penalty: number; scale: number }) {
-  const schedule = buildPipelineSchedule(compute, communication, overlap, penalty);
+function ChapterHeading({ id, eyebrow, title, description }: { id: string; eyebrow: string; title: string; description?: string }) {
+  return <header className="pipeline-guide-card-header">
+    <p className="pipeline-eyebrow">{eyebrow}</p>
+    <h2 id={id}>{title}</h2>
+    {description && <p className="pipeline-chapter-intro">{description}</p>}
+  </header>;
+}
+
+
+function OperatorTimeline({ overlap, compute, communication, penalty, scale }: { overlap: boolean; compute: number; communication: number; penalty: number; scale: number }) {
+  const schedule = buildOperatorPipelineSchedule(compute, communication, overlap, penalty);
   return <figure className="pipeline-timeline">
-    <figcaption><div><span>{overlap ? "允许独立微批交叠" : "按微批串行推进"}</span><h4>{overlap ? "重排后" : "重排前"}</h4></div><strong>{schedule.total}<small> 时间单位</small></strong></figcaption>
-    <div className="pipeline-chart-scroll" role="region" tabIndex={0} aria-label={overlap ? "重排后计算与通信时间线，可横向滚动" : "重排前计算与通信时间线，可横向滚动"}>
-      <div className="pipeline-chart">
-        <div className="pipeline-chart-axis"><span>同一刻度</span><div>{Array.from({ length: 5 }, (_, i) => <span key={i} style={{ left: (i * 25) + "%" }}>{Number((scale * i / 4).toFixed(1))}</span>)}</div></div>
+    <figcaption><div><span>{overlap ? "交错两个就绪微批" : "每批完成后再执行下一批"}</span><h4>{overlap ? "算子间重叠" : "逐微批串行"}</h4></div><strong>{schedule.total}<small> 时间单位</small></strong></figcaption>
+    <div className="pipeline-chart-scroll" role="region" tabIndex={0} aria-label={(overlap ? "算子间重叠" : "算子间串行") + "时间线，可横向滚动"}>
+      <div className="pipeline-chart pipeline-operator-chart">
+        <div className="pipeline-chart-axis"><span>同一刻度</span><div>{[0, 1, 2, 3, 4].map(i => <span key={i} style={{ left: i * 25 + "%" }}>{Number((scale * i / 4).toFixed(1))}</span>)}</div></div>
         {(["compute", "communication"] as const).map(lane => <div className="pipeline-chart-row" key={lane}>
-          <span className="pipeline-lane-label">{lane === "compute" ? <Cpu size={15} aria-hidden="true" /> : <Network size={15} aria-hidden="true" />}{lane === "compute" ? "计算" : "通信"}</span>
-          <div className="pipeline-track">
-            {!overlap && lane === "compute" && <span className="pipeline-wait" style={{ left: (compute / scale * 100) + "%", width: (communication / scale * 100) + "%" }}>等待</span>}
-            {schedule.tasks.filter(t => t.lane === lane).map((task: PipelineTask) => <span
-              key={task.id}
+          <span className="pipeline-lane-label">{lane === "compute" ? "计算流" : "组内 K"}</span><div className="pipeline-track">
+            {schedule.tasks.filter(task => task.lane === lane).map((task: OperatorPipelineTask) => <span key={task.id}
               className={"pipeline-task pipeline-task-" + lane + " pipeline-batch-" + task.batch.toLowerCase()}
-              style={{ left: (task.start / scale * 100) + "%", width: ((task.end - task.start) / scale * 100) + "%" }}
-              title={"微批 " + task.batch + " · " + (lane === "compute" ? "计算" : "通信") + "：" + task.start + "–" + task.end}
-            >{task.batch}<small>{task.end - task.start}</small></span>)}
+              style={{ left: task.start / scale * 100 + "%", width: (task.end - task.start) / scale * 100 + "%" }}
+              title={task.operation + "(" + task.batch + ")：" + task.start + "–" + task.end}
+            >{task.operation}{task.batch}</span>)}
           </div>
         </div>)}
       </div>
     </div>
-    <p className="pipeline-chart-caption">{overlap ? "A 的通信启动后，B 可以开始独立计算；两次通信仍按序执行。" : "A 的计算与通信全部完成后，B 才开始，计算资源在中间等待。"}</p>
+    <p className="pipeline-chart-caption">{overlap ? "计算流依次执行 C1(A)、C1(B)、C2(A)、C2(B)；通信流保持 K(A)、K(B)。C2 仍等本批 K 完成。" : "同一微批按 C1 → K → C2 执行，全部完成后才开始另一批。"}</p>
   </figure>;
 }
 
-export function PipelineOverlapExperiment() {
+export function PipelineOverlapExperiment({ heading }: { heading?: ReactNode } = {}) {
   const [scenario, setScenario] = useState<PipelineScenario>("balanced");
   const [communication, setCommunication] = useState<number>(pipelineScenarios.balanced.communication);
   const config = pipelineScenarios[scenario];
-  const serial = buildPipelineSchedule(config.compute, communication, false);
-  const overlap = buildPipelineSchedule(config.compute, communication, true, config.penalty);
+  const serial = buildOperatorPipelineSchedule(config.compute, communication, false);
+  const overlap = buildOperatorPipelineSchedule(config.compute, communication, true, config.penalty);
   const saved = serial.total - overlap.total;
   const scale = Math.max(serial.total, overlap.total);
-  function selectScenario(next: PipelineScenario) {
-    setScenario(next);
-    setCommunication(pipelineScenarios[next].communication);
-  }
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-experiment-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">交互示意 · 两个独立微批，同一组工作</p><h3 id="pipeline-experiment-title">换一个执行时机，能省掉多少等待？</h3></div><Timer size={25} aria-hidden="true" /></header>
-    <p className="pipeline-experiment-intro">把一批输入分成 A、B 两个微批。每个微批都先计算、再通信；B 的计算不需要 A 的通信结果，因此可以提前开始。</p>
-    <div className="pipeline-scenario-tabs" role="group" aria-label="选择流水线场景">
-      {(Object.keys(pipelineScenarios) as PipelineScenario[]).map(key => <button key={key} type="button" aria-pressed={scenario === key} onClick={() => selectScenario(key)}>{pipelineScenarios[key].label}</button>)}
-    </div>
-    <div className="pipeline-experiment-control"><label htmlFor="pipeline-communication">每个微批的通信耗时</label><input id="pipeline-communication" type="range" min={1} max={8} step={1} value={communication} onChange={e => setCommunication(Number(e.target.value))} /><output htmlFor="pipeline-communication">{communication} 时间单位</output></div>
-    <div className="pipeline-timeline-grid">
-      <Timeline overlap={false} compute={config.compute} communication={communication} penalty={0} scale={scale} />
-      <Timeline overlap compute={config.compute} communication={communication} penalty={config.penalty} scale={scale} />
-    </div>
+  function selectScenario(next: PipelineScenario) { setScenario(next); setCommunication(pipelineScenarios[next].communication); }
+  return <section className="pipeline-experiment" aria-label={heading ? "算子间流水局部对照" : undefined} aria-labelledby={heading ? undefined : "pipeline-operator-experiment-title"}>
+    {heading ?? <><header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">局部对照 · 放大 S1 内部的已有操作</p><h3 id="pipeline-operator-experiment-title">通信 A 时，B 的独立计算能先执行吗？</h3></div></header>
+      <p className="pipeline-card-lead">只放大 S1 中一个参与设备的既有操作。这里的 K 是阶段内集合通信，与前面阶段间的 P2P 交接不同。</p></>}
+    <dl className="pipeline-card-notes">
+      <div><dt>本批的数据依赖</dt><dd>C1 产生待通信数据，K 完成后，C2 才能消费结果：C1 → K → C2。</dd></div>
+      <div><dt>两批能怎样交错</dt><dd>B 的输入已就绪，C1(B) 不依赖 K(A)，可先执行；C2 仍等本批 K，通信次序保持 A → B。</dd></div>
+    </dl>
+    <div className="pipeline-scenario-tabs" role="group" aria-label="选择算子间流水场景">{(Object.keys(pipelineScenarios) as PipelineScenario[]).map(key => <button key={key} type="button" aria-pressed={scenario === key} onClick={() => selectScenario(key)}>{pipelineScenarios[key].label}</button>)}</div>
+    <div className="pipeline-experiment-control"><label htmlFor="pipeline-communication">每个微批的组内通信耗时</label><input id="pipeline-communication" type="range" min={1} max={8} value={communication} onChange={event => setCommunication(Number(event.target.value))} /><output htmlFor="pipeline-communication">{communication} 时间单位</output></div>
+    <p className="pipeline-model-note">本预设每批 C1 = {config.compute}，K = {communication}，C2 = 1。{config.penalty > 0 ? "仅在实际重叠的 C1(B) 上增加 " + config.penalty + " 个教学时间单位，以表示争用；其余操作耗时不变。" : "前后各操作的服务时间不变，只调整它们开始的时机。"}</p>
+    <div className="pipeline-timeline-grid"><OperatorTimeline overlap={false} compute={config.compute} communication={communication} penalty={0} scale={scale} /><OperatorTimeline overlap compute={config.compute} communication={communication} penalty={config.penalty} scale={scale} /></div>
     <div className={"pipeline-result" + (saved < 0 ? " pipeline-result-regression" : "")} aria-live="polite" aria-atomic="true">
-      <strong>{saved > 0 ? "示意节省 " + saved + " 个时间单位" : saved < 0 ? "示意回退 " + (-saved) + " 个时间单位" : "本次重叠没有净收益"}</strong>
-      <p>{scenario === "contention"
-        ? "为表示资源争用，示意将 B 的计算从 " + config.compute + " 增至 " + (config.compute + config.penalty) + " 个时间单位。提前开始带来的收益，可能被并发降速抵消。"
-        : scenario === "communication"
-          ? "通信流仍按序处理 A 和 B。部分计算可以被覆盖，剩余通信仍在关键路径上，继续拆批未必更快。"
-          : "单个任务的耗时没有变化，减少的是 A 通信期间的计算空闲；两条微批各自的计算到通信依赖仍然保留。"}</p>
+      <strong>{saved > 0 ? "局部示意节省 " + saved : saved < 0 ? "局部示意回退 " + -saved : "本次局部重叠没有净收益"}{saved !== 0 && " 个时间单位"}</strong>
+      <p>完工取两批最后一个 C2 完成的时刻。{saved < 0 ? "提前开始带来的收益被并发降速抵消。" : "只缩短本局部的等待，不代表整条推理链按同样比例加速。"}</p>
     </div>
-    <p className="pipeline-model-note">教学模型，时间为任意单位，不是硬件测量。假设单条计算流、单条通信流、两个独立微批；未计入拆批、图切换、额外访存和同步开销。实际收益需用同配置端到端实验核验。</p>
+    <p className="pipeline-model-note">教学模型，非硬件实测；阶段对照与算子对照分别计时，不能拼成整链加速比。</p>
+    <details className="pipeline-card-details"><summary>模型假设与适用范围</summary>
+      <p>其余参与方执行对应的集合通信，所有参与方保持 K(A)、K(B) 的匹配顺序；同一计算流不并发执行 C1(B) 与 C2(A)。</p>
+      <p>固定两个微批、两条资源流和既有算子；不模拟核内调度、融合、拆批开销或真实并发性能。阶段图另以给定服务时间观察 S1 整体，两处局部参数不能拼成整链加速比。</p>
+    </details>
+    <footer className="pipeline-card-evidence"><span>材料对照</span><Link to={pipelineCardHref("microbatch", "paper-zhu2025nanoflow")}>NanoFlow · 微批重叠</Link><Link to={pipelineCardHref("resource-order", "paper-chen2025opara")}>Opara · 发射顺序</Link><Link to={pipelineCardHref("resource-order", "paper-zuo2025cloudmatrix384")}>CloudMatrix384 · 双流与信号</Link><p className="pipeline-card-source-note">分别对应微批交错、操作顺序与完成信号；CloudMatrix384 的系统性能不能归因于单项流水机制。</p></footer>
   </section>;
 }
 
-function PipelineDependencyFigure() {
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-dependency-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">先看依赖，再看重叠</p><h3 id="pipeline-dependency-title">同一微批按序执行，不同微批可以独立推进</h3></div></header>
-    <p>微批是从一批输入中拆出的小批。这里假设 A、B 的输入和所需缓存都已就绪，各自的计算结果只供自己的通信使用。</p>
-    <figure className="pipeline-dependency-figure" aria-label="两个独立微批的数据依赖示意">
-      {["A", "B"].map(batch => <div className="pipeline-dependency-row" key={batch}>
-        <strong>微批 {batch}</strong><span>输入 {batch}</span><ArrowRight size={18} aria-hidden="true" /><span>计算 {batch}</span><ArrowRight size={18} aria-hidden="true" /><span>通信 {batch}</span>
-      </div>)}
-      <figcaption>每行内部保留计算到通信的依赖；两行之间没有数据依赖时，B 的计算可安排在 A 的通信期间。下面的时间线用同一组工作对比前后安排。</figcaption>
-    </figure>
-  </section>;
+function HostDeviceFigure({ heading }: { heading: ReactNode }) {
+  return <figure className="pipeline-host-collaboration" aria-label="同一前向中主机准备 B 与设备执行 A 的交叠示意">
+    <figcaption className="pipeline-card-heading">{heading}</figcaption>
+    <div className="pipeline-host-moments">
+      <div><strong>主机准备</strong><span>准备并提交 A</span><span>A 执行时准备 B</span><span>独立缓冲中提交 B</span><span>确认两批结果可读</span></div>
+      <div><strong>设备与传输</strong><span>等 H2D(A) 完成</span><span>推进 A 的计算</span><span>等 H2D(B) 完成后消费 B</span><span>本例 D2H 完成后主机读取</span></div>
+    </div>
+    <dl className="pipeline-card-notes">
+      <div><dt>数据什么时候可用</dt><dd>H2D（主机到设备）完成后才能消费输入；D2H（设备到主机）完成后，主机才能读取结果。</dd></div>
+      <div><dt>缓冲什么时候能复用</dt><dd>A 的源缓冲保留至 H2D(A) 完成；准备 B 使用独立缓冲，不能提前覆盖 A。</dd></div>
+    </dl>
+    <p className="pipeline-model-note">本图表示事件顺序与可交叠的工作，格宽不表示耗时。</p>
+    <details className="pipeline-card-details"><summary>异步搬运的实现条件</summary>
+      <p>非阻塞提交只表示主机可以继续推进；实际搬运重叠还取决于页锁定内存、独立流、拷贝资源和运行时能力。</p>
+      <p>索引源在主机才有对应 H2D；阶段间激活仍从 S1 直接交给 S2。若只回收完成事件，则等对应事件确认；读取主机端结果仍须等 D2H 完成。这里不改变请求选批或优先级，也不提前消费下一词元尚未生成的采样结果。</p>
+    </details>
+    <footer className="pipeline-card-evidence"><span>工程对照</span><Link to={pipelineCardHref("host-device", "pr-vllm-64145")}>#64145 · 在途深度</Link><Link to={pipelineCardHref("host-buffer", "pr-vllm-66052")}>#66052 · 缓冲寿命</Link><p className="pipeline-card-source-note">前者展示增加在途深度以供给工作；后者修复相邻步的缓冲竞态，本图只引用其寿命约束，不作为 A/B 实测。</p></footer>
+  </figure>;
 }
 
-function PipelineBufferFigure() {
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-buffer-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">一个已有修复的工程问题</p><h3 id="pipeline-buffer-title">提前准备下一步时，本步输入还要保存多久？</h3></div></header>
-    <p>主机发起非阻塞上传后，设备可能稍后才读取源缓冲。第 N+1 步可以提前构建，同时要让第 N 步的数据一直保留到拷贝完成。</p>
-    <figure className="pipeline-buffer-figure" aria-label="异步索引上传中共享源缓冲和逐步独立暂存的对比">
-      <div className="pipeline-buffer-case">
-        <h4>复用同一源缓冲</h4>
-        <div className="pipeline-buffer-cells"><span>主机写入第 N 步索引</span><span className="pipeline-buffer-warning">读取前被 N+1 步覆盖</span></div>
-        <p>设备稍后读取：拿到下一步的值，可能产生错误索引或挂起。</p>
-      </div>
-      <div className="pipeline-buffer-case">
-        <h4>每步独立暂存</h4>
-        <div className="pipeline-buffer-cells"><span>缓冲 N 保留本步索引</span><span>缓冲 N+1 准备下一步</span></div>
-        <p>设备读取缓冲 N：本步值不变，拷贝完成后再复用。</p>
-      </div>
-      <figcaption>vLLM #66052 对 ShardQ 索引采用了逐步暂存修复；验证条件和限制保留在详情中。<Link to={pipelineCardHref("host-buffer", "pr-vllm-66052")}>查看已合入的修复案例</Link></figcaption>
-    </figure>
-  </section>;
+function ChapterReading({ category, next }: { category: PipelineCategory; next?: { to: string; label: string } }) {
+  return <div className="pipeline-chapter-reading"><div className="pipeline-reading-links"><Link to={pipelineCategoryHref(category.id, "analysis")}>查看专题剖析</Link>{next && <Link to={next.to}>{next.label} →</Link>}</div><div className="pipeline-reading-resources"><PipelineGlossary category={category} /><PipelineTutorials category={category} /></div></div>;
 }
 
-function PipelineHostDeviceFigure() {
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-host-device-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">跨轮衔接示意</p><h3 id="pipeline-host-device-title">本步在设备执行，主机准备下一步</h3></div><Cpu size={25} aria-hidden="true" /></header>
-    <figure className="pipeline-host-figure" aria-label="主机准备与设备执行跨轮交叠示意">
-      <div className="pipeline-process-row"><strong>主机</strong><span>准备第 N 步输入</span><span>准备第 N+1 步可提前完成的输入</span></div>
-      <div className="pipeline-process-row"><strong>设备</strong><span className="pipeline-process-wait">等待输入</span><span>执行第 N 步</span></div>
-      <figcaption>后半段表示主机准备与设备执行可以交叠。设备执行完第 N 步后，仍要等待第 N+1 步的全部必要输入就绪。方块宽度不代表实测时间。</figcaption>
-    </figure>
-  </section>;
-}
-
-function PipelineOperatorFigure() {
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-operator-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">设备内依赖与资源示意</p><h3 id="pipeline-operator-title">先确认独立，再核对是否争用同一资源</h3></div><GitBranch size={25} aria-hidden="true" /></header>
-    <figure className="pipeline-operator-figure" aria-label="算子数据依赖与共享设备资源示意">
-      <div className="pipeline-operator-chains">
-        <div><span>算子 A</span><ArrowRight size={18} aria-hidden="true" /><span>算子 B：依赖 A</span></div>
-        <div><span>独立算子 C</span><span className="pipeline-process-wait">可与 A 交错发射</span></div>
-      </div>
-      <div className="pipeline-shared-resource"><strong>A 与 C 共用设备资源</strong><span>执行单元 · 寄存器 · 存储带宽</span></div>
-      <figcaption>B 必须等 A 的结果；C 没有该数据依赖，但与 A 并发时仍可能降速。发射顺序和资源预算要一起核对。</figcaption>
-    </figure>
-    <p className="pipeline-model-note">计算通信重叠也可能产生设备内争用，可在<Link to={pipelineCategoryHref("compute-communication", "guide")}>计算与通信流水的交互图</Link>中切换“资源争用”观察这一现象。</p>
-  </section>;
-}
-
-function PipelineStageFigure() {
-  return <section className="pipeline-experiment" aria-labelledby="pipeline-stage-title">
-    <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">相邻阶段推进示意</p><h3 id="pipeline-stage-title">前一阶段处理 B，后一阶段处理 A</h3></div><Network size={25} aria-hidden="true" /></header>
-    <figure className="pipeline-stage-figure" aria-label="两个微批在相邻设备阶段同时推进示意">
-      <div className="pipeline-stage"><strong>设备 1 · 阶段 1</strong><span>微批 B 的计算</span><small>微批 A 的输出已发送</small></div>
-      <div className="pipeline-stage-transfer"><ArrowRight size={24} aria-hidden="true" /><span>按微批匹配传输</span></div>
-      <div className="pipeline-stage"><strong>设备 2 · 阶段 2</strong><span>微批 A 的计算</span><small>收到 B 后再处理 B</small></div>
-      <figcaption>两个设备可以同时处理不同微批；每个微批仍按阶段顺序推进。阶段耗时不均会带来等待，消息和有效行还需正确匹配。这是执行过程示意，不是硬件性能结果。</figcaption>
-    </figure>
-    <p className="pipeline-model-note">集合通信还要求同组参与方按约定推进，与这里的阶段间传输分别核对。</p>
-  </section>;
-}
-
-export default function PipelineReorderingGuide({ category }: { category: PipelineCategory }) {
-  const problems = getPipelineCategoryProblems(category);
-  return <div className="pipeline-guide" aria-label={category.title + "导引"}>
-    <section className="pipeline-intro">
-      <p className="pipeline-eyebrow">PIPELINE REORDERING · 本类导引</p>
-      <h2>{category.title}</h2>
-      <p className="pipeline-guide-question">{category.question}</p>
-      <p>{category.introduction}</p>
-      <ul className="pipeline-guide-methods">{category.methods.map(method => <li key={method}><CircleCheck size={17} aria-hidden="true" /><span>{method}</span></li>)}</ul>
-      <p className="pipeline-model-note"><strong>采用前核对：</strong>{category.boundary}</p>
+export default function PipelineReorderingGuide() {
+  const [cross, host, operator] = PIPELINE_CATEGORIES;
+  return <div className="pipeline-guide pipeline-continuous-guide" aria-label="流水线重排完整导引">
+    <section id="pipeline-overview" className="pipeline-guide-chapter pipeline-guide-chapter-overview" aria-labelledby="pipeline-overview-title">
+      <PipelineForwardOverview />
     </section>
 
-    <PipelineGlossary category={category} />
-    {category.id === "host-device" && <><PipelineHostDeviceFigure /><PipelineBufferFigure /></>}
-    {category.id === "compute-communication" && <><PipelineDependencyFigure /><PipelineOverlapExperiment /></>}
-    {category.id === "operator" && <PipelineOperatorFigure />}
-    {category.id === "cross-device" && <><PipelineStageFigure /><PipelineStageExperiment /></>}
-    <PipelineEvaluationNotes category={category} />
-
-    <section aria-labelledby="pipeline-questions-title">
-      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">从本类导引进入具体问题</p><h3 id="pipeline-questions-title">{category.title}有哪些问题与进展？</h3></div><Link to={pipelineCategoryHref(category.id, "analysis")}>查看本类剖析</Link></header>
-      <p className="pipeline-category-coverage">{category.coverage}</p>
-      <div className="pipeline-question-grid">{problems.map(problem => <Link
-        className="pipeline-question-card" key={problem.id}
-        to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id + "&category=" + category.id}
-      ><span className="pipeline-question-tag">{problem.shortTitle}</span><h4>{problem.title}</h4><p>{problem.gap.keyTakeaway}</p><span className="pipeline-question-meta">{problem.papers.length > 0 && (problem.papers.length + " 篇论文 · ")}{problem.prs.length} 条 PR<span>查看剖析</span></span></Link>)}</div>
+    <section id="pipeline-cross-device" className="pipeline-guide-chapter" aria-labelledby="pipeline-cross-device-title">
+      <PipelineStageExperiment heading={<ChapterHeading id="pipeline-cross-device-title" eyebrow="展开总览：S1 → P2P → S2" title="跨设备阶段流水：S2 什么时候能接手 A？" description="先把总览里的每个阶段视为整体，单独比较串行交接与阶段交叠。S1、S2 使用不同设备组，S2 仍需等本批 P2P 完成；阶段内的算子交错在后文展开。" />}>
+        <span>工程对照</span><Link to={pipelineCardHref("distributed", "pr-vllm-66465")}>#66465 · 真实行与接收约定</Link><p className="pipeline-card-source-note">将真实传输行与接收端图容量分开，处理“交什么、接到哪里”；这是正确性案例，不证明图中性能收益。</p>
+      </PipelineStageExperiment>
+      <ChapterReading category={cross} next={{ to: pipelineCategoryHref(host.id, "guide"), label: "接着看主机如何供给" }} />
     </section>
 
-    <section className="pipeline-boundaries" aria-labelledby="pipeline-boundaries-title">
-      <header className="pipeline-section-heading"><div><p className="pipeline-eyebrow">贯穿四类的正确性与收益约束</p><h3 id="pipeline-boundaries-title">每次重排，都要同时回答三个问题</h3></div></header>
-      <div className="pipeline-boundary-grid">
-        <article><h4>输入真的就绪了吗？</h4><p>消费者只能读取本步已完成的结果。主机提前构建下一步时，前一步尚在上传的元数据也必须继续保留。</p></article>
-        <article><h4>资源足够同时执行吗？</h4><p>计算和通信可能争用执行单元与带宽。对比串行、只拆批、拆批并重叠，才能区分隐藏等待与并发降速。</p></article>
-        <article><h4>各卡能按同一协议推进吗？</h4><p>空闲卡、填充行与不同图桶都有具体规则。先保持通信参与和顺序一致，再评估本地执行的调整空间。</p></article>
+    <section id="pipeline-host-device" className="pipeline-guide-chapter" aria-labelledby="pipeline-host-device-title">
+      <HostDeviceFigure heading={<ChapterHeading id="pipeline-host-device-title" eyebrow="展开总览：主机入口与结果回收" title="主机与设备协同流水：A 执行时，B 能先准备什么？" description="沿总览回到主机入口。阶段能够交叠，设备仍可能等输入；A 执行时，主机可准备 B 的索引和命令。两批输入已知且独立。" />} />
+      <ChapterReading category={host} next={{ to: pipelineCategoryHref(operator.id, "guide"), label: "继续展开 S1 内部操作" }} />
+    </section>
+
+    <section id="pipeline-operator" className="pipeline-guide-chapter" aria-labelledby="pipeline-operator-title">
+      <PipelineOverlapExperiment heading={<ChapterHeading id="pipeline-operator-title" eyebrow="展开总览：S1 的计算流与组内 K" title="设备内算子间流水：通信期间，哪些工作可以推进？" description="总览的虚线框展开同一个 S1。下面只看一个参与设备的既有计算与通信；K 是阶段内集合通信，P2P 则负责阶段间激活交接。" />} />
+      <ChapterReading category={operator} next={{ to: "?section=combination", label: "回到整体看组合" }} />
+    </section>
+
+    <section id="pipeline-combination" className="pipeline-guide-chapter" aria-labelledby="pipeline-combination-title">
+      <div className="pipeline-guide-card pipeline-combination-card">
+        <ChapterHeading id="pipeline-combination-title" eyebrow="回到同一条执行链" title="局部提前，最后一个结果就能更早可读吗？" description="回看总览中的剩余等待：B 的激活虽然已经交到 S2，S2 仍可能在计算 A。提前完成上游工作，不一定让下游立即开始。" />
+        <dl className="pipeline-card-notes">
+          <div><dt>比较同一个终点</dt><dd>从开始准备输入，到 A/B 两批结果均可读；同时看各处等待、输出正确性、尾延迟与缓冲峰值。</dd></div>
+          <div><dt>固定同一组条件</dt><dd>保持请求、两批形状、并行方案、精度和算子实现相同；并发争用、同步和额外缓冲也计入代价。</dd></div>
+        </dl>
+        <p className="pipeline-model-note">总览是无刻度的交叠示意；上面两处局部对照分别计时，不能把它们的节省值拼成整链加速比。</p>
+        <footer className="pipeline-card-evidence"><Link to="?section=overview">回看完整总览图 →</Link></footer>
       </div>
     </section>
 
-    <aside className="pipeline-reading-note">
-      <BookOpen size={21} aria-hidden="true" /><div><h3>与图重放结合看</h3><p>图重放复用捕获的任务和依赖，减少重复提交；流水线重排关注任务何时执行、怎样交叠。把重排计划放进图中，还要核对捕获能力、动态状态与流间依赖。</p><Link to="/topics/aclgraph">阅读 ACL Graph 导引</Link><Link to={pipelineCategoryHref(category.id, "analysis")}>进入本类专题剖析</Link></div>
-    </aside>
+    <section id="pipeline-materials" className="pipeline-guide-chapter" aria-labelledby="pipeline-materials-title">
+      <div className="pipeline-guide-card pipeline-material-card">
+        <ChapterHeading id="pipeline-materials-title" eyebrow="沿问题阅读材料" title="从完整执行链进入具体问题" description="同一处等待可能同时涉及输入供给、阶段交接和算子执行；专题剖析按具体问题展开。" />
+        <div className="pipeline-analysis-entries">{PIPELINE_PROBLEMS.map(problem => <Link key={problem.id} to={PIPELINE_PATH + "?view=analysis&problem=" + problem.id}>{problem.shortTitle}</Link>)}</div>
+        <p className="pipeline-material-count">{pipelineStats.problems} 个问题 · {pipelineStats.papers} 篇论文 · {pipelineStats.prs} 条 PR</p>
+        <details className="pipeline-card-details"><summary>材料口径与专题边界</summary><p>导引沿同一执行链展开，剖析按具体问题查看。主机协同工程案例和 {PIPELINE_REFERENCES.length} 份边界参考单列，不计入本轮剖析统计；材料按相关性补充，不设固定数量。</p><p>{PIPELINE_SCOPE.boundary}</p><p>原卡片的设计与实验完整保留，本页只引用当前问题所需部分。</p><Link to="/topics/aclgraph">阅读 ACL Graph 专题</Link></details>
+        <PipelineRelatedMaterials category={cross} />
+      </div>
+    </section>
   </div>;
 }

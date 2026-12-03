@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-02",
   "status": "prototype",
   "provenance": {
     "reusedFrom": "ACL Graph 专题冻结剖析卡片",
@@ -10,8 +10,17 @@
       64145,
       66052
     ],
-    "note": "原有四篇论文和部分 PR 沿用冻结材料；vLLM #64145、#66052 于 2026-11-27 核对。2026-12-01 新增 Sarathi-Serve 与 OSDI 2026 流水并行论文的原文阅读，核对关键图表、方法和实验条件；未新增硬件实验。来源结论、本页归纳与待验证设想分别标明。",
-    "contentGuide": "社区研报技术专题开发指南（用户提供，2026-11-30）"
+    "note": "原有四篇论文和部分 PR 沿用冻结材料；vLLM #64145、#66052 于 2026-11-27 核对。2026-12-01 新增 Sarathi-Serve 与 OSDI 2026 流水并行论文的原文阅读，核对关键图表、方法和实验条件；未新增硬件实验。来源结论、本页归纳与待验证设想分别标明。 2026-12-02 设备内算子间流水剖析重查 NanoFlow 正式版关键章节、Opara 作者全文关键章节，以及 #63483、#19716、#19909 的正文/补丁和当前状态；新增 #60734、#60735 的原文/补丁分析。论文全文阅读标识沿用既有阅读记录，本轮为关键章节复核；全部硬件数字为作者报告，无本任务硬件实验。其他分类未在本轮重查。 同日按技术专题开发指引第三章调整问题总述与展示顺序：问题内容、已有方法和后续验证分别组织，图示折叠保留，继续沿用图重放的卡片与三段详情。 同日按多材料共同关注点重组为串行等待、并发争用和交错执行中的缓冲复用三个问题；新增 #56476 原始正文/补丁分析，将原状态串写和跨流寿命作为共同问题下的不同工程实例。当前为 2 篇论文、6 条 PR，网页结构不新增区块。",
+    "contentGuide": "社区研报技术专题开发指南（用户提供，2026-11-30）",
+    "operatorAnalysisCheckedAt": "2026-12-02",
+    "operatorAnalysisPrs": [
+      "vllm-project/vllm#63483",
+      "vllm-project/vllm-ascend#19716",
+      "vllm-project/vllm-ascend#19909",
+      "vllm-project/vllm#60734",
+      "vllm-project/vllm#60735",
+      "vllm-project/vllm#56476"
+    ]
   },
   "problems": [
     {
@@ -76,14 +85,14 @@
       "id": "microbatch",
       "index": 2,
       "slug": "microbatch",
-      "title": "微批计算与通信串行，导致通信期间的计算资源空闲",
-      "shortTitle": "微批与计算通信重叠",
-      "priorityBadge": "已有方法 · 配置相关",
+      "title": "可独立推进的操作仍被串行执行，设备资源利用不足",
+      "shortTitle": "串行执行留下等待",
+      "priorityBadge": "已有实现 · 收益随负载变化",
       "gap": {
-        "background": "分析对象是张量并行推理中可独立推进的不同微批。同一微批先计算再做全归约；若程序等其通信完成后才处理下一微批，计算资源会在通信期间空闲。目标是在满足每个微批内部数据依赖的前提下，用另一微批的独立计算覆盖这段等待。拆批会改变矩阵大小、权重读取和调度次数，需要一并计入完成时间。",
-        "existingLimitations": "NanoFlow 已用细粒度拆批、流水搜索和资源份额选择联合安排计算、访存与通信，其同配置消融显示仅拆批会降速，而启用重叠可改善吞吐。vLLM #63483 已在 Runner V2 的纯张量并行路径实现双批次交替推进；作者服务对照在并发 64 时得到收益，在并发 32 时出现吞吐和单用户速率回退。切分步骤使用无图执行，未切分步骤保留原图路径，因此采用时要同时核对图模式和拆批成本。",
-        "researchOpportunity": "待验证设想：在上述已实现方案的基础上，比较不同负载下的切分门槛与微批大小。对照不拆批、只拆批、拆批并重叠，固定精度及 KV 容量，检查端到端收益能否覆盖小矩阵效率下降与图回退；这是参数与适用范围的验证方向，尚未确认独立研究缺口。",
-        "keyTakeaway": "拆批重叠已有论文与工程实现，收益应按负载和执行模式分别判断。"
+        "background": "设备内的一次推理执行包含矩阵计算、注意力访存及通信。单条算子链中的依赖必须保留，但不同微批或独立分支仍有可同时推进的工作；如果执行程序把它们一并串行安排，某类资源工作时其它资源便闲置，后续消费者等待本可更早完成的结果。NanoFlow、Opara、vLLM #63483 和昇腾 #19716 在不同场景中共同处理了这类由执行安排留下的等待。",
+        "existingLimitations": "NanoFlow 拆出可独立推进的纳米批，联合安排计算、访存和通信；#63483 在 Runner V2 的纯 TP 路径交错两个微批，用计算覆盖全归约。Opara 利用已有图分支分配多流，#19716 则把原 WKV 投影提前到消费者到达之前。共同进展是让不受当前依赖阻塞的工作更早推进，但独立工作来自拆批、图分支或提前提交，代价不同：小矩阵效率、图或融合路径变化，以及新增暂存和同步都需计入；已有可重叠工作不保证服务净收益。",
+        "researchOpportunity": "待验证方向：从实际依赖中确认哪些等待可以覆盖，并比较不同独立工作粒度的启用范围。在固定输入、并行配置和算子版本下，对照原串行执行、仅拆批/多流和实际交错执行，区分被隐藏的等待、额外提交和小形状效率损失，观察整步耗时、服务吞吐与尾延迟。不同工作的现成方法可作为基线，不能把拆批或多流本身重新视为未解决问题。",
+        "keyTakeaway": "多项工作共同减少依赖之外的串行等待，采用时仍需核对独立性和执行代价。"
       },
       "papers": [
         {
@@ -116,70 +125,67 @@
           "venueTier": "ccf_a",
           "publicationStatus": "accepted",
           "readDepth": "fulltext",
-          "summaryLine": "通过细粒度拆批与干扰感知的流水搜索重叠计算、访存和通信，并以单独拆批反而降速的消融揭示资源协同的必要性。",
+          "summaryLine": "通过拆批与跨算子交错覆盖通信和访存等待；同配置消融显示仅拆批会降速，重叠收益必须覆盖拆批及并发干扰。",
           "problem": {
-            "scenario": "请求充足、混合预填充与解码的大模型服务；张量并行使同一设备交替承担矩阵计算、注意力访存和集体通信。",
-            "existingGap": "串行执行使不同资源轮流闲置；直接拆小批量又削弱权重复用，朴素并发还会争抢执行单元、缓存和带宽，需要联合选择拆批粒度、执行顺序与资源份额。",
-            "impact": "访存和通信造成计算流水空泡，拆批则增加权重读取；只有重叠收益超过拆批与争用成本，整体吞吐才会提高。"
+            "scenario": "请求充足的大模型推理，设备依次执行矩阵计算、注意力访存和张量并行通信；本页只分析已经确定输入上的算子间执行。",
+            "existingGap": "不同资源受限的操作串行运行，使计算资源在通信或访存期间闲置；直接拆小输入又降低批处理效率，多流并发也会产生干扰。",
+            "impact": "增加可并行任务并不足以提升吞吐，必须使所隐藏的等待超过拆批和争用造成的额外耗时。"
           },
           "method": {
-            "keyIdea": "以细粒度拆批创造跨资源重叠机会，再依据并发干扰联合安排流水与资源份额，使利用率收益覆盖拆批成本。",
+            "keyIdea": "把输入分成能独立推进的纳米批，在保留原算子数据依赖的条件下交错计算、访存和通信，再根据并发剖析选择执行配置。",
             "designPoints": [
               {
-                "title": "细粒度拆批（Nano-batching）",
-                "challengeAddressed": "单个大批量的算子依赖限制计算、访存和通信重叠。",
-                "mechanism": "将输入拆为独立纳米批，在满足数据依赖的前提下并行推进瓶颈资源不同的操作，并控制拆分数量以保留批处理效率。"
+                "title": "先创造独立的执行单元",
+                "challengeAddressed": "同一批内部的算子依赖不允许任意并发。",
+                "mechanism": "按输入拆出纳米批，使不同批上的操作能够交错；拆分数量仍要受矩阵执行效率和权重复用约束。"
               },
               {
-                "title": "干扰感知流水搜索（Interference-aware Pipeline Search）",
-                "challengeAddressed": "流水结构、内核选择与资源份额相互影响，直接联合搜索代价过大。",
-                "mechanism": "先在无干扰近似下搜索拆分数量、大小和执行顺序，再固定流水结构优化资源份额与内核选择；通过并发剖析，以矩阵计算降速代理资源占用并修正耗时估计。"
+                "title": "再安排顺序并计入干扰",
+                "challengeAddressed": "按独立执行耗时拼出的理想流水会低估真实并发耗时。",
+                "mechanism": "第一阶段搜索拆分数量、大小与满足依赖的顺序，第二阶段结合成对并发剖析选择配置。论文还调整内核实现及资源使用，本页只提取算子间顺序与并发代价，不展开核内调度。"
               },
               {
-                "title": "异步流水执行（Asynchronous Pipeline Execution）",
-                "challengeAddressed": "重叠计划需维持依赖，主机组批也可能使设备等待。",
-                "mechanism": "按搜索计划将操作分派到多条流，以事件维持依赖；下一轮组批与当前设备执行重叠，优先保留未完成解码，再用预填充分块补齐预选词元批量。"
+                "title": "通过流与事件执行计划",
+                "challengeAddressed": "独立批次允许交错，但每个消费者仍需等待自身输入。",
+                "mechanism": "将不同类型操作安排到执行流，用事件维持依赖。论文完整系统还包含异步组批和 KV 卸载，这些不是本页所讨论的算子间流水方法。"
               }
             ]
           },
           "effectsAndLimits": {
-            "performanceSummary": "离线端到端吞吐：在 8 张 A100 80 GB 运行 LLaMA-2-70B 时，固定输入输出长度下平均分别为 vLLM 的 2.62×、DeepSpeed-FastGen 的 2.78×、TensorRT-LLM 的 1.73×；数据集采样长度下分别为 4.18×、3.45×、1.91×。图 9 消融单独考察输入 512、输出 1024 词元的配置，共用异步请求调度与内核：未拆批顺序执行、仅拆批顺序执行、启用重叠且不卸载 KV Cache 的吞吐依次为 1048→952→1277 tokens/s/GPU；相对 1048，仅拆批下降 9.16%，重叠方案提高 21.85%。正文另报告 13.2%的拆批损失和 1.17 倍的重叠加速；此处两项百分比严格按图 9 所列配置计算。",
-            "experimentalConditions": "8 张 A100 80 GB SXM 经 NVLink 互联；主模型 LLaMA-2-70B，半精度、8 路张量并行、密集词元批量 2048。固定输入/输出长度为 512/512、1024/512、512/1024，消融另含 512/0；采用 Splitwise 完整轨迹，以及 LMSYS-Chat-1M 和 ShareGPT 各随机抽样 50000 条请求。基线为 vLLM、DeepSpeed-FastGen 和 TensorRT-LLM；在线测试采用 5 分钟轨迹与指数到达间隔。",
-            "limitations": "面向请求充足、整体计算受限的大批量负载，低请求率时延迟可能略高。归一化延迟为请求端到端延迟除以输出词元数后再求均值，包含预填充，区别于解码词间延迟。约 10 分钟只对应第一阶段寻找实用可行流水，最优方案搜索可能耗时数小时至数天；模型或输入输出长度显著变化需重新搜索。资源模型用矩阵计算降速作代理，并以成对干扰近似三类操作并发。异步组批多计算一个解码词元，论文在平均输出超过 100 词元的典型负载下估计额外开销低于 1%。",
+            "performanceSummary": "作者图 9 的输入 512、输出 1024 词元消融中，不拆批顺序执行、仅拆批顺序执行、拆批并重叠且不卸载 KV 的吞吐分别为 1048、952、1277 tokens/s/GPU。相同基线下，直接拆批降速，配合重叠才改善吞吐。该指标按论文定义计入输入与输出词元，不是纯输出速率。图中单一配置不与正文的跨配置概述混用，也不把整套系统相对其他引擎的倍数归因于流水一项。",
+            "experimentalConditions": "OSDI 2025 正式论文；8 张 A100 80 GB SXM、NVLink、LLaMA-2-70B、半精度、8 路 TP、dense batch 2048。上述图 9 各方案共用异步请求调度与内核库；只比较输入 512、输出 1024 词元这一组。硬件和批量条件来自 §6.1，消融来自 §6.4。",
+            "limitations": "面向请求充足和吞吐优先的负载，低请求率下延迟可能略高；归一化延迟包含预填充，不能当作生成间隔。搜索依赖模型、形状和并发剖析，成对干扰用于近似多类操作并发；模型或输入输出长度显著变化需重新核对。完整论文也涉及核内配置和请求组批，不能把其全部设计和收益都计为本页范围。没有本任务独立复现。",
             "engineeringApplicability": "GPU 实测支持跨算子重叠；迁往昇腾需重建核间干扰模型并验证通信与图捕获约束，论文无昇腾实测。"
           },
           "evidenceRefs": [
             {
               "refId": "ev-nanoflow-1",
-              "section": "§6.2 离线吞吐（Figure 7，PDF p.13）",
-              "quoteExcerpt": "When input and output lengths are drawn from the datasets, NanoFlow has on average 4.18× higher throughput than vLLM, 3.45× higher than DeepSpeed-FastGen and 1.91× higher than TensorRT-LLM.",
+              "section": "OSDI 2025 正式版 §4.1.1–§4.1.3：并发剖析与两阶段搜索",
+              "quoteExcerpt": "原文归纳：先用无干扰配置搜索纳米批数量、大小与顺序，再考虑并发干扰；资源占用使用 GEMM 性能作为代理，并非直接控制全部硬件带宽。",
               "metrics": [
-                "固定长度：2.62× / 2.78× / 1.73×",
-                "采样长度：4.18× / 3.45× / 1.91×"
+                "两阶段搜索；成对干扰近似"
               ],
-              "sourceUrl": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan"
+              "sourceUrl": "https://www.usenix.org/system/files/osdi25-zhu-kan.pdf#page=9"
             },
             {
               "refId": "ev-nanoflow-2",
-              "section": "§6.4 拆批与重叠消融（Figure 9，PDF pp.13–14）",
-              "quoteExcerpt": "splitting into nano-batches alone reduces performance by 13.2%.",
+              "section": "§6.1、§6.4 / Figure 9（PDF 第 13–14 页）",
+              "quoteExcerpt": "图表归纳：输入 512、输出 1024 这一组依次为 Non-overlap 1048、Nanobatch-only 952、NanoFlow 1277，后者没有启用 KV 卸载。",
               "metrics": [
-                "输入 512，输出 1024",
-                "1048→952→1277 tokens/s/GPU",
-                "相对 1048：−9.16% / +21.85%",
-                "正文概括：13.2% / 1.17×"
+                "1048 → 952 → 1277 tokens/s/GPU",
+                "8×A100 80 GB；LLaMA-2-70B"
               ],
-              "sourceUrl": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan"
+              "sourceUrl": "https://www.usenix.org/system/files/osdi25-zhu-kan.pdf#page=14"
             },
             {
               "refId": "ev-nanoflow-3",
-              "section": "§4.1.2 第一阶段流水结构搜索（PDF p.10）",
-              "quoteExcerpt": "pipeline can be found in approximately 10 minutes by prioritizing searching a feasible solution instead of finding a provably-optimal solution.",
+              "section": "§6.2–§6.3：吞吐定义与低到达率",
+              "quoteExcerpt": "原文归纳：吞吐计入输入和输出词元；低请求到达率下，吞吐优先的大批量配置可能带来略高延迟。",
               "metrics": [
-                "可行流水：约 10 分钟",
-                "最优搜索：数小时至数天"
+                "不等于纯输出 tokens/s",
+                "不等于 TPOT"
               ],
-              "sourceUrl": "https://www.usenix.org/conference/osdi25/presentation/zhu-kan"
+              "sourceUrl": "https://www.usenix.org/system/files/osdi25-zhu-kan.pdf#page=13"
             }
           ]
         }
@@ -197,7 +203,7 @@
           "mergedAt": "2026-11-14T19:22:29Z",
           "vllmStatus": "merged_recent",
           "ascendApplicability": "unverified",
-          "displayTitle": "双批次重叠与图模式的组合边界",
+          "displayTitle": "纯 TP 双微批用计算覆盖全归约等待",
           "ascendEvidence": "vLLM 上游已合并，作者报告 AMD MI355X 与 ROCm 验证；所给材料未提供昇腾设备、vLLM-Ascend 或 ACL Graph 适配证据。",
           "hardwareDependency": "纯张量并行度大于 1，单数据并行副本、无专家并行，采用第二代模型运行架构；实测 AMD MI355X 四路张量并行，触发双微批切分的步骤使用无图逐算子执行。",
           "summaryLine": "纯张量并行下交替推进两个微批，以计算覆盖全归约通信，但切分步骤退回无图执行，服务收益随并发和负载变化。",
@@ -211,8 +217,8 @@
           "evidenceRefs": [
             {
               "refId": "ev-pr-63483-1",
-              "section": "PR 正文 · 图模式组合边界",
-              "quoteExcerpt": "Split steps run without CUDA Graph.",
+              "section": "PR 正文 Details：Split decision、All-reduce hand-off、Limitations；本轮核对正文及补丁",
+              "quoteExcerpt": "原文归纳：切分步骤采用 eager 执行；未切分步骤保留原有图路径。全归约发生在通信流，每个微批使用独立通信器。",
               "metrics": [
                 "切分步骤：无图执行",
                 "未切分步骤：保留原图路径"
@@ -221,7 +227,7 @@
             },
             {
               "refId": "ev-pr-63483-2",
-              "section": "PR 正文 · M3 端到端服务验证",
+              "section": "PR 正文 Validation：MI355X 的 M3 服务分支，每点一次",
               "quoteExcerpt": "证据摘要：MI355X 的四路张量并行服务采用多轮智能体轨迹，每个并发点仅运行一次，不能由单点差距推断稳定收益。",
               "metrics": [
                 "并发 32 吞吐：44573→44009 tokens/s/GPU",
@@ -240,7 +246,7 @@
             "paper-zhu2025nanoflow",
             "pr-vllm-63483"
           ],
-          "summary": "两份材料都通过拆批创造跨资源重叠机会。NanoFlow 联合搜索流水与资源，#63483 提供具体引擎路径及图模式约束；这里按机制进行对照，未认定该 PR 复现了论文系统。"
+          "summary": "NanoFlow 提供计算、访存与通信协同安排的研究方案；#63483 提供纯 TP 双微批的具体引擎实现及正负服务案例。二者属于机制对照，未发现该 PR 声称复现 NanoFlow。NanoFlow 的请求组批和核内调优不在本页分析范围内。"
         }
       ]
     },
@@ -248,14 +254,14 @@
       "id": "resource-order",
       "index": 3,
       "slug": "resource-order",
-      "title": "合法并发争用设备资源，使重叠执行的完成时间增加",
-      "shortTitle": "发射顺序与资源争用",
-      "priorityBadge": "已有方法 · 存在回退案例",
+      "title": "并发操作相互争用，重叠收益被抵消",
+      "shortTitle": "并发争用与收益回退",
+      "priorityBadge": "已有排序方法 · 存在反例",
       "gap": {
-        "background": "分析对象是依赖已满足、准备并行执行的算子链。任务虽然可同时开始，却可能争用执行单元、寄存器、片上存储或带宽，导致局部算子变慢，甚至使整步完成时间增加。目标是选择执行顺序和资源份额，使隐藏等待的收益覆盖并发干扰；GPU 与昇腾 Cube/Vector 的资源约束需要分别分析。",
-        "existingLimitations": "Opara 已依据算子并行度和资源互补选择发射顺序，在单设备 DNN 评估中获得收益，同时报告大批量下并行空间收窄。vLLM-Ascend #19716 尝试在辅助流中重叠 WKV 投影和专家分发，冻结材料记录了投影本身变慢及服务基线波动。#19909 则按捕获容量限制小形状打包的资源，在合成算子组合中降低时延。后两项仍按冻结材料中的开放 PR 状态展示，原始补丁和端到端证据完整性见各卡片。",
-        "researchOpportunity": "待验证设想：以已有串行顺序、Opara 式静态顺序和资源预算方案为基线，在固定 HBM/KV 预算下开展成对并发剖析。先判断争用是否可由简单的形状表或固定计划解释，再决定是否需要更复杂的方法；当前材料不足以确认统一干扰预测模型的必要性。",
-        "keyTakeaway": "已有排序和资源预算方法；先测量并发干扰，再判断是否需要调整计划。"
+        "background": "操作的数据依赖已经满足，也确实能在多流上同时运行，但它们仍共享执行单元、片上资源、缓存或内存带宽。并发会延长某些操作，甚至拖慢关键路径，使原本希望隐藏的等待变成新的争用。NanoFlow 与 Opara 将这类干扰纳入设计；#19716 观察到重叠时 WKV 投影变慢，#19909 则指出无约束 pack 会拖慢同时执行的注意力。",
+        "existingLimitations": "这些工作共同表明，是否有重叠区间不足以评价收益。NanoFlow 结合并发剖析搜索配置，Opara 调整资源感知的发射顺序；#19716 提供提前执行后的局部与服务对照，#19909 对已有注意力和 pack 约束并发份额。进展分别覆盖计划选择、发射次序和运行时限额，但证据条件不同：Opara 为单 GPU DNN，#19716 的同源码服务基线有波动，#19909 已关闭未合入且主要是指定 950 设备的组合微基准。不存在由这些结果直接得到的统一平台收益。",
+        "researchOpportunity": "待验证方向：在相同工作量和既有内核下，比较直接并发、静态资源感知顺序和现成并发限额，确认形状变化后哪些组合产生回退。联合观察单独/并发耗时、关键路径、暂存峰值和端到端指标，并交替重复测量以排除基线漂移。先检查简单固定计划能否覆盖目标负载，再决定是否需要动态调整；不同硬件和指标的数字分别评价。",
+        "keyTakeaway": "共同难点是把重叠转成净收益，需要同时衡量隐藏等待和并发干扰。"
       },
       "papers": [
         {
@@ -301,43 +307,42 @@
               {
                 "title": "多流计划捕获（Multi-stream Graph Capture）",
                 "challengeAddressed": "优化后的调度计划需要复用，逐算子提交仍有主机开销。",
-                "mechanism": "依照流分配和发射计划提交算子，插入维持数据依赖的同步事件，再捕获为多流执行图，使后续回放保留已选调度。"
+                "mechanism": "依照流分配和发射计划提交算子，插入维持数据依赖的同步事件，再捕获为多流执行图，使后续回放保留已选调度。 本页只把图作为计划的执行载体，图捕获与重放机制归图重放专题。"
               }
             ]
           },
           "effectsAndLimits": {
             "performanceSummary": "批量为 1 的六模型评估分别使用 RTX 2080 SUPER 8 GB 与 A100-PCIe 40 GB，相对默认顺序 CUDA Graph 最高加速 1.68 倍，相对 Nimble 最高 1.29 倍，两者均为跨模型最大值。RTX 上的 Inception-v3 相对顺序图的吞吐优势随批量从 1 增至 32，由 1.41 倍收窄至 1.09 倍，显示单算子资源占用增大后并行空间缩小。",
-            "experimentalConditions": "使用单张 RTX 2080 SUPER 8 GB 测试 GoogLeNet、Inception-v3 与 DeepFM，使用单张 A100-PCIe 40 GB 测试 NASNet、T5 与 BERT。主比较批量为 1，Inception-v3 补测批量 1 至 32；基线包括关闭图回放的顺序执行、默认顺序 CUDA Graph、ONNX Runtime、Rammer-minus 与 Nimble。",
+            "experimentalConditions": "使用单张 RTX 2080 SUPER 8 GB 测试 GoogLeNet、Inception-v3 与 DeepFM，使用单张 A100-PCIe 40 GB 测试 NASNet、T5 与 BERT。主比较批量为 1，Inception-v3 补测批量 1 至 32；基线包括关闭图回放的顺序执行、默认顺序 CUDA Graph、ONNX Runtime、Rammer-minus 与 Nimble。 本轮重查 arXiv v2 的 §II-C、§III 与 §V；其主实验结果为 1000 次运行的平均值。正式出版信息保留 DOI，数值依据为可访问的作者全文版本。",
             "limitations": "评估限于单设备推理，大批量下单算子占用更多资源，图内并行收益收窄且峰值显存可能增加。BERT 可并行算子类型较单一，相对 Nimble 收益有限。资源优先发射是启发式，未建立完整的干扰预测模型。Rammer-minus 只重实现广度优先的波前调度，结论仅覆盖该实现。大规模自回归服务中的动态批次、KV 预算和多卡通信尚未纳入评估。",
             "engineeringApplicability": "GPU 实测支持资源感知的多流图编排；昇腾需重测核资源需求、事件依赖与 ACL Graph 捕获行为，论文无昇腾实测。"
           },
           "evidenceRefs": [
             {
               "refId": "ev-opara-1",
-              "section": "§2.3 算子发射顺序的性能影响（PDF p.3）",
-              "quoteExcerpt": "Such GPU blocking can severely waste the available GPU resources.",
+              "section": "作者全文 arXiv:2312.10351v2，§II-C、§III-B–C",
+              "quoteExcerpt": "原文归纳：改变就绪算子的发射顺序会改变阻塞和干扰；算法交替考虑计算与访存列表，并在列表中优先选择资源需求较小的操作。",
               "metrics": [
-                "发射顺序影响：最高 29%"
+                "排序为启发式，不是全局最优保证"
               ],
-              "sourceUrl": "https://doi.org/10.1109/TC.2024.3475589"
+              "sourceUrl": "https://arxiv.org/html/2312.10351v2#S3.SS3"
             },
             {
               "refId": "ev-opara-2",
-              "section": "§3.4 多流计划捕获（PDF p.5）",
-              "quoteExcerpt": "then it launches the operators of the DNN model to these streams according to the operator launch order specified by the Operator Launcher.",
+              "section": "§III-D、§IV：流分配与依赖事件",
+              "quoteExcerpt": "原文归纳：依照流分配及发射计划提交算子，同时用 event.record 和 stream.wait_event 保留跨流依赖，再捕获计划。",
               "metrics": [],
-              "sourceUrl": "https://doi.org/10.1109/TC.2024.3475589"
+              "sourceUrl": "https://arxiv.org/html/2312.10351v2#S4"
             },
             {
               "refId": "ev-opara-3",
-              "section": "§5.1–§5.2 实验配置与有效性（PDF pp.5–7）",
-              "quoteExcerpt": "we implement Rammer’s BFS-based operator scheduling algorithm (i.e., Wavefront) into PyTorch 2.0, denoted as Rammer−.",
+              "section": "§V-A–B / Figures 5、8、9",
+              "quoteExcerpt": "原文归纳：六模型主比较批量为 1；大批量提高单算子资源占用，部分重叠收益收窄。实验结果取 1000 次运行平均。",
               "metrics": [
-                "相对顺序图：最高 1.68×",
-                "相对 Nimble：最高 1.29×",
-                "批量 1→32：1.41×→1.09×"
+                "相对顺序图最高 1.68×；相对 Nimble 最高 1.29×",
+                "RTX Inception-v3：批量 1→32，1.41×→1.09×"
               ],
-              "sourceUrl": "https://doi.org/10.1109/TC.2024.3475589"
+              "sourceUrl": "https://arxiv.org/html/2312.10351v2#S5"
             }
           ]
         }
@@ -354,33 +359,35 @@
           "state": "open",
           "vllmStatus": "open_pr",
           "ascendApplicability": "ascend_pr_available",
-          "displayTitle": "WKV 与专家分发重叠的争用代价",
-          "ascendEvidence": "依据冻结综述及一手 PR 抽查记录；本地未保存完整作者正文，以下测量为记录中的作者报告，未经独立复现。冻结记录将提案限定于昇腾完整图、序列并行和张量并行度大于 1 的路径，功能默认关闭；服务对照受基线波动影响。",
-          "hardwareDependency": "依赖昇腾 NPU、完整图执行、序列并行及张量并行度大于 1；指定冻结材料未给出可核验的完整设备、模型和负载配置。",
-          "summaryLine": "在完整执行图内提前启动 WKV 投影并重叠专家分发，首组服务对照呈正向变化，但投影因争用变慢且后续基线波动明显。",
-          "problem": "Engram 的 WKV 投影与专家分发存在可重叠工作，但辅助流提前执行并不增加可用计算或带宽资源。投影可能因争用变慢，服务首组正向变化也可能被基线和调度波动掩盖。",
-          "optimization": "在完整 ACL Graph 中用辅助流提前执行 WKV 投影，与专家分发重叠，尝试隐藏消费者等待；功能默认关闭，适用配置限于序列并行及张量并行度大于 1。冻结材料不足以确认完整实现及所有兼容组合。",
+          "displayTitle": "提前提交 WKV 投影：隐藏等待与争用代价",
+          "ascendEvidence": "2026-12-02 核对原始 PR 正文及补丁，head 0109248a。作者报告真实 A3 多流图回放与服务测试；PR 仍开放，完整包集成和 CI 尚待完成，本任务未复现。",
+          "hardwareDependency": "昇腾 FULL 图执行、序列并行、TP>1、PP=1；不支持 LoRA、DBO 或编译追踪，默认关闭并依赖 multistream_engram_overlap。作者服务为 A3 单机 16 个逻辑设备、DP4/TP4/EP、CANN 9.2。",
+          "summaryLine": "开放提案：原 WKV 算子提前到辅助流，与 MoE 工作交叠；局部投影变慢，首组服务改善尚不能证明稳定净收益。",
+          "problem": "Engram 查表准备即使已经与模型重叠，WKV 投影仍要等 BF16 查表行到达后在消费者路径执行，延长等待。将投影提前到另一流会与 MoE 工作争用资源，因此需要核对被隐藏的时间是否超过争用和同步成本。",
+          "optimization": "在较早的 MoE router 完成后，将未修改的 WKV 投影提交到辅助流；每个任务先等自身 lookup-ready 事件，再按 TP rank 选择 SP 行。后续消费者在原 gate 前汇合，缺失通知时保留原消费者侧路径；回调限定于本次 MoE 调用，并在错误时恢复。持久输出按捕获容量分配。没有新增查表、反量化内核或权重切分。",
           "effectsAndLimits": {
-            "resultSummary": "冻结综述记载首组服务对照呈正向变化，随后相同源码基线明显波动；局部 WKV 投影耗时由约 328 增至 443 µs，说明投影本身变慢。所列冻结证据没有可追溯的成对吞吐、尾延迟明细或测试通过数，不能据此声称稳定加速。",
-            "experimentalConditions": "冻结记录限定昇腾完整图、序列并行及张量并行度大于 1；局部投影计时与服务对照分别评价。所列冻结证据未保存可核验的设备数、量化、KV 预算、请求轨迹、预热和重复次数，不能补写具体配置。",
-            "limitations": "本地未归档完整作者 PR 正文，证据依赖冻结综述的一手 PR 抽查，未独立复现或核验完整补丁。首组服务改善与局部投影变慢并存，相同源码基线及调度波动使稳定净收益和因果份额仍不确定；不能外推其他设备或生产负载。"
+            "resultSummary": "作者报告 23 项隔离生产源码用例及既有 SP 行回归通过；A3 上四组变化输入的独立多流图回放与原路径精确一致。服务首组 A1/B 的输出吞吐 967.42→1013.02 tokens/s，TPOT P50 30.111→29.014 ms；但最终同源码关闭功能的 A2 为 865.11，进程内重复为 933.83 tokens/s。短 trace 的 N12 WKV 中位耗时约 328→443 µs。作者将服务结果限定为方向性证据，未主张稳定加速。",
+            "experimentalConditions": "DeepSeek-V4.1-Flash Ascend W8A8，WKV BF16 [25600,6144]；A3 16 个逻辑设备、DP4/TP4/EP、固定 KV 8 GiB、最大 batch 2048、最大 seqs 32、图大小 12/24/48/96/192、无前缀缓存、DSpark 5。并发 32，每请求 256 个确定性随机输入词和 512 输出词元，三轮共 96 请求，先两轮 32 输出词元预热，计时不开 profiler。A1 来自较早关闭路径，A2 与 B 才是相同最终源码及缓冲容量；投影 trace 另测。",
+            "limitations": "PR 开放且功能默认关闭。服务在既有镜像上通过进程内源码覆盖执行，不是新 wheel；隔离源码检查不等于完整仓库测试。基线、推测接受和执行安排均波动，未隔离各因素的因果份额；四题回答 smoke 不代表质量评测。没有 A5、3P1D SLO、生产负载或稳定收益结论。"
           },
           "evidenceRefs": [
             {
               "refId": "ev-pr-19716-1",
-              "section": "冻结综述一手 PR 抽查 · 服务对照与基线波动",
-              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：综述记录首轮服务表现有改善，后续同源码结果波动，尚不能据此确认稳定收益。",
+              "section": "PR 正文 What / user-facing change；补丁的 router 回调与消费者汇合",
+              "quoteExcerpt": "原文与补丁归纳：原 WKV 投影在独立流等待自身 lookup-ready，提前到较早 router 后执行；消费者在 gate 前 join。功能默认关闭，并保留条件不满足时的原路径。",
               "metrics": [
-                "服务对照：仅记录首组正向变化与后续基线波动，未保存可核验的成对吞吐数值。"
+                "FULL、SP、TP>1、PP=1",
+                "2×25600 BF16 输出，capture 192 / TP4：4.6875 MiB/rank；不含临时输出和 workspace"
               ],
               "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19716"
             },
             {
               "refId": "ev-pr-19716-2",
-              "section": "冻结综述一手 PR 抽查 · 设备剖析",
-              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：局部投影并未加快，记录中的耗时由约 328 µs 升至 443 µs；重叠主要意在隐藏等待。",
+              "section": "PR 正文 Real A3 execution：服务表及独立短 trace",
+              "quoteExcerpt": "作者报告归纳：首组 A/B 正向，但相同最终源码的关闭基线明显变化；WKV 本身在并发时更慢，意图是隐藏等待，不是加速投影。",
               "metrics": [
-                "WKV 投影耗时：约 328→443 µs；非完整服务时延。"
+                "A1/B/A2/重复：967.42 / 1013.02 / 865.11 / 933.83 output tokens/s",
+                "N12 WKV：328→443 µs；单算子而非服务延迟"
               ],
               "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19716"
             }
@@ -394,38 +401,38 @@
           "number": 19909,
           "title": "[Performance] Automatically budget FlashMLA DCP overlap cores",
           "url": "https://github.com/vllm-project/vllm-ascend/pull/19909",
-          "state": "open",
-          "vllmStatus": "open_pr",
+          "state": "closed",
+          "vllmStatus": "rfc_or_draft",
           "ascendApplicability": "ascend_pr_available",
-          "displayTitle": "按图容量预算 FlashMLA 重叠资源",
-          "ascendEvidence": "依据冻结综述及一手 PR 抽查记录；本地未保存完整作者正文，以下测量为记录中的作者报告，未经独立复现。记录提供指定 950DT 的小形状算子组合微基准及输出验证，真实多卡服务、其他设备与代表性负载仍待验证。",
-          "hardwareDependency": "现有记录限定昇腾 950DT 与 FlashMLA 解码上下文并行的注意力和打包组合；没有可核验的完整核数配置、生产服务拓扑或其他设备结果。",
-          "summaryLine": "按捕获图容量限制小规模打包的并发资源，减少其与 FlashMLA 注意力的争用，微基准降时但尚无多卡服务收益验证。",
-          "problem": "当前块注意力与历史结果打包并行时共享向量计算资源。小规模打包若占满并发资源，可能拖慢注意力主计算；较大打包若受过严限制，其自身耗时又会增长，使统一限核策略出现负收益。",
-          "optimization": "依据捕获容量固定注意力与打包的资源上限，使小规模打包与注意力共享向量资源，并以事件保证就绪；较大形状保留完整并行度。该计划不是逐轮按实际活跃词元动态重算，具体能力查询及回退实现尚不能从所列冻结材料完整核验。",
+          "displayTitle": "按图容量约束 FlashMLA 与打包的并发资源",
+          "ascendEvidence": "2026-12-02 核对原始 PR 正文及补丁，head db29277c；已于 2026-11-27 关闭，merged=false。作者报告两种 Ascend 950DT 配置的算子组合及数值验证，不代表 vLLM-Ascend 主干已采用该方案。",
+          "hardwareDependency": "FlashMLA DCP 推测解码；实测 Ascend950DT_9572（28 AIC / 56 AIV）与 _9582（32 AIC / 64 AIV）。依赖运行时核心上限查询和设置能力；无效或不支持时保留原路径。",
+          "summaryLine": "已关闭、未合入：按设备上限与图容量选择并发资源预算，小形状组合降时，大形状保留完整并行度；无端到端服务收益证据。",
+          "problem": "FlashMLA DCP 推测解码中，当前块的 MIX 注意力与历史输出/LSE 打包共享 Vector 资源。小规模打包若不受限制，可能拖慢注意力，抵消重叠收益；对较大打包使用同样限额又会拖慢打包本身。",
+          "optimization": "在预热和捕获前取设备、进程和调用流资源上限的最小值，给注意力流一半可用 MIX 组，并把 pack 的 grid 限到剩余 Vector 数。按捕获容量乘本地头数及 DCP 大小判断小任务是否采用限额，较大任务保持完整 grid；设置后回读验证，失败时回退。显式事件保证元数据就绪与操作完成。它调整既有操作的并发上限，不在本页展开内核内部调度；限额不是排他预留。",
           "effectsAndLimits": {
-            "resultSummary": "未提供端到端吞吐/延迟基准。冻结综述在指定 950DT 的 8 词元合成算子组合中记录约 22.91→12.87 µs，较大形状保留完整并行度。记录提及输出验证，但未保存可核验的测试通过数；这些证据不能替代真实多卡服务测量。",
-            "experimentalConditions": "指定昇腾 950DT，小形状证据为 8 词元注意力与打包组合；计量对象是算子组合而非请求端到端时延。所列冻结材料未保存可核验的核数配额、输入步长、采样轮数或每轮图重放次数，不沿用无法追溯的细节。",
-            "limitations": "本地未归档完整作者 PR 正文，证据依赖冻结综述的一手 PR 抽查，未独立复现或核验完整补丁。图容量决定的固定计划可能偏离实际活跃词元需求，资源上限也不能消除其他工作的竞争。合成算子组合与输出验证尚未覆盖真实多卡服务、其他设备族及代表性负载。"
+            "resultSummary": "作者报告 75 项 CPU 测试通过。在 32 AIC / 64 AIV 的 950DT、T8 BF16 组合中，无约束重叠与资源预算的中位耗时为 22.91→12.87 µs/pair；28/56 配置为 22.53→14.79 µs。T32 走完整 grid，37.16→36.75 µs。独立 trace 中，28/56 T8 注意力 21.25→10.35 µs，同时 pack 9.58→14.64 µs，表明一个操作可以变慢而组合改善。输出及 payload 与原路径逐位一致，另有 CPU 稠密参考验证。",
+            "experimentalConditions": "合成算子组合，DCP=8、默认 Q-length=4，history [T,96,512]、LSE FP32 [T,96]、query [T,12,576]；9 轮随机交替，每轮 50 次 ACLGraph replay，每次 16 对操作，取每对中位微秒，计时不开 profiler。torch 2.10.0+cpu、torch_npu 2.10.0.post7；驱动分别 26.2.0.b007 和 b021。最终 flashmla.py 实现在 32/64 的 T8、T32 上重验，其余表项属于较早候选的同一策略。",
+            "limitations": "已关闭且未合入，不作为当前主干功能。合成长度、部分依赖 stub 和算子组合计时不足以证明多卡服务收益。完整 Kimi 多 rank 正确性、HCCL 争用、ITL/吞吐、其他设备及代表性负载仍未覆盖。图容量而非实时活跃长度决定计划；其他算子和 HCCL 仍可争用资源。"
           },
           "evidenceRefs": [
             {
               "refId": "ev-pr-19909-1",
-              "section": "冻结综述一手 PR 抽查 · 资源上限与能力边界",
-              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：记录按已捕获规模制定资源计划，小任务可与注意力共享向量资源，大任务仍采用完整并行度。",
+              "section": "PR 正文 What / user-facing change；资源计划补丁",
+              "quoteExcerpt": "原文与补丁归纳：使用设备、进程和流的上限及捕获容量制定固定计划；小 pack 限制并发，大 pack 保留 grid，能力检查或回读失败则回退。资源上限不等于独占。",
               "metrics": [
-                "计划选择依据：捕获容量。",
-                "边界：较大形状不削减原有并行规模。"
+                "captured_tokens × local_heads × dcp_size ≤ 16 × available_vector_cores"
               ],
               "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19909"
             },
             {
               "refId": "ev-pr-19909-2",
-              "section": "冻结综述一手 PR 抽查 · 950DT 微基准",
-              "quoteExcerpt": "冻结综述摘要（非原始 PR 的逐字引文）：证据摘要：指定设备的小形状组合计时约从 22.91 µs 降到 12.87 µs；完整多卡服务及其他设备仍无验证。",
+              "section": "PR 正文 Real Ascend 950 microbenchmarks / Remaining validation；API 状态",
+              "quoteExcerpt": "作者报告归纳：小形状组合中注意力变快而 pack 变慢；服务验证未完成。API 当前状态为 closed、merged=false，不能把正文中的候选计划当作已合入实现。",
               "metrics": [
-                "950DT、8 词元算子组合耗时：约 22.91→12.87 µs。",
-                "记录提及输出验证，未保存可核验的测试通过数。"
+                "32/64 T8 BF16：22.91→12.87 µs/pair",
+                "28/56 trace：attention 21.25→10.35；pack 9.58→14.64 µs",
+                "2026-11-27 关闭未合入；2026-12-02 核对"
               ],
               "sourceUrl": "https://github.com/vllm-project/vllm-ascend/pull/19909"
             }
@@ -437,14 +444,14 @@
           "cardIds": [
             "paper-chen2025opara"
           ],
-          "summary": "Opara 支持按资源需求选择发射顺序的机制分析，实测范围是单设备 DNN，应用到大模型服务时仍需核对动态批次和 KV 预算。"
+          "summary": "Opara 是算子间发射顺序的机制依据；本页使用其依赖、资源和干扰分析，不研究 CUDA Graph 捕获机制本身。单 GPU DNN 结果与多卡 LLM 服务分别评价。"
         },
         {
           "cardIds": [
             "pr-vllm-ascend-19716",
             "pr-vllm-ascend-19909"
           ],
-          "summary": "两项昇腾材料分别提供争用现象与资源限额的工程线索。冻结证据不完整，微基准与服务测量分别保留，未据此归纳稳定端到端收益。"
+          "summary": "#19716 通过更早提交原算子寻找可隐藏的工作；#19909 通过运行时并发资源上限缓解争用。两项已重新核对作者正文和补丁：前者开放，后者关闭未合入；不能把两组硬件和计量对象不同的数据直接排名。"
         }
       ]
     },
@@ -1064,6 +1071,171 @@
             "paper-hwang2026pipeline"
           ],
           "summary": "两篇论文都通过缩小微批工作量差异减少跨阶段空泡。Sarathi-Serve 侧重预算内的分块与混合组批；2026 年工作增加动态块长和 Decode 再平衡。硬件、引擎和负载不同，本页只对照机制与条件，不直接排列性能高低。"
+        }
+      ]
+    },
+    {
+      "id": "operator-state",
+      "index": 7,
+      "slug": "operator-state",
+      "title": "交错执行改变数据有效期，提前复用造成覆盖错误",
+      "shortTitle": "交错执行中的缓冲复用",
+      "priorityBadge": "多条工程证据 · 修复范围不同",
+      "gap": {
+        "background": "微批交错和异步跨流读取会延长中间数据需要保留的范围。原来依据单批、调用或单流顺序复用的缓冲，可能在最后一个消费者结束前被下一份工作改写。#56476 在 DeepSeek V4.1、#60734 在 GLM-5.x 中记录跨层索引被另一微批覆盖，#60735 则记录临时张量被分配器提前回收后遭另一微批改写。它们共同面对的是数据未消费完却已复用，影响包括错误注意力选择、质量下降或非法访问。",
+        "existingLimitations": "#56476 和 #60734 分别为各自模型路径的持久索引及关联状态增加微批归属，使写者和后续消费者取得同一份保留数据；前者还处理 candidate blocks，后者包含逻辑/物理转换、计数与事件。#60735 已合入，通过记录跨流消费者推迟缓存分配器的回收。前两项仍开放，三项修复不能互相替代：持久状态隔离不能自动管理临时张量寿命，record_stream 也不能阻止程序主动覆盖共享索引。新增持久状态挤占显存，分配器记录与回收事件的成本尚需评价。当前共同证据来自具体 DBO 路径，未覆盖所有模型和后端。",
+        "researchOpportunity": "待验证方向：围绕共同的消费结束边界，检查跨层状态、跨微批状态和跨流临时张量各自由谁写、由谁读、何时允许改写或回收。在不同微批数、序列长度和图模式下，比较原复用方式与已有隔离/寿命修复，分别验证输出、覆盖压力、额外显存和回收成本。已明确的实现修复可直接作为基线，未覆盖路径需先取证，不能将现有材料的覆盖不足认定为全领域空白。",
+        "keyTakeaway": "多条 PR 的共同约束是最后消费结束前数据仍有效；按微批隔离与延后回收处理不同的复用边界。"
+      },
+      "papers": [],
+      "prs": [
+        {
+          "id": "pr-vllm-56476",
+          "kind": "pr",
+          "prId": "github:vllm-project/vllm#56476",
+          "repository": "vllm-project/vllm",
+          "number": 56476,
+          "title": "[Bugfix][DSv4.1] Isolate sparse index state across microbatches",
+          "displayTitle": "为跨层 top-k 与候选块保留微批独立状态",
+          "url": "https://github.com/vllm-project/vllm/pull/56476",
+          "state": "open",
+          "vllmStatus": "open_pr",
+          "ascendApplicability": "unverified",
+          "ascendEvidence": "2026-12-02 核对开放 PR 的完整正文与补丁，head ec241884；作者运行验证来自 GB200。补丁覆盖 NVIDIA/AMD 实现，不代表已在 AMD 或昇腾完成同等运行验证；本任务未复现。",
+          "hardwareDependency": "DeepSeek V4.1 的 DBO 跨层 top-k/candidate 复用路径；作者主要验证在 GB200，完整模型诊断为四卡 DP2×TP2 + EP、DeepEP LL、本地 NVLink、eager。",
+          "summaryLine": "开放修复：另一微批覆盖跨层复用的稀疏索引，为 top-k 和候选块增加持久微批维度；作者提供交错与覆盖反例，未主张性能或模型质量提升。",
+          "problem": "DeepSeek V4.1 的多个 decoder 层共同读取较早层生成的 top-k 索引及候选块。原 DBO 微批写入相同模型级缓冲，微批 1 的源层可在微批 0 的后续消费层之前覆盖状态。作者在执行器回归及完整模型诊断中观察到该覆盖；这是持久索引归属问题，不能据此认定全部 NaN 或一般 DBO 支持都已解决。",
+          "optimization": "在模型构造时为启用微批的 top-k 和 candidate 缓冲增加持久微批维度；在短上下文索引器、通用稀疏索引器及注意力消费者每次访问时，按活动微批选择二维视图。非微批路径保留原二维分配，继续支持运行时 buffer rebinding。状态需跨层保留，不作为随单个算子返回就能复用的临时 workspace。",
+          "effectsAndLimits": {
+            "resultSummary": "作者报告 GB200 上 26 项切片/执行器测试通过，包含实际线程交错和独立 CUDA 图捕获回放；强制两微批使用 slot 0 的负对照产生 48/96 元素不一致。完整模型 eager 诊断中，12 个固定答案提示在同一引擎关闭/开启 DBO 时输出 token ID 一致，各 rank 的跨层索引检查通过；再次强制共享索引槽位会在消费前复现覆盖。另有非 DBO 五题 smoke 正确，不是模型准确率评测。",
+            "experimentalConditions": "GB200，单元检查覆盖 PyTorch 2.11/2.13，最终 exact-base 复验使用基线 7ef4d9bfe。完整模型为集成提交 8276917，包含独立的 #56440 输入/history 修复，四张 GB200、DP2×TP2+EP、DeepEP LL 本地 NVLink、eager、同步调度、无前缀缓存、最大上下文/调度词元 2048、最多 16 序列、每 worker KV 1 GiB、贪心最多输出 32 词元；诊断 hook 同步比较，不用于性能计时。",
+            "limitations": "PR 开放未合入。完整模型诊断依赖 #56440，不能把组合结果全部归因本补丁。两微批额外持久状态为 max_num_batched_tokens×(index_topk+candidate_topk_blocks)×4 bytes/worker；2048 词元、top-k 512、candidate 2048 时为 20 MiB。完整模型 CUDA 图、跨节点和 AMD 运行尚未验证；没有性能或准确率提升结论，也不替代 GLM 路径的 #60734 或分配器寿命修复 #60735。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "ev-pr-56476-1",
+              "section": "PR Summary / Scope and duplicate check；head ec241884 的模型缓冲与 dbo_select_buffer 补丁",
+              "quoteExcerpt": "原文与补丁归纳：跨层 top-k/candidate 属于模型持久状态，DBO 微批原来共写同一缓冲；在使用时选择微批独立视图，保留非微批二维路径和重绑定接口。",
+              "metrics": [
+                "额外状态公式：T×(index_topk+candidate_topk_blocks)×4 bytes/worker",
+                "示例 20 MiB/worker"
+              ],
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/56476"
+            },
+            {
+              "refId": "ev-pr-56476-2",
+              "section": "PR Validation / Full-model eager DBO qualification",
+              "quoteExcerpt": "作者报告归纳：执行器实际交错回归和共享 slot 的负对照能够区分修复；完整模型 eager 诊断使用本补丁加 #56440，图回放只在执行器层检查，完整模型图与跨节点未覆盖。",
+              "metrics": [
+                "26 项测试；负对照 48/96 元素不匹配",
+                "4×GB200；12 个固定答案提示",
+                "不作为吞吐或模型准确率证据"
+              ],
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/56476"
+            }
+          ]
+        },
+        {
+          "id": "pr-vllm-60734",
+          "kind": "pr",
+          "prId": "github:vllm-project/vllm#60734",
+          "repository": "vllm-project/vllm",
+          "number": 60734,
+          "title": "[Bugfix][Attention] Keep DSA shared-indexer top-k state per DBO microbatch",
+          "displayTitle": "按微批隔离跨层复用的稀疏注意力状态",
+          "url": "https://github.com/vllm-project/vllm/pull/60734",
+          "state": "open",
+          "vllmStatus": "open_pr",
+          "ascendApplicability": "unverified",
+          "ascendEvidence": "原文和补丁仅提供 CUDA/H200 侧验证，没有昇腾适配或实测依据；本任务只做材料分析，未复现。",
+          "hardwareDependency": "GLM-5.x DSA 且 index_topk_freq>1、DBO。作者主验证为 8×H200、DP4/TP2/EP8、DeepEP high-throughput、eager；另测低延迟后端的 FULL decode 图，条件不同。",
+          "summaryLine": "开放修复：微批交错会覆盖跨层复用的 top-k；按微批隔离逻辑/物理索引及事件，作者报告恢复质量，但新增状态占用 KV 预算。",
+          "problem": "GLM-5.x 的部分稀疏注意力层复用前层 top-k 索引。原逻辑索引、转换后的物理索引、有效计数和就绪事件没有微批维度；DBO 在微批 0 的生产层和消费层之间执行微批 1 的生产层，覆盖共享状态。即使算子顺序合法，微批 0 仍会用微批 1 的 token 选择，产生质量下降而不一定崩溃。",
+          "optimization": "在有后继复用层的索引组中，为额外微批分别保留物理索引、有效计数和事件，并按需建立逻辑索引缓冲。生产者和消费者都按 dbo_current_ubatch_id 取得同一份状态；没有后继复用的组不额外分配。只隔离物理转换缓冲不足以覆盖长 prefill，因为超出转换工作区时消费者会重新读取逻辑索引。",
+          "effectsAndLimits": {
+            "resultSummary": "作者主表中，GLM-5.3 FP8 的 GSM8K flexible 分数：V1 DBO off 为 0.924，DBO on 未修复 0.613，修复后 0.922；V2 对应 0.927、0.614、0.919。新增测试检查按 DBO 顺序先写两个 leader 再读 follower，且原基线和两种错误接线会失败。作者重基后报告稀疏注意力 293 项、工作区/切片 40 项、DBO 分布式 2 项通过，另有 1188 项硬件跳过。",
+            "experimentalConditions": "GLM-5.3 FP8，8×H200、DP4/TP2/EP8、DeepEP HT、cudagraph NONE、FP8 KV、前缀缓存，关闭 DeepGEMM 线性与 MoE。lm_eval GSM8K 5-shot、1319 题、并发 256，每个 DBO worker 至少 100 步确实切分；主质量表同时包含 #60732。质量实验在 main 4a705c7b，重基到 240785b8 后重跑单元与 DBO 用例，没有重跑 GSM8K。",
+            "limitations": "截至 2026-12-02 PR 开放未合入。额外微批状态占用显存：作者配置 max_num_batched_tokens=8192、max_num_seqs=1024 时约 216 MiB/GPU，KV 可用量约减少 0.22 GiB。HiSparse 组合启动时报错，ROCm DSA 与部分非 CUDA fallback 未覆盖。FULL decode 图的另一组质量实验另含 #60733、后端和题目口径不同，不能与主表合并。没有新增吞吐结论或本任务复现。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "ev-pr-60734-1",
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/60734",
+              "section": "PR Overview / Details；head 5a2947fd 的生产者、follower 与按微批状态补丁",
+              "quoteExcerpt": "原文与补丁归纳：微批 1 的 leader 插入微批 0 的 leader 与 followers 之间；写者与读者必须按微批选择同一份逻辑索引、转换状态及事件。",
+              "metrics": [
+                "GLM-5.3：78 层中 57 层复用前层 top-k",
+                "并非只加一个等待事件即可消除串写"
+              ]
+            },
+            {
+              "refId": "ev-pr-60734-2",
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/60734",
+              "section": "PR Validation：Model evaluation / Long prompts / Memory",
+              "quoteExcerpt": "作者报告归纳：eager 主表恢复到接近 DBO off 的质量；仅隔离物理索引的原型不能修复长 prefill，逻辑索引也需分开保存。",
+              "metrics": [
+                "V1：0.924 / 0.613 / 0.922，依次 off / on 未修复 / on 修复",
+                "新增状态约 216 MiB/GPU；不是免费优化"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "pr-vllm-60735",
+          "kind": "pr",
+          "prId": "github:vllm-project/vllm#60735",
+          "repository": "vllm-project/vllm",
+          "number": 60735,
+          "title": "[Bugfix][MoE] Keep DeepEP high-throughput buffers alive across DBO streams",
+          "displayTitle": "让分配器等待跨流消费者，避免缓冲过早复用",
+          "url": "https://github.com/vllm-project/vllm/pull/60735",
+          "state": "merged",
+          "vllmStatus": "merged_core",
+          "ascendApplicability": "unverified",
+          "ascendEvidence": "原文和补丁仅提供 CUDA/H200 侧验证，没有昇腾适配或实测依据；本任务只做材料分析，未复现。",
+          "hardwareDependency": "DBO + DeepEP high-throughput 的计算/通信流切换；作者故障与质量验证为 GLM-5.3 FP8、8×H200、DP4/TP2/EP8、eager、Model Runner V1。",
+          "summaryLine": "已合入修复：输入写完才读仍不足以保证安全，分配器还需等跨流读者完成，才能把内存交给另一微批。",
+          "problem": "DBO 的 DeepEP HT dispatch 输出在通信流分配，随后由计算流读取。已有同步保证计算流在 dispatch 后开始，却没有让缓存分配器知道计算流仍持有异步读取；Python 引用释放后，另一微批可能从通信流池取得同一块内存并写入。GLM-5.3 与 DeepGEMM FP8 MoE 的作者测试在首个切分步骤发生非法访问。",
+          "optimization": "新增 _dbo_record_stream，在 DBO 开启时记录跨流张量的当前消费者流，覆盖 dispatch 输入、接收输出及 combine 输入三个位置；释放张量后由分配器等待该流完成再复用块，不在这些新增位置插入主机同步。已有数据就绪同步继续保留。combine 输入反向保护在当前主干属于防御性覆盖，作者没有观察到该方向故障。",
+          "effectsAndLimits": {
+            "resultSummary": "作者在 main 4a705c7b 加 #60732/#60734 的 GLM-5.3 配置中，未修复两次均在首次微批 profiling 步骤崩溃；加入本修复可启动并完成 1319 题，CUTLASS linears 的 GSM8K flexible/strict 为 0.927/0.927，DeepGEMM linears 为 0.912/0.913。重基后既有 DBO 分布式两用例通过。PR 不新增能稳定复现该故障的 CI 测试，也没有测量修复自身的吞吐开销。2026-10-18 已合入，合入不等于已核对所有发布版本。",
+            "experimentalConditions": "单节点 8×H200，GLM-5.3 FP8、DP4/TP2/EP8、DeepEP HT、cudagraph NONE、FP8 KV、前缀缓存、V1 runner，DeepGEMM FP8 MoE，分别选择 CUTLASS/DeepGEMM linears。GSM8K 5-shot、1319 题、并发 256，所有组包含独立的 #60732/#60734 前置修复。质量运行未在重基后的 240785b8 重复；重基后只重跑两卡 H200 的 DBO 用例。",
+            "limitations": "record_stream 保护分配器复用时机，不代替生产者与消费者的数据就绪事件。新增 bookkeeping 和释放事件有成本，未测纯修复性能；32 GPU 表仍受 JIT 预热影响，不作为稳态加速证据。MRV2 虽共享代码路径但未运行，ROCm 未运行且原有同步继续保留。作者另指出 DeepEP 内部流与同一通信流回收次序的推导风险，尚未观察，未在本 PR 处理。没有昇腾验证。"
+          },
+          "evidenceRefs": [
+            {
+              "refId": "ev-pr-60735-1",
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/60735",
+              "section": "PR Details；合入提交 36e0ae2d 的 deepep_ht.py 补丁",
+              "quoteExcerpt": "原文与补丁归纳：现有 compute-after-dispatch 顺序只保证输入就绪，未保护通信池上的块免遭提前复用；新增 record_stream 将跨流读者告知缓存分配器。",
+              "metrics": [
+                "三个记录位置；DBO off 为 no-op",
+                "至多每层每微批 9 次记录调用；另有释放事件"
+              ]
+            },
+            {
+              "refId": "ev-pr-60735-2",
+              "sourceUrl": "https://github.com/vllm-project/vllm/pull/60735",
+              "section": "PR Validation / Not run / Not covered；2026-12-02 核对 API 状态",
+              "quoteExcerpt": "作者报告归纳：GLM-5.3 的未修复配置启动失败，修复后可完成评测；小模型既有 CI 用例未能抓住原故障。另一个内部流顺序风险仅由源码推导，不能表述为已复现。",
+              "metrics": [
+                "未修复 2/2 崩溃；修复后 1319 题完成",
+                "2026-10-18 合入；merged=true",
+                "未测修复自身的吞吐成本"
+              ]
+            }
+          ],
+          "mergedAt": "2026-10-18T22:47:49Z"
+        }
+      ],
+      "relations": [
+        {
+          "cardIds": [
+            "pr-vllm-56476",
+            "pr-vllm-60734",
+            "pr-vllm-60735"
+          ],
+          "summary": "三条 PR 共同处理交错执行后的数据保留与缓冲复用边界。前两项分别隔离不同模型路径的持久索引，后一项保护临时张量的跨流读取寿命；状态归属与分配器回收是同一共同问题下的不同根因，修复不能互相替代。"
         }
       ]
     }

@@ -5,18 +5,17 @@ import { useModSearchIndex } from "../features/group-mods/search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
-import { isWithdrawnTopic } from "../pages/withdrawn-topics";
 import { uniquePRs } from "../pages/ReportTrends";
 import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 
 const pipelineTopicSearchEntry = {
   id: "pipeline-reordering", title: "流水线重排",
-  description: "导引与专题剖析：主机与设备衔接、微批拆分、计算通信重叠、发射顺序、资源争用与多卡一致性、阶段调度与流水空泡。",
+  description: "导引与专题剖析：主机与设备衔接、微批拆分、计算通信跨设备执行、主机与设备协同、设备内算子间流水；执行重叠与流水空泡。",
 };
 const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放，按核心问题拆解 Research Gap、论文方法与社区 PR。";
 const topicKeywords: Record<string, string> = {
-  "pipeline-reordering": "pipeline reordering overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 Sarathi-Serve Revisiting Pipeline Parallelism LLM Serving Hwang TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 22200 66465 20242",
+  "pipeline-reordering": "pipeline reordering overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
 };
@@ -81,7 +80,6 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
     const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
       ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
     for (const t of topicsWithPipeline) {
-      if (isWithdrawnTopic(t.id)) continue;
       if (t.id === "aclgraph") {
         const stats = getAclGraphAnalysisStats(aclProblems);
         const problemEntries = aclProblems.map(problem => ({

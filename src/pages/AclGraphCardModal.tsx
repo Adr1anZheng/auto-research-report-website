@@ -171,7 +171,7 @@ export default function AclGraphCardModal({
               <AclGraphBadge badge={READ_DEPTH_BADGES[card.readDepth]} />
               {arxivUrl && <a className="acl-badge acl-tone-blue" href={arxivUrl} target="_blank" rel="noopener noreferrer">arXiv {card.arxivId}</a>}
             </> : <>
-              <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />
+              {card.state !== "closed" && <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />}
               <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />
               <span className="acl-badge acl-tone-gray">{card.hardwareDependency}</span>
               <AclGraphBadge badge={formatPrStateBadge(card.state, card.mergedAt)} />
