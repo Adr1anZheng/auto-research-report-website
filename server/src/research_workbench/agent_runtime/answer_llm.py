@@ -532,6 +532,12 @@ def build_answer_generator(client, *, allow_fallback=True):
             service.verify_sources(state, state.source_ids)
             messages[1:1] = history
             encoded = json.dumps(client.payload(messages), ensure_ascii=False).encode()
+            # Budget the complete request, including history. Reviewed text-only
+            # models use the same conservative $10 / million ceiling as other calls.
+            if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
+                raise fail("provider_unavailable")
+            site_tokens = len(encoded) + 1024 + client.config.max_tokens
+            site_cost = max(client.config.max_cost_nusd, site_tokens * 10_000)
             with service.control_store.connection() as db:
                 if db.execute(
                     "SELECT 1 FROM wb_agent_calls WHERE turn_id=? AND state IN ('prepared','sent_unknown')",
@@ -547,6 +553,8 @@ def build_answer_generator(client, *, allow_fallback=True):
             call = service.ledger.prepare_call(
                 state.turn_id,
                 state.call_index,
+                site_tokens=site_tokens,
+                site_cost_nusd=site_cost,
                 model_id=client.config.model,
                 canonical_id=(
                     "moonshotai/kimi-k2.5"
