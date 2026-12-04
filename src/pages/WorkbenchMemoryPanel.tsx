@@ -1,12 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   AgentApiError, isAgentAbortError, isAgentAuthLoss, type AgentMemoryItem, type AgentMemoryState,
-  type AgentMemoryType, type WorkbenchMemoryPanelProps,
+  type AgentMemoryType, type MemoryEvidenceSource, type WorkbenchMemoryPanelProps,
 } from "./workbench-agent-contracts";
 import { isMemoryUnavailable, MEMORY_UNAVAILABLE_NOTICE, MemorySourceRefs } from "./WorkbenchMemoryProposal";
 import { Notice, dateText } from "./workbench-ui";
 import "./workbench-reader.css";
 import { localizedRequestMessage } from "./WorkbenchContentState";
+import { validId } from "./workbench-api";
+import { validSectionParam } from "./workbench-navigation";
 
 const RETENTION_POLICY = "个人私有记忆；关联报告满 30 天归档或主动删除时同步失效；撤销后永久擦除检索索引。";
 type MemoryAction = "confirm" | "edit" | "reject" | "undo" | "delete";
@@ -23,7 +25,13 @@ function higherState(previous: AgentMemoryState | undefined, next: AgentMemorySt
 
 function redactMemory(item: AgentMemoryItem): AgentMemoryItem {
   return item.state === "retracted" || item.deletedAt !== null
-    ? { ...item, state: "retracted", status: "retracted", body: "", sourceRefs: [] } : item;
+    ? { ...item, state: "retracted", status: "retracted", body: "", sourceRefs: [], evidenceSources: [] } : item;
+}
+
+function validEvidence(source: MemoryEvidenceSource) {
+  return validId(source.reportId) && validId(source.studyId) && validSectionParam(source.nodeId)
+    && typeof source.reportVersion === "string" && source.reportVersion.length > 0
+    && source.reportVersion.length <= 128 && Date.parse(source.readableUntil) > Date.now();
 }
 
 const objectIds = new WeakMap<object, number>();
@@ -182,6 +190,30 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
         listRequest.current = null;
         setLoading(false);
       }
+    }
+  }
+
+  async function openEvidence(item: AgentMemoryItem, source: MemoryEvidenceSource) {
+    const controller = scope.current, generation = generationRef.current;
+    if (!controller || !current(controller) || disabled || busyRef.current || !memoryApi.getMemory || !validEvidence(source)) return;
+    busyRef.current = true; setBusy(true);
+    try {
+      const fresh = await memoryApi.getMemory(item.memoryId, controller.signal);
+      if (!current(controller, generation)) return;
+      publish(itemsRef.current.map(old => old.memoryId === item.memoryId ? fresh : old));
+      const accepted = itemsRef.current.find(old => old.memoryId === item.memoryId);
+      const evidence = accepted?.state === "committed" && accepted.deletedAt === null && accepted.evidenceStatus === "source_supported"
+        ? accepted.evidenceSources?.find(next => next.reportId === source.reportId && next.reportVersion === source.reportVersion
+          && next.studyId === source.studyId && next.nodeId === source.nodeId && validEvidence(next)) : undefined;
+      if (evidence) latest.current.onOpenEvidence?.(evidence);
+    } catch (cause) {
+      if (!current(controller, generation)) return;
+      if (isMemoryUnavailable(cause) || cause instanceof AgentApiError && cause.status === 410) {
+        permanentlyUnavailableRef.current.add(item.memoryId);
+        publish(itemsRef.current); setEditor(null); setError(MEMORY_UNAVAILABLE_NOTICE);
+      } else handleError(cause, controller);
+    } finally {
+      if (current(controller, generation)) { busyRef.current = false; setBusy(false); }
     }
   }
 
@@ -385,10 +417,15 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
         {item.manualLock && <span>手动编辑</span>}
         <span className="wb-source-chip">{item.state === "proposed" ? "待确认" : item.state === "committed" ? "已保存" : "已删除"}</span>
         {item.state === "retracted" ? <Notice>已撤销并清除索引</Notice> : <p>{item.body}</p>}
-        {item.state !== "retracted" && item.deletedAt === null && <details><summary>来源详情</summary><MemorySourceRefs sourceRefs={item.sourceRefs} /></details>}
+        {item.state !== "retracted" && item.deletedAt === null && <details><summary>来源详情</summary><MemorySourceRefs sourceRefs={item.sourceRefs} />
+          {item.evidenceStatus === "source_supported" && item.evidenceSources?.filter(validEvidence).map(source => <div key={`${source.reportId}:${source.nodeId}`}>
+            <p>报告版本 {source.reportVersion}</p><p>证据位置 {source.nodeId}</p>
+            {memoryApi.getMemory && props.onOpenEvidence && <button disabled={disabled} onClick={() => void openEvidence(item, source)}>查看来源报告</button>}
+          </div>)}
+        </details>}
         <p className="wb-agent-meta">来源对话：{item.sourceSessionTitle || props.sourceTitles?.[item.sessionId || ""] || "未命名对话"}</p>
         {item.sourceStudyTitle && <p className="wb-agent-meta">来源项目：{item.sourceStudyTitle}</p>}
-        <details><summary>记忆详情</summary><p>{item.retentionPolicy ?? RETENTION_POLICY}</p><p>v{item.version}</p></details>
+        <details><summary>记忆详情</summary><p>{item.retentionPolicy ?? RETENTION_POLICY}</p><p>记忆版本 v{item.version}</p></details>
         <small>创建：{dateText(item.createdAt)} · 更新：{dateText(item.updatedAt)}</small>
         {item.deletedAt !== null && <p>撤销：<time dateTime={item.deletedAt}>{item.deletedAt}</time></p>}
         {editor?.item.memoryId === item.memoryId && item.state !== "retracted" && canWrite && <form className="wb-note-editor" onSubmit={submitEdit}>

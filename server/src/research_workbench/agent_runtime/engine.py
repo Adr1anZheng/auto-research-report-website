@@ -1806,7 +1806,10 @@ class AgentRuntimeService:
         if private is None or private[0] not in TERMINAL_STATES:
             raise fail("idempotency_conflict")
         settlement = self.ledger.settle_turn_if_reconciled(
-            turn_id, error_code=meta.get("errorCode")
+            turn_id,
+            error_code=meta.get("errorCode"),
+            finalize_optional=True,
+            provably_unsent=getattr(self.states.get(turn_id), "memory_unsent_calls", ()),
         )
         if meta.get("completionPending"):
             with self.kb_store.transaction(owner) as db:

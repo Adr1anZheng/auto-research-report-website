@@ -243,10 +243,11 @@ async def _extract(service, state, *, query, answer, evidence, cited):
                 not admitted or isinstance(exc, AnswerLLMError) and exc.delivery_state == "not_sent"
             )
         ):
-            try:
-                service.ledger.mark_call_provably_unsent(call["call_id"])
-            except Exception:
-                pass  # The existing reconciler retains uncertainty, never resends.
+            # Accounting is mandatory finalization, outside optional_work's expired
+            # deadline. Only the trusted transport can prove sent_unknown unsent.
+            pending = getattr(state, "memory_unsent_calls", set())
+            pending.add(call["call_id"])
+            state.memory_unsent_calls = pending
         return ()
     finally:
         if started:

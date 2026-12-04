@@ -35,7 +35,7 @@ _UNCERTAIN = re.compile(
     r"(?i)(?:\b(?:may|might|perhaps|hypothes[ei]s|speculat\w*|unverified)\b|可能|猜测|待核实|假设|推测|据说)"
 )
 _QUOTED = re.compile(
-    r"(?i)(?:[>`{}\[\]]|```|报告[说称]|上文|下文|引用|转述|日志|附件|according to|the report says|quoted)"
+    r"(?i)(?:[>\"'“”‘’«»「」『』`{}\[\]]|```|报告[说称]|上文|下文|引用|转述|日志|附件|according to|the report says|quoted)"
 )
 _DECLARATIVE = re.compile(
     r"(?i)(?:\b(?:achieves|measures|is|are|was|were|reduces|increases|supports|does not support)\b|达到|为|降低|提高|支持|不支持|测得|观察到)"
@@ -81,6 +81,31 @@ class Candidate:
     order: int = 0
 
 
+def direct_user_statement(body):
+    """A closed first-person grammar, not a prefix found inside arbitrary prose."""
+    atom = r"[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff._/-]{0,39}"
+    choice = r"(?:中文|英文|英语|分点|列表|表格|简洁|详细|简短)"
+    shapes = (
+        r"我(?:一直)?(?:默认|偏好|喜欢|习惯)(?:使用|用)?" + choice + r"(?:回答|回复)?",
+        r"(?:从现在(?:起)?|以后)我的默认回答(?:改为|改成)" + choice,
+        r"I (?:prefer|always (?:use|prefer)) (?:English|Chinese|bullet lists|tables|concise answers|detailed answers|brief answers)",
+        r"My default language is (?:English|Chinese)",
+        r"My (?:default|baseline) environment(?: on "
+        + atom
+        + r" (?:machine|device))? is "
+        + atom
+        + r"(?: "
+        + atom
+        + r"){0,3}",
+        r"我的(?:默认|固定|长期)(?:实验)?环境(?:是|为|使用)" + atom + r"(?: " + atom + r"){0,3}",
+        r"I (?:call|refer to) " + atom + r" as " + atom,
+        r"我(?:习惯称|统一称)" + atom + r"为" + atom,
+        r"My research (?:field|focus) is " + atom + r"(?: " + atom + r"){0,3}",
+        r"我的(?:长期研究|研究方向)(?:是|为)" + atom,
+    )
+    return any(re.fullmatch(shape, normalize(body), re.IGNORECASE) for shape in shapes)
+
+
 def user_assertions(text, *, refs, independent):
     if not independent or not isinstance(text, str) or _QUOTED.search(text) or _SECRET.search(text):
         return {}
@@ -91,6 +116,10 @@ def user_assertions(text, *, refs, independent):
     for index, original in enumerate(sentences(text)):
         explicit = bool(re.match(r"(?i)^(?:请记住[：:,， ]?|remember[：:,， ]+)", original))
         body = re.sub(r"(?i)^(?:请记住[：:,， ]?|remember[：:,， ]+)", "", original).strip()
+        # Mixed requests, quoted/transcribed material and unsupported surrounding
+        # prose make speaker scope ambiguous. Never salvage a later sentence.
+        if not direct_user_statement(body):
+            return {}
         if not safe_text(body) or _INJECTION.search(body) or _UNCERTAIN.search(body):
             continue
         # Only direct first-person declarations, never instructions about a report.
@@ -248,8 +277,89 @@ def finding_keys(fact):
     return "finding:" + digest(key), condition
 
 
+def complete_claim(text):
+    """Only an entire, self-contained finite fact is supported, never an excerpt."""
+    if len(sentences(text)) != 1 or not safe_text(text) or _QUOTED.search(text):
+        return None
+    fact = normalize(text)
+    if _INJECTION.search(fact) or _UNCERTAIN.search(fact):
+        return None
+    try:
+        finding_keys(fact)
+    except ValueError:
+        return None
+    return fact
+
+
+def claim_context_manifest(db, sources):
+    """Fail closed on prose context; retain hashes of the whole source structure.
+
+    This first grammar supports flat facts under neutral structural labels.
+    Any other heading, qualification, quotation or surrounding prose requires a
+    richer structured evidence parser and is deliberately not auto-memorized.
+    """
+    labels = {
+        "",
+        "evidence",
+        "report",
+        "results",
+        "findings",
+        "conclusions",
+        "报告",
+        "证据",
+        "结果",
+        "结论",
+    }
+    nodes, titles = {}, {}
+    for source in sources:
+        facts = {}
+        row = db.execute(
+            "SELECT title FROM kb_sources WHERE source_key=?", (source["source_key"],)
+        ).fetchone()
+        if row is None or normalize(row[0]).casefold() not in labels:
+            return None
+        titles[source["source_key"]] = digest(row[0])
+        # Derived memories can share a report source key in the legacy KB layout;
+        # they are not report content and must never certify (or invalidate) it.
+        pending = list(
+            db.execute(
+                "SELECT * FROM kb_nodes WHERE source_id=? AND kind!='memory' AND memory_id IS NULL LIMIT 65",
+                (source["source_key"],),
+            )
+        )
+        while pending:
+            node = pending.pop()
+            if node["node_id"] in nodes:
+                continue
+            if len(nodes) >= 64 or normalize(node["title"]).casefold() not in labels:
+                return None
+            body = node["body"]
+            if normalize(body).casefold() not in labels:
+                fact = complete_claim(body)
+                if fact is None:
+                    return None
+                key = finding_keys(fact)
+                if key in facts and facts[key] != fact:
+                    return None
+                facts[key] = fact
+            nodes[node["node_id"]] = dict(
+                source_id=node["source_id"],
+                parent_id=node["parent_id"],
+                title_hash=digest(node["title"]),
+                body_hash=digest(body),
+            )
+            if node["parent_id"] is not None:
+                parent = db.execute(
+                    "SELECT * FROM kb_nodes WHERE id=?", (node["parent_id"],)
+                ).fetchone()
+                if parent is None:
+                    return None
+                pending.append(parent)
+    return dict(source_titles=titles, nodes=nodes)
+
+
 def build_verified_claim_units(service, state, answer, evidence, cited):
-    """Accept only actually supplied/cited leaves with exact supported sentences."""
+    """Accept only complete supported facts with fully checked source context."""
     from .engine import SkillContext
 
     result = {}
@@ -305,7 +415,10 @@ def build_verified_claim_units(service, state, answer, evidence, cited):
                     )
             if not sources or any(ref.startswith("memory:") for ref in refs):
                 continue
-            for sentence in sentences(supplied):
+            context = claim_context_manifest(db, sources)
+            if context is None or complete_claim(supplied) is None:
+                continue
+            for sentence in (supplied,):
                 fact = normalize(sentence)
                 if (
                     fact not in answer_sentences
@@ -323,6 +436,8 @@ def build_verified_claim_units(service, state, answer, evidence, cited):
                 except ValueError:
                     continue
                 manifest = dict(
+                    support_schema=2,
+                    context=context,
                     answer_message_id=f"{state.turn_id}:assistant",
                     answer_hash=digest(answer),
                     node_id=node_id,

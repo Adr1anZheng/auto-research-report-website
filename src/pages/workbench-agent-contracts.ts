@@ -205,6 +205,9 @@ export type NotesPatIssueInput = { scopes: NotesPatScope[] } & ({ expiresInDays?
 export type AgentMemoryState = "proposed" | "committed" | "retracted";
 export type AgentMemoryStatus = "proposed" | "confirmed" | "retracted";
 export type AgentMemoryType = "conclusion" | "preference" | "hypothesis";
+export interface MemoryEvidenceSource {
+  reportId: string; reportVersion: string; studyId: string; nodeId: string; readableUntil: string;
+}
 export interface AgentMemoryItem {
   memoryId: string; sessionId: string; body: string; state: AgentMemoryState; status: AgentMemoryStatus; version: number;
   consentVersion: string | null; sourceRefs: string[]; createdAt: string; updatedAt: string; deletedAt: string | null;
@@ -212,6 +215,7 @@ export interface AgentMemoryItem {
   kind?: "preference" | "environment" | "terminology" | "explicit_fact" | "research_finding" | "legacy";
   scope?: "global" | "study"; studyId?: string | null; evidenceStatus?: "source_supported" | "manual" | "conflicted" | "not_applicable";
   manualLock?: boolean; sourceSessionTitle?: string; sourceStudyTitle?: string;
+  evidenceSources?: MemoryEvidenceSource[];
 }
 export interface AgentMemoryListPage { items: AgentMemoryItem[]; limit: number; offset: number; hasMore: boolean; }
 export interface AgentMemoryPatchInput { body: string; version: number; confirm?: boolean; memoryType?: AgentMemoryType; }
@@ -226,6 +230,7 @@ export interface NotesClientLike {
   deleteItem(params: { externalNoteId: string; sourceApp: string; version: number }, options: AgentWriteOptions): Promise<PrivateNoteWriteReceipt>;
 }
 export interface MemoryClientLike {
+  getMemory?(memoryId: string, signal?: AbortSignal): Promise<AgentMemoryItem>;
   listMemories(params?: MemoryListParams, signal?: AbortSignal): Promise<AgentMemoryListPage>;
   confirmMemory(memoryId: string, signal?: AbortSignal): Promise<AgentMemoryItem>;
   editMemory(memoryId: string, input: AgentMemoryPatchInput, signal?: AbortSignal): Promise<AgentMemoryItem>;
@@ -257,6 +262,7 @@ export interface WorkbenchMemoryPanelProps {
   projects?: { id: string; name: string }[]; sourceTitles?: Record<string, string>;
   onMemoryModeChanged?: (result: SessionMemoryModeResult) => void;
   onMemoryChanged?: (memory: AgentMemoryItem, action: "confirm" | "edit" | "reject" | "undo" | "delete") => void;
+  onOpenEvidence?: (source: MemoryEvidenceSource) => void;
   onAuthLost?: (error: AgentApiError) => void;
 }
 export interface WorkbenchMemoryProposalProps {

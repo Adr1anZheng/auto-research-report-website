@@ -59,6 +59,85 @@ def test_optional_uses_next_index_and_unknown_stays_reserved(env):
 env = runtime_tests.env
 
 
+@pytest.mark.parametrize("sent", [False, True])
+def test_terminal_recovery_releases_only_provably_unsent_optional_work(env, sent):
+    env.control.site_budget = wallet = SiteBudget(
+        env.control, SiteBudgetConfig("30", 1000000), clock=env.clock
+    )
+    turn = reserve(env, reserved_tokens=100, reserved_cost_nusd=100)
+    call = prepare(env, turn)
+    if sent:
+        env.ledger.mark_call_sent_unknown(call["call_id"])
+    result = env.ledger.settle_turn_if_reconciled(turn["turn_id"], finalize_optional=True)
+    assert result["settlement_state"] == ("pending" if sent else "settled")
+    assert env.ledger.get_call(call["call_id"])["state"] == (
+        "sent_unknown" if sent else "not_started"
+    )
+    assert wallet.summary()["reserved"]["cost_nusd"] == (10000 if sent else 0)
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == (1100 if sent else 100)
+    env.ledger.settle_turn_if_reconciled(turn["turn_id"], finalize_optional=True)
+    assert wallet.summary()["reserved"]["cost_nusd"] == (10000 if sent else 0)
+
+
+def test_terminal_cleanup_rolls_back_both_wallets_on_failure(env, monkeypatch):
+    env.control.site_budget = wallet = SiteBudget(
+        env.control, SiteBudgetConfig("30", 1000000), clock=env.clock
+    )
+    turn = reserve(env, reserved_tokens=100, reserved_cost_nusd=100)
+    call = prepare(env, turn)
+    original = env.ledger._release_optional
+
+    def interrupted(db, call_id):
+        original(db, call_id)
+        raise RuntimeError("interrupted local settlement")
+
+    monkeypatch.setattr(env.ledger, "_release_optional", interrupted)
+    with pytest.raises(RuntimeError):
+        env.ledger.settle_turn_if_reconciled(turn["turn_id"], finalize_optional=True)
+    assert env.ledger.get_call(call["call_id"])["state"] == "prepared"
+    assert wallet.summary()["reserved"]["cost_nusd"] == 10000
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 1100
+    monkeypatch.setattr(env.ledger, "_release_optional", original)
+    assert (
+        env.ledger.settle_turn_if_reconciled(turn["turn_id"], finalize_optional=True)[
+            "settlement_state"
+        ]
+        == "settled"
+    )
+    assert wallet.summary()["reserved"]["cost_nusd"] == 0
+
+
+def test_terminal_cleanup_waits_for_settlement_lock_after_optional_deadline(env):
+    import threading
+    import time
+
+    from research_workbench.agent_runtime.ledger import _LEDGER_LOCK
+    from research_workbench.agent_storage.optional_work import bounded_work
+
+    turn = reserve(env, reserved_tokens=100, reserved_cost_nusd=100)
+    call = prepare(env, turn)
+    with pytest.raises(TimeoutError):
+        with bounded_work(time.monotonic() - 1):
+            env.ledger.mark_call_provably_unsent(call["call_id"])
+    entered, release = threading.Event(), threading.Event()
+
+    def hold():
+        with _LEDGER_LOCK:
+            entered.set()
+            assert release.wait(5)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holder = pool.submit(hold)
+        assert entered.wait(5)
+        cleanup = pool.submit(
+            env.ledger.settle_turn_if_reconciled, turn["turn_id"], finalize_optional=True
+        )
+        release.set()
+        holder.result()
+        assert cleanup.result()["settlement_state"] == "settled"
+    assert env.ledger.get_call(call["call_id"])["state"] == "not_started"
+
+
 def test_optional_site_failure_rolls_back_personal_and_call(env):
     env.control.site_budget = wallet = SiteBudget(
         env.control, SiteBudgetConfig("0.000001", 500), clock=env.clock

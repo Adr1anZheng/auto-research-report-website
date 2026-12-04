@@ -68,6 +68,22 @@ class MemoriesService:
                 payload["memoryType"] = (
                     "conclusion" if policy["kind"] == "research_finding" else "preference"
                 )
+                if policy["evidence_status"] == "source_supported":
+                    manifest = json.loads(policy["evidence_manifest_json"])
+                    node = db.execute(
+                        "SELECT source_id FROM kb_nodes WHERE node_id=?", (manifest["node_id"],)
+                    ).fetchone()
+                    payload["evidenceSources"] = [
+                        dict(
+                            reportId=source["source_id"],
+                            reportVersion=source["source_version"],
+                            studyId=source["study_id"],
+                            nodeId=manifest["node_id"],
+                            readableUntil=iso_time(source["readable_until"]),
+                        )
+                        for source in manifest["sources"]
+                        if node and source["source_key"] == node[0]
+                    ]
             session = db.execute(
                 "SELECT title,study_id FROM agent_sessions WHERE session_id=? AND deleted_at IS NULL",
                 (row["session_id"],),
@@ -111,6 +127,14 @@ class MemoriesService:
                     report = self.notes.report_state(owner, source["source_id"], db)
                     if report["deleted"] or report["archived"]:
                         return False
+                    indexed = db.execute(
+                        "SELECT source_version,study_id FROM kb_sources WHERE source_key=?", (key,)
+                    ).fetchone()
+                    if (
+                        str(report["report_version"]) != indexed[0]
+                        or report["study_id"] != indexed[1]
+                    ):
+                        return False
             return True
         except (SourceArchivedError, SourceDeletedError):
             return False
@@ -118,6 +142,27 @@ class MemoriesService:
             if error.status_code == 404:
                 return False
             raise
+
+    def get_memory(self, member, memory_id):
+        """Reauthorize provenance immediately before opening the existing reader."""
+        owner = member["user_id"]
+        self.notes.current_member(member)
+        with self.kb.transaction(owner) as db:
+            row = self._memory(db, memory_id)
+            session = db.execute(
+                "SELECT deleted_at FROM agent_sessions WHERE session_id=?", (row["session_id"],)
+            ).fetchone()
+            if (
+                row["state"] != "committed"
+                or row["deleted_at"] is not None
+                or not session
+                or session[0] is not None
+                or not self._readable(db, owner, row)
+            ):
+                raise NotesError(404, "not_found")
+            result = self._payload(row, db)
+            self.notes.current_member(member)
+            return result
 
     def list_memories(self, member, params):
         owner = member["user_id"]
@@ -219,6 +264,10 @@ class MemoriesService:
         with self.kb.transaction(owner) as db:
             row = self._memory(db, memory_id)
             self.notes.current_member(member, writing=action == "confirm")
+            if action in {"delete", "undo"} and (
+                row["state"] == "retracted" or row["deleted_at"] is not None
+            ):
+                return self._payload(row, db)
             if action in {"confirm", "reject"}:
                 if row["state"] != "proposed" or row["deleted_at"] is not None:
                     raise NotesError(409, "state_conflict")
@@ -393,6 +442,14 @@ def add_memories_routes(router, notes_service):
             request, ("status", "study_id", "project_id", "limit", "offset", "q", "kind")
         )
         result = await run_in_threadpool(memories.list_memories, member, params)
+        return JSONResponse(result, headers=RESPONSE_HEADERS)
+
+    @router.get("/api/agent/memories/{memory_id}")
+    async def get_memory(request: Request):
+        member, _, _ = await prepare(request)
+        result = await run_in_threadpool(
+            memories.get_memory, member, request.path_params["memory_id"]
+        )
         return JSONResponse(result, headers=RESPONSE_HEADERS)
 
     async def transition(request: Request):

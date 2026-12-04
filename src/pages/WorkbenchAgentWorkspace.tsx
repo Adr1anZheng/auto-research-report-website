@@ -193,6 +193,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     }, signal, write);
   }, [contextRequest, dispatch]);
   const memoryApi = useMemo<MemoryClientLike>(() => ({
+    getMemory: rawMemoryApi.getMemory ? (id, signal) => memoryAction(id, next => rawMemoryApi.getMemory!(id, next), signal) : undefined,
     listMemories: (params, signal) => contextRequest(next => rawMemoryApi.listMemories(params, next), signal),
     confirmMemory: (id, signal) => memoryAction(id, next => rawMemoryApi.confirmMemory(id, next), signal, true),
     editMemory: (id, input, signal) => memoryAction(id, next => rawMemoryApi.editMemory(id, input, next), signal, true),
@@ -876,6 +877,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         sessions: current.current.sessions.map(item => item.sessionId === result.sessionId ? { ...item, ...result } : item) } });
     },
     onMemoryChanged: memoryChanged, onAuthLost: error => { if (renderedGeneration === generation.current && alive.current) authLostRef.current(error); },
+    onOpenEvidence: source => {
+      if (!contextCurrent() || !validId(source.studyId) || !validId(source.reportId) || !validSectionParam(source.nodeId)) return;
+      contextChange();
+      dispatch({ type: "SELECT_PROJECT", projectId: source.studyId });
+      dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } });
+      propsRef.current.onNavigate(researchPath(new URLSearchParams({ project: source.studyId, job: source.reportId, tab: "outline", section: source.nodeId }).toString()));
+    },
   };
   const reportJobId = state.reader.jobId;
   const reportContextCurrent = () => contextCurrent() && reportJobId === current.current.reader.jobId;

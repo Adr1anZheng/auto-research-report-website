@@ -526,6 +526,7 @@ function memoryClient(items = [memory()]) {
   const get = (id: string) => items.find(item => item.memoryId === id) ?? items[0];
   const retracted = async (id: string) => ({ ...get(id), body: "must be redacted", state: "retracted" as const, status: "retracted" as const });
   return {
+    getMemory: vi.fn<NonNullable<MemoryClientLike["getMemory"]>>().mockImplementation(async id => get(id)),
     listMemories: vi.fn<MemoryClientLike["listMemories"]>().mockResolvedValue({ items, limit: 100, offset: 0, hasMore: false }),
     confirmMemory: vi.fn<MemoryClientLike["confirmMemory"]>().mockImplementation(async id => ({ ...get(id), state: "committed", status: "confirmed", version: 2 })),
     editMemory: vi.fn<MemoryClientLike["editMemory"]>().mockImplementation(async (id, input) => ({ ...get(id), body: input.body, version: input.version + 1, state: "committed", status: "confirmed" })),
@@ -540,6 +541,51 @@ function memoryDisplay(client: MemoryClientLike, props: Partial<Parameters<typeo
 }
 
 describe("silent memory drawer", () => {
+
+  const evidence = { reportId: "r1", reportVersion: "report-v7", studyId: "s1", nodeId: "kb:abc123", readableUntil: DEADLINE };
+  function finding() { return memory({ evidenceStatus: "source_supported", kind: "research_finding", version: 3, evidenceSources: [evidence] }); }
+  it("shows separate report and memory versions and rechecks evidence before opening", async () => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    render(memoryDisplay(client, { onOpenEvidence })); await settle();
+    expect(screen.getByText("报告版本 report-v7")).toBeTruthy();
+    expect(screen.getByText("记忆版本 v3")).toBeTruthy();
+    expect(screen.getByText("证据位置 kb:abc123")).toBeTruthy();
+    await click("查看来源报告");
+    expect(client.getMemory).toHaveBeenCalledWith("m1", expect.any(AbortSignal));
+    expect(onOpenEvidence).toHaveBeenCalledWith(evidence);
+  });
+  it.each([404, 410, 401])("removes source details when fresh authorization fails with %s", async status => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    client.getMemory.mockRejectedValueOnce(new AgentApiError("unavailable", status === 401 ? "authz_stale" : "not_found", status));
+    render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
+    expect(screen.queryByText("记忆正文 ONE")).toBeNull();
+  });
+  it.each(["version", "deleted", "manual", "expired"])("does not open changed or invalid evidence: %s", async change => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn();
+    client.getMemory.mockResolvedValueOnce(change === "deleted" ? { ...finding(), state: "retracted", status: "retracted" }
+      : change === "manual" ? { ...finding(), evidenceStatus: "manual", evidenceSources: [] }
+      : { ...finding(), evidenceSources: [{ ...evidence, ...(change === "version" ? { reportVersion: "report-v8" } : { readableUntil: new Date(NOW - 1).toISOString() }) }] });
+    render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
+  });
+  it("ignores a source authorization response after the drawer closes", async () => {
+    const client = memoryClient([finding()]), onOpenEvidence = vi.fn(), pending = deferred<AgentMemoryItem>();
+    client.getMemory.mockReturnValueOnce(pending.promise);
+    const view = render(memoryDisplay(client, { onOpenEvidence })); await settle(); await click("查看来源报告");
+    view.rerender(memoryDisplay(client, { onOpenEvidence, open: false }));
+    await act(async () => pending.resolve(finding()));
+    expect(onOpenEvidence).not.toHaveBeenCalled();
+    expect(client.getMemory.mock.calls[0][1]?.aborted).toBe(true);
+  });
+  it("clears evidence coordinates from permanent deletion receipts", async () => {
+    const client = memoryClient([finding()]), onMemoryChanged = vi.fn();
+    render(memoryDisplay(client, { onMemoryChanged, onOpenEvidence: vi.fn() })); await settle(); await click("删除");
+    expect(onMemoryChanged).toHaveBeenCalledWith(expect.objectContaining({ evidenceSources: [], sourceRefs: [], body: "" }), "delete");
+    expect(screen.queryByText("报告版本 report-v7")).toBeNull();
+  });
 
   it("searches and filters saved memories on the server", async () => {
     const client = memoryClient(); render(memoryDisplay(client)); await settle();

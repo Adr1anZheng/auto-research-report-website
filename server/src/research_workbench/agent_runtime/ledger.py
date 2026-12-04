@@ -729,10 +729,43 @@ class AgentLedgerManager:
                 additional_cost_nusd=additional_cost_nusd,
             )
 
-    def settle_turn_if_reconciled(self, turn_id, *, error_code=None):
+    def _finalize_optional_call(self, turn_id, provably_unsent):
+        """One terminal turn's optional intent, under the normal settlement lock.
+
+        A prepared intent never crossed before_send. A sent_unknown intent is
+        refundable only with this process's explicit trusted transport proof.
+        Recovery may release prepared work but never invent that proof.
+        """
+        with self.control_store.transaction() as db:
+            marker = db.execute(
+                "SELECT value FROM wb_runtime_meta WHERE key=?", ("memory_call:v2:" + turn_id,)
+            ).fetchone()
+            if marker is None:
+                return
+            identity = json.loads(marker[0])["call_id"]
+            call = db.execute(
+                "SELECT state FROM wb_agent_calls WHERE call_id=? AND turn_id=?",
+                (identity, turn_id),
+            ).fetchone()
+            if call is None or not (
+                call[0] == "prepared" or call[0] == "sent_unknown" and identity in provably_unsent
+            ):
+                return
+            db.execute(
+                "UPDATE wb_agent_calls SET state='not_started',updated_at=? WHERE call_id=?",
+                (self.clock(), identity),
+            )
+            self._settle_site(identity, 0, 0, not_sent=True, db=db)
+            self._release_optional(db, identity)
+
+    def settle_turn_if_reconciled(
+        self, turn_id, *, error_code=None, finalize_optional=False, provably_unsent=()
+    ):
         if error_code is not None and error_code not in {*ERROR_STATUS, "cancelled"}:
             raise fail("invalid_request")
         with lock_scope(_LEDGER_LOCK):
+            if finalize_optional:
+                self._finalize_optional_call(turn_id, provably_unsent)
             turn = self.turn(turn_id)
             if turn["state"] == "released":
                 return turn | {"settlement_state": "settled"}

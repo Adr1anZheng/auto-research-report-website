@@ -112,6 +112,11 @@ def replay_suppression(db, event, now):
 
 
 def suppress_memory(store, db, owner, memory_id, now, *, recorder=None, revocation_dir=None):
+    memory = db.execute(
+        "SELECT state,deleted_at FROM agent_memories WHERE memory_id=?", (memory_id,)
+    ).fetchone()
+    if memory is None or memory["state"] == "retracted" or memory["deleted_at"] is not None:
+        return  # A retry must neither broaden nor extend the original denial.
     meta = db.execute("SELECT * FROM agent_memory_meta WHERE memory_id=?", (memory_id,)).fetchone()
     scope = (meta["scope"], meta["study_id"]) if meta else ("global", None)
     db.execute("DELETE FROM agent_memory_suppressions WHERE expires_at<=?", (now,))
@@ -195,6 +200,12 @@ def meta_readable(db, memory_id, study_id=None, *, management=False):
         return False
     if row["kind"] == "research_finding" and row["evidence_status"] == "source_supported":
         manifest = json.loads(row["evidence_manifest_json"])
+        from ..agent_runtime.memory_policy import claim_context_manifest
+
+        if manifest.get("support_schema") != 2 or claim_context_manifest(
+            db, manifest["sources"]
+        ) != manifest.get("context"):
+            return False
         node = db.execute(
             "SELECT body FROM kb_nodes WHERE node_id=?", (manifest["node_id"],)
         ).fetchone()
@@ -261,6 +272,12 @@ def commit_auto_candidates(service, state, validated_batch):
             over_capacity = False
             if candidate.kind == "research_finding":
                 manifest = json.loads(candidate.manifest_json)
+                from ..agent_runtime.memory_policy import claim_context_manifest
+
+                if manifest.get("support_schema") != 2 or claim_context_manifest(
+                    db, manifest["sources"]
+                ) != manifest.get("context"):
+                    continue
                 node = db.execute(
                     "SELECT body FROM kb_nodes WHERE node_id=?", (manifest["node_id"],)
                 ).fetchone()

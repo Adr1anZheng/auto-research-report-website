@@ -1780,6 +1780,20 @@ describe("silent memory stream compatibility", () => {
 
 
 describe("memory drawer background isolation regression", () => {
+  it("opens reauthorized evidence in its source project and closes the memory drawer", async () => {
+    jobs.push(report("j3", "p2"));
+    memories = [{ ...memory("source-memory", "conclusion"), state: "committed", status: "confirmed", evidenceStatus: "source_supported",
+      evidenceSources: [{ reportId: "j3", reportVersion: "1", studyId: "p2", nodeId: "kb:abc123", readableUntil: future }] }];
+    intercept = path => path === "/api/agent/memories/source-memory" ? json(memories[0]) : undefined;
+    show(undefined, { renderReportPanel: reportRenderer });
+    await ready(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+    fireEvent.click(screen.getByText("来源详情"));
+    fireEvent.click(screen.getByRole("button", { name: "查看来源报告" }));
+    await flush();
+    expect(calls("/api/agent/memories/source-memory", "GET")).toHaveLength(1);
+    expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull();
+    expect(screen.getByTestId("location").textContent).toContain("project=p2&job=j3&tab=outline&section=kb%3Aabc123");
+  });
   it.each(["ready", "not_enabled", "failed"].flatMap(response =>
     ["button", "backdrop", "escape"].map(close => ({ response, close }))))
     ("releases the background after $response / $close, including repeated opens", async ({ response, close }) => {
