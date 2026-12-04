@@ -211,6 +211,46 @@ def test_thirty_dollar_wallet_concurrency(env):
     assert all(env.ledger.turn(t["turn_id"])["charged_turn"] == 1 for t in turns)
 
 
+def test_concurrent_and_expired_delete_replays_do_not_add_suppressions(env):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from test_agent_memory_conflicts import memories
+
+    from research_workbench.agent_storage.memory_records import suppressed
+
+    run_turn(env, Extractor())
+    api, member = memories(env), env.control.get_member_authz(OWNER)
+    item = api.list_memories(member, {})["items"][0]
+    barrier = Barrier(4)
+
+    def remove(_):
+        barrier.wait(timeout=5)
+        return api.transition(member, item["memoryId"], "delete")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        receipts = list(pool.map(remove, range(4)))
+    assert all(receipt == receipts[0] for receipt in receipts)
+    with env.kb.connection(OWNER) as db:
+        original = [dict(row) for row in db.execute("SELECT * FROM agent_memory_suppressions")]
+    assert len(original) == 1
+    env.clock.now += 31 * 86400
+    assert api.transition(member, item["memoryId"], "delete") == receipts[0]
+    candidate = user_assertions("我默认使用中文回答。", refs=(), independent=True)["u1"]
+    with env.kb.transaction(OWNER) as db:
+        assert original == [
+            dict(row) for row in db.execute("SELECT * FROM agent_memory_suppressions")
+        ]
+        assert not suppressed(env.kb, db, OWNER, candidate, env.clock())
+        assert (
+            db.execute(
+                "SELECT permanently_blocked FROM kb_tombstones WHERE source_type='memory' AND source_id=?",
+                (item["memoryId"],),
+            ).fetchone()[0]
+            == 1
+        )
+
+
 @pytest.mark.parametrize(
     "query",
     [
