@@ -108,3 +108,48 @@ def test_optional_work_never_waits_for_a_busy_ledger_lock():
         assert monotonic() - started < 0.25
     finally:
         lock.release()
+
+
+def test_connection_close_cannot_unlink_sidecars_during_another_open(env, monkeypatch):
+    import threading
+
+    from research_workbench.agent_storage import control_schema
+
+    ready, close_requested, closed = (threading.Event() for _ in range(3))
+    checking, release_check = threading.Event(), threading.Event()
+    checker = []
+    original = control_schema._check_sidecars
+
+    def inspect(*args):
+        if checker == [threading.get_ident()] and not checking.is_set():
+            checking.set()
+            assert release_check.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(control_schema, "_check_sidecars", inspect)
+
+    def owner():
+        with env.control.connection():
+            ready.set()
+            assert close_requested.wait(5)
+        closed.set()
+
+    def opener():
+        checker.append(threading.get_ident())
+        with env.control.connection() as db:
+            assert db.execute("SELECT count(*) FROM wb_agent_meta").fetchone()[0] > 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(owner)
+        assert ready.wait(5)
+        opening = pool.submit(opener)
+        try:
+            assert checking.wait(5)
+            close_requested.set()
+            assert not closed.wait(0.1)
+        finally:
+            release_check.set()
+            close_requested.set()
+        holding.result(timeout=5)
+        opening.result(timeout=5)
+    assert closed.is_set()

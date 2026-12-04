@@ -922,7 +922,15 @@ def _open_control(database_path, *, readonly=False):
     finally:
         try:
             if db is not None:
-                db.close()
+                # Release SQL locks before waiting on the descriptor mutex;
+                # close would otherwise roll back this transaction implicitly.
+                if db.in_transaction:
+                    db.rollback()
+                # Last-connection close can unlink WAL/SHM. Serialize it with
+                # path verification so another opener cannot inspect a sidecar
+                # halfway through our own unlink; all inode checks stay intact.
+                with _CONTROL_DESCRIPTOR_LOCK:
+                    db.close()
         finally:
             if guard is not None:
                 guard.close()
