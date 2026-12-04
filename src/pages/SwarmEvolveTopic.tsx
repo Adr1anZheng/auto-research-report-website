@@ -36,9 +36,9 @@ export default function SwarmEvolveTopic() {
         <section className="acl-problem-section" aria-labelledby="swarmevolve-flow">
           <h2 id="swarmevolve-flow">论文中的搜索流程</h2>
           <ol>
-            <li>把任务和已有反馈交给多个 agent。</li>
-            <li>推进潜空间分支，按隐藏状态差异筛选。</li>
-            <li>汇总所选分支的缓存，生成候选程序。</li>
+            <li>每轮分 10 组、每组 45 路，从已有程序和评分反馈出发。</li>
+            <li>借鉴 LatentMAS，把隐藏向量转换成下一步输入。每路推进 40 步，每组按差异保留 30 路。</li>
+            <li>每组汇总入选分支的缓存，生成一份候选程序。</li>
             <li>执行并评分，把结果反馈给下一轮。</li>
           </ol>
           <p>在 vLLM-HUST 的实现中，Qwen3.5 还需要处理 Gated DeltaNet 的递推状态。专题剖析介绍固定 r10 环境的接入与回退，以及已有的质量和耗时对照。</p>
