@@ -972,7 +972,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!element) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const targets = () => [...element.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]')]
-      .filter(item => !item.closest("[hidden]") && getComputedStyle(item).display !== "none");
+      .filter(item => !item.closest("[hidden], [inert]") && getComputedStyle(item).display !== "none"
+        && (item.checkVisibility?.({ visibilityProperty: true }) ?? true));
     (targets()[0] || element).focus();
     const keydown = (event: KeyboardEvent) => {
       if (event.key === "Escape") { event.preventDefault();

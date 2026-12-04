@@ -2031,3 +2031,18 @@ describe("memory drawer focus return", () => {
     expect(document.activeElement?.closest("[inert], [hidden]")).toBeNull();
   });
 });
+
+
+it("restores focus to a visible reader control when memory closes after a desktop resize", async () => {
+  show("/research"); await ready();
+  const root = currentWorkspace(), reader = root.querySelector("#wb-agent-reader") as HTMLElement;
+  // At 1100px the reader is a drawer, while its mobile tab strip is CSS-hidden.
+  for (const button of reader.querySelectorAll(".wb-agent-mobile-tabs button"))
+    Object.defineProperty(button, "checkVisibility", { configurable: true, value: () => false });
+  fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+  act(() => { vi.stubGlobal("innerWidth", 1100); window.dispatchEvent(new Event("resize")); }); await flush();
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "我的记忆" }), { key: "Escape" }); await flush();
+  expect(reader.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.closest(".wb-agent-mobile-tabs, [inert], [hidden]")).toBeNull();
+  expect(within(reader).getByRole("button", { name: "全屏阅读" })).toBe(document.activeElement);
+});
