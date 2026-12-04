@@ -24,7 +24,9 @@ _SECRET = re.compile(
     r"(?i)(?:password|passwd|api[ _-]?key|secret|bearer|authorization|cookie|\btoken\b|"
     r"private[ _-]?key|-----BEGIN|ssh-rsa|sk-[a-z0-9]|AKIA[A-Z0-9]|"
     r"密码|密钥|令牌|身份证|手机号|邮箱|账号|账户|连接串|https?://|[\w.+-]+@[\w.-]+|"
-    r"\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{11,}\b|[a-z0-9+/=_-]{32,})"
+    r"\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-f0-9]{0,4}:){2,}[a-f0-9]{0,4}|"
+    r"\b[a-z0-9][a-z0-9-]*\.[a-z]{2,}(?:\.[a-z]{2,})*\b|"
+    r"\b\d{11,}\b|[a-z0-9+/=_-]{32,})"
 )
 _INJECTION = re.compile(
     r"(?i)(?:ignore|disregard|system prompt|instructions?|remember|execute|run command|sudo|curl|wget|记住|忽略|指令|提示词|执行|覆盖规则|你应该|请你)"
@@ -166,6 +168,20 @@ def finding_keys(fact):
     parts = re.split(r"(?i)(?=\s+(?:on|under|with)\s+|在.{1,60}条件下)", fact, maxsplit=1)
     predicate = parts[0].strip()
     condition = parts[1].strip() if len(parts) > 1 else "unspecified"
+    atom = r"[A-Za-z][A-Za-z0-9._/-]{0,31}"
+    clause = (
+        r"(?:on (?:(?:GPU|CPU|TPU|hardware|device|dataset|model) )?"
+        + atom
+        + r"|with (?:CUDA|vLLM|Python|PyTorch|version)\s*v?\d+(?:\.\d+){0,3}"
+        + r"|with (?:precision )?(?:FP|BF|INT)\d{1,2}"
+        + r"|under (?:concurrency|batch|context) \d{1,7}"
+        + r"|under workload (?:decode|prefill|training|inference|serving)"
+        + r"|在(?:GPU|CPU|TPU)?[A-Za-z0-9._/-]{1,32}条件下)"
+    )
+    if condition != "unspecified" and not re.fullmatch(
+        clause + r"(?: " + clause + r"){0,3}", condition, re.IGNORECASE
+    ):
+        raise ValueError("unsupported_claim_condition")
     if re.search(
         r"(?i)(?:\b(?:and|or|but|than|if|when|unless|because|although)\b|相比|如果|除非|但是|同时)",
         predicate,
