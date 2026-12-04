@@ -284,6 +284,8 @@ class MeteredSystemOneClient:
             call = service.ledger.prepare_call(
                 state.turn_id,
                 state.call_index,
+                site_tokens=token_bound,
+                site_cost_nusd=cost_bound,
                 model_id=spec.model_id,
                 canonical_id=spec.canonical_id,
                 price_version=turn["price_version"],
@@ -2447,6 +2449,7 @@ class AgentRuntimeService:
                 "tool_failed",
                 "internal_error",
                 "authz_stale",
+                "site_budget_exhausted",
                 "quota_exceeded",
             }
             else "internal_error"

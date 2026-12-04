@@ -501,6 +501,12 @@ def build_answer_generator(client, *, allow_fallback=True):
             },
         ]
         encoded = json.dumps(client.payload(messages), ensure_ascii=False).encode()
+        # Reviewed text-only models; $10 / million tokens is a conservative
+        # ceiling above both input and output list rates (OpenCode Go).
+        if client.config.model not in ZDR_MODELS or client.config.base_url not in ZDR_BASE_URLS:
+            raise fail("provider_unavailable")
+        site_tokens = len(encoded) + 1024 + client.config.max_tokens
+        site_cost = max(client.config.max_cost_nusd, site_tokens * 10_000)
         await context.checkpoint()
         async with state.lock:
             service.check_side_effects(state)
@@ -520,6 +526,8 @@ def build_answer_generator(client, *, allow_fallback=True):
             call = service.ledger.prepare_call(
                 state.turn_id,
                 state.call_index,
+                site_tokens=site_tokens,
+                site_cost_nusd=site_cost,
                 model_id=client.config.model,
                 canonical_id=(
                     "moonshotai/kimi-k2.5"
