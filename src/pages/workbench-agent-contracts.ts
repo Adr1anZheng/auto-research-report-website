@@ -1,3 +1,4 @@
+import type { RefObject } from "react";
 import { WorkbenchError, type WorkbenchApi, type MemberRole } from "./workbench-api";
 
 export type { MemberRole } from "./workbench-api";
@@ -247,6 +248,8 @@ export interface WorkbenchMemoryPanelProps {
   open: boolean; disabled?: boolean; onClose: () => void; memoryApi: MemoryClientLike; sessionId: string | null; studyId?: string | null;
   memoryMode: MemoryMode; consentVersion?: string | null; memberRole?: AgentRole;
   hideWriteMode?: boolean;
+  /** This modal's own dismiss control must remain outside background isolation. */
+  backdropRef?: RefObject<HTMLElement | null>;
   projects?: { id: string; name: string }[]; sourceTitles?: Record<string, string>;
   onMemoryModeChanged?: (result: SessionMemoryModeResult) => void;
   onMemoryChanged?: (memory: AgentMemoryItem, action: "confirm" | "edit" | "reject" | "undo" | "delete") => void;

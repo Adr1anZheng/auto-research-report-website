@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { WorkbenchApi, WorkbenchError, type Job } from "./workbench-api";
 import { AgentApiError, type AgentMemoryItem, type MemoryClientLike, type NotesClientLike, type PrivateNoteItem,
@@ -1910,5 +1910,26 @@ describe("bundled topic report selection normalization", () => {
       const target = buildReportTargetPayload({ reportId: "r1", sectionId: "/methodology", blockPointer: pointer, selectors: [{ type: "TextPositionSelector", start: 0, end: 3 }] });
       expect(normalizeReportTargetForWrite(target).anchor).toBe("/methodology");
     }
+  });
+});
+
+
+describe("memory modal isolation ownership", () => {
+  it.each(["attribute", "property"])("preserves foreign %s locks and restores only acquired background state", async kind => {
+    const background = document.createElement("div"), foreign = document.createElement("div");
+    background.setAttribute("aria-hidden", "false"); foreign.setAttribute("aria-hidden", "false");
+    if (kind === "attribute") foreign.setAttribute("inert", "existing-owner");
+    else foreign.inert = true;
+    document.body.append(background, foreign);
+    try {
+      const view = render(<StrictMode>{memoryDisplay(memoryClient())}</StrictMode>); await settle();
+      expect(background.hasAttribute("inert")).toBe(true); expect(background.getAttribute("aria-hidden")).toBe("true");
+      expect(foreign.getAttribute("aria-hidden")).toBe("false");
+      view.unmount();
+      expect(background.hasAttribute("inert")).toBe(false); expect(background.getAttribute("aria-hidden")).toBe("false");
+      if (kind === "attribute") expect(foreign.getAttribute("inert")).toBe("existing-owner");
+      else expect(foreign.inert).toBe(true);
+      expect(foreign.getAttribute("aria-hidden")).toBe("false");
+    } finally { background.remove(); foreign.remove(); }
   });
 });

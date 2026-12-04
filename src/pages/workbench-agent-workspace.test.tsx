@@ -1945,3 +1945,104 @@ describe("independent card and memory response ordering", () => {
     expect(screen.getByText("已撤销并清除索引")).toBeTruthy(); expect(screen.queryByText(old.body)).toBeNull(); expect(screen.queryByRole("button", { name: "确认" })).toBeNull();
   });
 });
+
+
+describe("memory drawer background isolation regression", () => {
+  it.each(["ready", "not_enabled", "failed"].flatMap(response =>
+    ["button", "backdrop", "escape"].map(close => ({ response, close }))))
+    ("releases the background after $response / $close, including repeated opens", async ({ response, close }) => {
+      if (response !== "ready") intercept = path => new URL(path, "https://fixture.test").pathname === "/api/agent/memories"
+        ? json({ detail: { code: response === "not_enabled" ? "memory_not_enabled" : "internal_error" } }, response === "not_enabled" ? 503 : 500) : undefined;
+      show("/research", {}, true); await ready();
+      const root = currentWorkspace(), input = composer();
+      const sidebar = root.querySelector(".wb-agent-sidebar") as HTMLElement;
+      const split = root.querySelector(".wb-agent-split") as HTMLElement;
+      const backdrop = root.querySelector(".wb-agent-memory-backdrop") as HTMLButtonElement;
+      fireEvent.change(input, { target: { value: "尚未发送的研究草稿" } });
+      for (let cycle = 0; cycle < 2; cycle++) {
+        input.focus(); fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+        const dialog = screen.getByRole("dialog", { name: "我的记忆" });
+        expect(root.getAttribute("data-memory-open")).toBe("true");
+        expect(sidebar.hasAttribute("inert")).toBe(true); expect(split.hasAttribute("inert")).toBe(true);
+        if (response === "not_enabled") expect(within(dialog).getByText("助手暂未提供自动记忆，后续版本开放。")).toBeTruthy();
+        if (response === "failed") expect(within(dialog).getByRole("alert")).toBeTruthy();
+        if (close === "button") fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的记忆" }));
+        else if (close === "backdrop") {
+          // fireEvent does not implement native inert hit testing: check the entire ancestry first.
+          expect(backdrop.closest("[inert], [aria-hidden=\"true\"]")).toBeNull();
+          fireEvent.click(backdrop);
+        } else fireEvent.keyDown(dialog, { key: "Escape" });
+        await flush();
+        expect(root.getAttribute("data-memory-open")).toBe("false");
+        expect(screen.queryByRole("dialog", { name: "我的记忆" })).toBeNull();
+        expect(sidebar.hasAttribute("inert")).toBe(false); expect(split.hasAttribute("inert")).toBe(false);
+        expect(sidebar.getAttribute("aria-hidden")).toBeNull(); expect(split.getAttribute("aria-hidden")).toBeNull();
+        expect(document.activeElement).toBe(input); expect(input.value).toBe("尚未发送的研究草稿");
+      }
+      expect(turnPosts()).toHaveLength(0);
+    });
+
+  it.each([[390, 390], [1440, 390], [390, 1440], [1440, 1100]])
+    ("keeps viewport-owned locks after resizing %i -> %i while memory is open", async (start, end) => {
+      vi.stubGlobal("innerWidth", start);
+      show("/research"); await ready();
+      const root = currentWorkspace(), input = composer();
+      const sidebar = root.querySelector(".wb-agent-sidebar") as HTMLElement;
+      const split = root.querySelector(".wb-agent-split") as HTMLElement;
+      const main = root.querySelector(".wb-agent-main") as HTMLElement;
+      fireEvent.change(input, { target: { value: "缩放前的草稿" } });
+      for (let cycle = 0; cycle < 2; cycle++) {
+        if (sidebar.hasAttribute("inert")) fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement)
+          .getByRole("button", { name: "打开项目与对话", hidden: true }));
+        fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+        act(() => { vi.stubGlobal("innerWidth", end); window.dispatchEvent(new Event("resize")); }); await flush();
+        expect(sidebar.hasAttribute("inert")).toBe(true); expect(split.hasAttribute("inert")).toBe(true);
+        fireEvent.keyDown(screen.getByRole("dialog", { name: "我的记忆" }), { key: "Escape" }); await flush();
+        const readerDrawer = root.getAttribute("data-reader-open") === "true" && end < 1280;
+        expect(sidebar.hasAttribute("inert")).toBe(end < 1024 || readerDrawer);
+        expect(split.hasAttribute("inert")).toBe(false); expect(main.hasAttribute("inert")).toBe(readerDrawer);
+        expect(input.value).toBe("缩放前的草稿");
+        if (readerDrawer) {
+          fireEvent.click(screen.getByRole("button", { name: "关闭报告栏" })); await flush();
+          expect(main.hasAttribute("inert")).toBe(false); expect(sidebar.hasAttribute("inert")).toBe(end < 1024);
+        }
+        fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement)
+          .getByRole("button", { name: "打开项目与对话", hidden: true }));
+        expect(split.hasAttribute("inert")).toBe(true);
+        fireEvent.keyDown(screen.getByRole("dialog", { name: "项目与对话" }), { key: "Escape" }); await flush();
+        expect(split.hasAttribute("inert")).toBe(false);
+      }
+      expect(turnPosts()).toHaveLength(0);
+    });
+});
+
+
+describe("memory drawer focus return", () => {
+  it.each([1440, 390])("returns focus to an available control at width %i", async width => {
+    vi.stubGlobal("innerWidth", width); show("/research"); await ready();
+    const root = currentWorkspace(), input = composer();
+    if (width < 1024) fireEvent.click(within(root.querySelector(".wb-agent-heading") as HTMLElement)
+      .getByRole("button", { name: "打开项目与对话" }));
+    const opener = screen.getByRole("button", { name: "我的记忆" }); opener.focus(); fireEvent.click(opener); await flush();
+    const dialog = screen.getByRole("dialog", { name: "我的记忆" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的记忆" })); await flush();
+    expect(document.activeElement).toBe(width < 1024 ? input : opener);
+    expect(document.activeElement?.closest("[inert], [hidden]")).toBeNull();
+  });
+});
+
+
+it("restores focus to a visible reader control when memory closes after a desktop resize", async () => {
+  show("/research"); await ready();
+  const root = currentWorkspace(), reader = root.querySelector("#wb-agent-reader") as HTMLElement;
+  // At 1100px the reader is a drawer, while its mobile tab strip is CSS-hidden.
+  for (const button of reader.querySelectorAll(".wb-agent-mobile-tabs button"))
+    Object.defineProperty(button, "checkVisibility", { configurable: true, value: () => false });
+  fireEvent.click(screen.getByRole("button", { name: "我的记忆" })); await flush();
+  act(() => { vi.stubGlobal("innerWidth", 1100); window.dispatchEvent(new Event("resize")); }); await flush();
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "我的记忆" }), { key: "Escape" }); await flush();
+  expect(reader.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.closest(".wb-agent-mobile-tabs, [inert], [hidden]")).toBeNull();
+  expect(within(reader).getByRole("button", { name: "全屏阅读" })).toBe(document.activeElement);
+});
