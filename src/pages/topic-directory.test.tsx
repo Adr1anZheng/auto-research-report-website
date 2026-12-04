@@ -20,11 +20,12 @@ describe("technical topic directory", () => {
   it("appends distributed parallel optimization after existing published topics without reordering them", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "distributed-parallel-optimization"]);
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
-    expect(cards.at(-1)).toContain("SGLang <strong>1</strong>");
-    expect(cards.at(-1)).toContain("vLLM <strong>1</strong>");
-    expect(cards.at(-1)).toContain("vLLM Ascend <strong>2</strong>");
+    const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
+    expect(parallelCard).toContain("SGLang <strong>1</strong>");
+    expect(parallelCard).toContain("vLLM <strong>1</strong>");
+    expect(parallelCard).toContain("vLLM Ascend <strong>2</strong>");
   });
   it("renders every published topic with the same evidence and section slots", () => {
     const cards = renderDirectory(index.topics);
@@ -32,10 +33,14 @@ describe("technical topic directory", () => {
       "/topics/aclgraph?view=analysis",
       "/topics/inference-diagnosis?view=analysis",
       "/topics/distributed-parallel-optimization?view=analysis",
+      "/topics/slo-inference-execution?view=analysis",
       "/topics/speculative-decoding?view=analysis",
       "/topics/distributed-inference-control-plane?view=instances",
+      "/topics/kv-quantization?view=analysis",
+      "/topics/pipeline-reordering?view=analysis",
     ];
-    expect(cards).toHaveLength(index.topics.length);
+    expect(cards).toHaveLength(index.topics.length + 1);
+    expect(cards.join("")).not.toContain("/topics/kv-cache");
     for (const path of paths) {
       const card = cards.find(html => html.includes('href="' + path + '"'));
       expect(card).toBeDefined();

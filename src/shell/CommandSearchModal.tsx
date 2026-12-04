@@ -10,11 +10,17 @@ import { useJson, type Catalog } from "../pages/report-preview-data";
 import { ACLGRAPH_PROBLEMS, formatRepositoryLabel, getAclGraphAnalysisStats, type AclGraphProblem } from "../pages/aclgraph-analysis";
 import { DISTRIBUTED_PARALLEL_PROBLEMS, DISTRIBUTED_PARALLEL_PATH } from "../pages/distributed-parallel";
 
+const pipelineTopicSearchEntry = {
+  id: "pipeline-reordering", title: "流水线重排",
+  description: "导引与专题剖析：主机与设备衔接、微批拆分、计算通信跨设备执行、主机与设备协同、设备内算子间流水；执行重叠与流水空泡。",
+};
 const aclGraphDescription = "导引 · 专题剖析：理解图捕获与重放，按核心问题拆解 Research Gap、论文方法与社区 PR。";
 const topicKeywords: Record<string, string> = {
+  "pipeline-reordering": "pipeline reordering overlap async scheduling DBO microbatch NanoFlow Opara FlashOverlap CloudMatrix384 跨设备执行 主机与设备协同 设备内算子间 TTFT TPOT 流水空泡 64145 66052 63483 19716 19909 66465",
   "distributed-inference-control-plane": "distributed inference control plane RIDE ThunderAgent MORI Dynamo Llumnix Ray 分布式推理控制面 放行 恢复 路由 排空",
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
+  "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
 };
 
 const stageCatalog = [
@@ -79,7 +85,9 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         description: "大模型推理多设备协同：并行配置、集合通信、流水线与专家负载、长上下文分片。",
       },
     ];
-    for (const t of searchTopics) {
+    const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
+      ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
+    for (const t of topicsWithPipeline) {
       if (t.id === "distributed-parallel-optimization") {
         const problems = DISTRIBUTED_PARALLEL_PROBLEMS;
         const topicMatch = !needle || `${t.title} ${t.description} ${topicKeywords[t.id]}`.toLowerCase().includes(needle);
