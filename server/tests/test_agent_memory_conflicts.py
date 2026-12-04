@@ -183,3 +183,71 @@ def test_late_older_turn_cannot_replace_newer_preference(env):
         )
         rows = db.execute("SELECT body FROM agent_memories WHERE state='committed'").fetchall()
         assert [row[0] for row in rows] == ["从现在我的默认回答改为英文。"]
+
+
+def test_research_keys_preserve_subject_model_versions_and_recognize_same_metric():
+    assert (
+        finding_keys("Llama 3 achieves 42 tokens/s")[0]
+        != finding_keys("Llama 4 achieves 42 tokens/s")[0]
+    )
+    assert (
+        finding_keys("Model A v2 achieves 42 tokens/s")[0]
+        != finding_keys("Model A v3 achieves 42 tokens/s")[0]
+    )
+    assert (
+        finding_keys("Model A achieves 42 tokens/s")[0]
+        == finding_keys("Model A measures 35 tokens/s")[0]
+    )
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_opposing_reports_are_quarantined_even_when_new_body_cannot_fit(env, monkeypatch, full):
+    from test_agent_memory_extraction import main_answer
+
+    from research_workbench.agent_storage import memory_records
+    from research_workbench.retrieval.tree_builder import build_search_text
+
+    env.control.upsert_project_settings(OWNER, env.studies[OWNER], use_global_memory=False)
+
+    def research_turn(identity, value):
+        source = runtime_tests.add_report(env, identity)
+        fact = f"Model A achieves {value} tokens/s on GPU X."
+        with env.kb.transaction(OWNER) as db:
+            db.execute(
+                "UPDATE kb_nodes SET body=?,search_text=? WHERE node_id=?",
+                (fact, build_search_text(fact), source + ":leaf"),
+            )
+            db.execute("INSERT INTO kb_nodes_fts(kb_nodes_fts) VALUES('rebuild')")
+
+        async def answer(*, context, **kwargs):
+            await main_answer(context=context)
+            return dict(text=fact, citations=[dict(resourceId=source + ":leaf")])
+
+        extractor = Extractor('{"candidates":[{"kind":"research_finding","claim_id":"c1"}]}')
+        result = run_turn(
+            env,
+            extractor,
+            query="Model A",
+            session_body={"studyId": env.studies[OWNER]},
+            generator=answer,
+        )
+        assert len(extractor.requests) == 1
+        return result
+
+    research_turn("first-report", 42)
+    with env.kb.connection(OWNER) as db:
+        before = dict(db.execute("SELECT * FROM agent_memories WHERE state='committed'").fetchone())
+    if full:
+        monkeypatch.setattr(memory_records, "MAX_REPORT_MEMORY_CHARS", len(before["body"]))
+    research_turn("second-report", 35)
+    with env.kb.connection(OWNER) as db:
+        rows = db.execute(
+            "SELECT m.*,x.evidence_status FROM agent_memories m JOIN agent_memory_meta x USING(memory_id) WHERE m.state='committed'"
+        ).fetchall()
+        assert len(rows) == (1 if full else 2)
+        assert all(row["evidence_status"] == "conflicted" for row in rows)
+        assert all(not meta_readable(db, row["memory_id"], env.studies[OWNER]) for row in rows)
+        old = next(row for row in rows if row["memory_id"] == before["memory_id"])
+        assert old["body"] == before["body"] and old["version"] == before["version"] + 1
+        if full:
+            assert all("35 tokens/s" not in row["body"] for row in rows)

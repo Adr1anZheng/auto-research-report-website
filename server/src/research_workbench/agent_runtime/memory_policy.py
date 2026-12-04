@@ -162,22 +162,74 @@ def evidence_leaves(value):
 
 
 def finding_keys(fact):
-    """Small deterministic conflict grammar; conditions remain exact, never wildcard."""
+    """Finite supported claim shapes; only the measured value leaves the key."""
     parts = re.split(r"(?i)(?=\s+(?:on|under|with)\s+|在.{1,60}条件下)", fact, maxsplit=1)
-    predicate = parts[0]
+    predicate = parts[0].strip()
     condition = parts[1].strip() if len(parts) > 1 else "unspecified"
+    if re.search(
+        r"(?i)(?:\b(?:and|or|but|than|if|when|unless|because|although)\b|相比|如果|除非|但是|同时)",
+        predicate,
+    ):
+        raise ValueError("unsupported_claim_shape")
+    entity = r"([A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._()/+-]{0,89}?)"
+    support = re.fullmatch(
+        entity
+        + r"\s*(supports|does not support|支持|不支持)\s*([A-Za-z0-9\u4e00-\u9fff._/-]{1,40})",
+        predicate,
+        re.IGNORECASE,
+    )
+    measurement = re.fullmatch(
+        entity
+        + r"\s*(achieves|does not achieve|measures|reduces|increases|is not|are not|is|are|was|were|达到|未达到|为|不为|降低|提高|测得)\s*"
+        + r"[-+]?\d+(?:\.\d+)?\s*([^\s]+)",
+        predicate,
+        re.IGNORECASE,
+    )
+    units = {
+        "tokens/s",
+        "token/s",
+        "tok/s",
+        "t/s",
+        "tps",
+        "requests/s",
+        "QPS",
+        "fps",
+        "ms",
+        "s",
+        "us",
+        "µs",
+        "μs",
+        "ns",
+        "GB",
+        "MB",
+        "TB",
+        "GiB",
+        "MiB",
+        "GB/s",
+        "MB/s",
+        "TB/s",
+        "%",
+        "W",
+        "J",
+        "倍",
+        "毫秒",
+        "秒",
+        "字节",
+    }
+    if support:
+        subject, _, metric = support.groups()
+        comparator = "supports"
+    elif measurement and measurement[3] in units:
+        subject, verb, metric = measurement.groups()
+        comparator = (
+            "change" if verb.lower() in {"reduces", "increases", "降低", "提高"} else "measurement"
+        )
+    else:
+        raise ValueError("unsupported_claim_shape")
     versions = re.findall(r"(?i)(?:vllm|cuda|python|pytorch|version)\s*v?\d+(?:\.\d+)+", fact)
     condition += "|" + "|".join(versions) if versions else ""
-    for negative, positive in (
-        ("does not support", "supports"),
-        ("does not achieve", "achieves"),
-        ("is not", "is"),
-        ("are not", "are"),
-        ("不支持", "支持"),
-    ):
-        predicate = predicate.replace(negative, positive)
-    skeleton = re.sub(r"(?<![A-Za-z])\d+(?:\.\d+)?", "#", predicate)
-    return "finding:" + digest(skeleton), condition
+    key = json.dumps([subject.strip(), metric, comparator], ensure_ascii=False)
+    return "finding:" + digest(key), condition
 
 
 def build_verified_claim_units(service, state, answer, evidence, cited):
@@ -250,7 +302,10 @@ def build_verified_claim_units(service, state, answer, evidence, cited):
                 if not safe_text(body):
                     continue
                 # Preserve all nonnumeric context; omitted conditions are never wildcards.
-                slot, condition = finding_keys(fact)
+                try:
+                    slot, condition = finding_keys(fact)
+                except ValueError:
+                    continue
                 manifest = dict(
                     answer_message_id=f"{state.turn_id}:assistant",
                     answer_hash=digest(answer),

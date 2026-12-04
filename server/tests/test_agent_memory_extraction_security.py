@@ -172,3 +172,17 @@ def test_conflicting_sentences_in_same_evidence_are_not_selected_unilaterally(en
     text = "Model A achieves 42 tokens/s on GPU X. Model A achieves 35 tokens/s on GPU X."
     runtime, state, evidence, source = claim_context(env, text=text)
     assert not build_verified_claim_units(runtime, state, text, evidence, {source + ":leaf"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Model A is fast.",
+        "Model A is faster than Model B.",
+        "Model A achieves high performance.",
+        "Model A achieves 42 unrecognized_units.",
+    ],
+)
+def test_unsupported_claim_shapes_are_skipped_even_with_exact_evidence(env, text):
+    runtime, state, evidence, source = claim_context(env, text=text)
+    assert not build_verified_claim_units(runtime, state, text, evidence, {source + ":leaf"})

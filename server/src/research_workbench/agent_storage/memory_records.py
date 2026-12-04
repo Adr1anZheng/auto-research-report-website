@@ -7,6 +7,7 @@ import os
 
 POLICY = "memory-silent-v2"
 SUPPRESSION_SECONDS = 30 * 86400
+MAX_REPORT_MEMORY_CHARS = 1200
 DDL = """
 CREATE TABLE IF NOT EXISTS agent_memory_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL CHECK(version=2),proposals_migrated INTEGER NOT NULL DEFAULT 0 CHECK(proposals_migrated IN (0,1)));
 INSERT OR IGNORE INTO agent_memory_schema(singleton,version) VALUES(1,2);
@@ -208,6 +209,32 @@ def meta_readable(db, memory_id, study_id=None, *, management=False):
     return True
 
 
+def _quarantine_conflict(service, state, db, heads, refs, group, now):
+    """Reject a known single-sided result even when its counterpart cannot fit."""
+    changed = False
+    for head in heads:
+        if head["evidence_status"] == "conflicted" and head["conflict_group"] == group:
+            continue
+        db.execute(
+            "UPDATE agent_memory_meta SET evidence_status='conflicted',conflict_group=? WHERE memory_id=?",
+            (group, head["memory_id"]),
+        )
+        db.execute(
+            "UPDATE agent_memories SET version=version+1,updated_at=? WHERE memory_id=?",
+            (now, head["memory_id"]),
+        )
+        service.journal.append(
+            state.owner_user_id,
+            state.turn_id,
+            "memory.updated",
+            dict(memoryId=head["memory_id"], version=head["version"] + 1, operation="updated"),
+            source_ids=refs,
+            _memory_completion=True,
+        )
+        changed = True
+    return changed
+
+
 def commit_auto_candidates(service, state, validated_batch):
     """Internal typed commit inside the caller's completed-turn transaction."""
     from ..agent_runtime.memory_policy import Candidate, safe_text
@@ -231,6 +258,7 @@ def commit_auto_candidates(service, state, validated_batch):
             if not safe_text(candidate.body) or suppressed(store, db, owner, candidate, now):
                 continue
             refs = set(candidate.refs)
+            over_capacity = False
             if candidate.kind == "research_finding":
                 manifest = json.loads(candidate.manifest_json)
                 node = db.execute(
@@ -263,8 +291,8 @@ def commit_auto_candidates(service, state, validated_batch):
                         "SELECT COALESCE(sum(length(m.body)),0) FROM agent_memories m JOIN agent_memory_meta x USING(memory_id) WHERE m.state='committed' AND x.kind='research_finding' AND EXISTS (SELECT 1 FROM agent_source_refs r JOIN kb_sources s ON s.source_key=r.source_id WHERE r.target_type='memory' AND r.target_id=m.memory_id AND s.source_type='report' AND s.source_id=?)",
                         (expected["source_id"],),
                     ).fetchone()[0]
-                    if total + len(candidate.body) > 1200:
-                        valid = False
+                    if total + len(candidate.body) > MAX_REPORT_MEMORY_CHARS:
+                        over_capacity = True
                 if not valid:
                     continue
                 refs.add(history_ref(db, message))
@@ -282,10 +310,26 @@ def commit_auto_candidates(service, state, validated_batch):
                 "SELECT m.*,x.* FROM agent_memories m JOIN agent_memory_meta x USING(memory_id) WHERE m.state='committed' AND x.scope=? AND x.study_id IS ? AND x.slot_key=? AND x.condition_key=?",
                 (candidate.scope, candidate.study_id, candidate.slot, candidate.condition),
             ).fetchall()
-            if any(
+            conflict = (
+                "conflict:"
+                + hashlib.sha256(
+                    json.dumps([candidate.study_id, candidate.slot, candidate.condition]).encode()
+                ).hexdigest()
+                if candidate.kind == "research_finding"
+                and any(
+                    h["lineage_key"] != candidate.lineage and h["body"] != candidate.body
+                    for h in heads
+                )
+                else None
+            )
+            if over_capacity or any(
                 h["manual_lock"] or h["turn_order"] > turn_order[0] or h["body"] == candidate.body
                 for h in heads
             ):
+                if conflict and _quarantine_conflict(
+                    service, state, db, heads, refs, conflict, now
+                ):
+                    count += 1
                 continue
             previous = next((h for h in heads if h["lineage_key"] == candidate.lineage), None)
             if previous and not candidate.replace:
@@ -329,23 +373,8 @@ def commit_auto_candidates(service, state, validated_batch):
                 "UPDATE agent_memories SET write_policy='silent_auto_v2' WHERE memory_id=?",
                 (identity,),
             )
-            conflict = (
-                "conflict:" + candidate.slot
-                if candidate.kind == "research_finding"
-                and any(h["lineage_key"] != candidate.lineage for h in heads)
-                else None
-            )
             if conflict:
-                db.execute(
-                    "UPDATE agent_memory_meta SET evidence_status='conflicted',conflict_group=? WHERE scope=? AND study_id IS ? AND slot_key=? AND condition_key=?",
-                    (
-                        conflict,
-                        candidate.scope,
-                        candidate.study_id,
-                        candidate.slot,
-                        candidate.condition,
-                    ),
-                )
+                _quarantine_conflict(service, state, db, heads, refs, conflict, now)
             db.execute(
                 "INSERT INTO agent_memory_meta VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
