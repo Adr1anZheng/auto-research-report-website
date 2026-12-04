@@ -1796,8 +1796,8 @@ describe("memory drawer background isolation regression", () => {
         const dialog = screen.getByRole("dialog", { name: "我的记忆" });
         expect(root.getAttribute("data-memory-open")).toBe("true");
         expect(sidebar.hasAttribute("inert")).toBe(true); expect(split.hasAttribute("inert")).toBe(true);
-        if (response === "not_enabled") expect(within(dialog).getByText("助手暂未提供自动记忆，后续版本开放。")).toBeTruthy();
-        if (response === "failed") expect(within(dialog).getByRole("alert")).toBeTruthy();
+        if (response !== "ready") expect(within(dialog).getByRole("alert").textContent).toBe("加载失败，请稍后重试");
+        expect(within(dialog).queryByText("助手暂未提供自动记忆，后续版本开放。")).toBeNull();
         if (close === "button") fireEvent.click(within(dialog).getByRole("button", { name: "关闭我的记忆" }));
         else if (close === "backdrop") {
           // fireEvent does not implement native inert hit testing: check the entire ancestry first.
