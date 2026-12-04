@@ -2,6 +2,7 @@
  * Native pointer/keyboard regression for a built workbench with an isolated, read-only API fixture.
  * MEMORY_TEST_ORIGIN=http://127.0.0.1:5228 (never a production origin).
  * PLAYWRIGHT_MODULE_PATH may point to an existing Playwright index.mjs; no lockfile change is needed.
+ * MEMORY_TEST_WIDTH optionally selects one of 1440/2560/390 for a focused run.
  * MEMORY_TEST_OUTPUT must be a new directory. The fixture supplies ready/not_enabled/failed scenarios
  * through /api/__qa/scenario/:name, like the local memory-drawer acceptance fixture.
  */
@@ -15,6 +16,9 @@ const origin = new URL(process.env.MEMORY_TEST_ORIGIN || 'http://127.0.0.1:5228'
 assert.ok(origin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(origin.hostname), 'Use an isolated loopback preview');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE_PATH
   ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE_PATH)).href : 'playwright');
+const viewports = [[1440, 900], [2560, 1175], [390, 844]].filter(([width]) =>
+  !process.env.MEMORY_TEST_WIDTH || width === Number(process.env.MEMORY_TEST_WIDTH));
+assert.ok(viewports.length, 'Choose a supported viewport width');
 const output = resolve(process.env.MEMORY_TEST_OUTPUT || `.qa/memory-backdrop-${Date.now()}`);
 await mkdir(output, { recursive: false });
 const browser = await chromium.launch({ headless: true });
@@ -85,19 +89,21 @@ async function assertClosed(page, width, draft) {
 async function pointerStates(page, label, save) {
   const overlay = await page.locator('.wb-agent-memory-backdrop').boundingBox();
   const drawer = await dialog(page).boundingBox();
+  const surface = await page.locator('.wb-agent-memory-drawer').boundingBox();
   const panelPoint = { x: drawer.x + drawer.width / 2, y: drawer.y + drawer.height / 2 };
-  const leftPoint = { x: (overlay.x + drawer.x) / 2, y: overlay.y + overlay.height / 2 };
-  const exposed = drawer.x - overlay.x > 10;
+  const leftPoint = { x: (overlay.x + surface.x) / 2, y: overlay.y + overlay.height / 2 };
+  const exposed = surface.x - overlay.x > 32;
   await page.mouse.move(panelPoint.x, panelPoint.y, { steps: 5 });
   const rest = await snapshot(page);
-  const clip = exposed ? { x: overlay.x, y: overlay.y, width: Math.floor(drawer.x - overlay.x - 4), height: Math.floor(overlay.height) } : undefined;
+  // Compare the exposed interior; the workspace's rounded clipping edge can rasterize differently on repaint.
+  const clip = exposed ? { x: overlay.x + 16, y: overlay.y + 16, width: Math.floor(surface.x - overlay.x - 32), height: Math.floor(overlay.height - 32) } : undefined;
   const restPixels = clip ? hash(await page.screenshot({ clip })) : null;
   if (save) await page.screenshot({ path: resolve(output, `${label}-panel.png`) });
   await page.mouse.move(exposed ? leftPoint.x : drawer.x + 8, leftPoint.y, { steps: 8 });
   const hover = await snapshot(page);
   const hoverPixels = clip ? hash(await page.screenshot({ clip })) : null;
   if (save) await page.screenshot({ path: resolve(output, `${label}-hover.png`) });
-  const states = { rest, hover, exposed, restPixels, hoverPixels };
+  const states = { rest, hover, exposed, clip, restPixels, hoverPixels };
   // Save the failing native state and images before asserting, so the old build is a useful control.
   await writeFile(resolve(output, `${label}-pointer.json`), JSON.stringify(states, null, 2) + '\n');
   if (exposed) {
@@ -105,9 +111,15 @@ async function pointerStates(page, label, save) {
     assert.equal(await page.evaluate(p => document.elementFromPoint(p.x, p.y)?.classList.contains('wb-agent-memory-backdrop'), leftPoint), true);
     assert.equal(hover.background, rest.background, 'memory backdrop becomes opaque on hover');
     assert.equal(hoverPixels, restPixels, 'exposed backdrop pixels change on pointer enter');
+    const pointerDown = page.evaluate(() => new Promise(resolve => document.addEventListener('pointerdown', event =>
+      resolve({ backdrop: event.target instanceof Element && event.target.classList.contains('wb-agent-memory-backdrop'), button: event.button }),
+    { once: true, capture: true })));
     await page.mouse.down();
+    states.pointerDown = await pointerDown;
     states.pressed = await snapshot(page);
-    assert.equal(states.pressed.active, true, 'native pointer down reaches the backdrop');
+    assert.deepEqual(states.pointerDown, { backdrop: true, button: 0 }, 'native pointer down reaches the backdrop');
+    // The modal focus guard may clear the browser's :active flag when it returns focus inside.
+    assert.equal(states.pressed.open, 'true');
     assert.equal(states.pressed.background, rest.background);
     assert.equal(states.pressed.borderWidth, '0px');
     if (save) await page.screenshot({ path: resolve(output, `${label}-pressed.png`) });
@@ -140,7 +152,7 @@ async function pointerStates(page, label, save) {
 }
 
 try {
-  for (const [width, height] of [[1440, 900], [2560, 1175], [390, 844]]) for (const theme of ['light', 'dark']) {
+  for (const [width, height] of viewports) for (const theme of ['light', 'dark']) {
     for (const [scenario, status] of [['not_enabled', 503], ['ready', 200], ['failed', 500]]) {
       const ctx = await browser.newContext({ viewport: { width, height }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' });
       await ctx.addInitScript(t => localStorage.setItem('sage-research-theme', t), theme);
