@@ -15,6 +15,15 @@ await mkdir('.qa/distributed-parallel', { recursive: true });
 try {
   await page.goto(base);
   await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+  const advanced = page.locator('.parallel-advanced');
+  const advancedText = advanced.getByText(/Megatron 训练论文/);
+  assert.equal(await advancedText.isVisible(), false);
+  await advanced.locator('summary').click();
+  assert.equal(await advancedText.isVisible(), true);
+  await advanced.locator('summary').focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await advancedText.isVisible(), false);
+  checks.push('Advanced terminology is collapsed by default; pointer and keyboard toggle its explanation');
   await page.screenshot({ path: '.qa/distributed-parallel/desktop-guide.png', fullPage: true });
   await page.getByRole('combobox', { name: '教学路由分布' }).focus();
   await page.keyboard.press('End');
@@ -63,6 +72,10 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base);
   await page.getByRole('heading', { name: '分布式并行计算优化', exact: true }).waitFor();
+  await page.locator('.parallel-advanced summary').click();
+  assert.equal(await page.locator('.parallel-advanced').getByText(/Megatron 训练论文/).isVisible(), true);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'expanded advanced explanation horizontal overflow');
+  await page.locator('.parallel-advanced summary').click();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'guide horizontal overflow');
   await page.screenshot({ path: '.qa/distributed-parallel/mobile-guide.png', fullPage: true });
   await page.getByRole('link', { name: '专题剖析', exact: true }).click();

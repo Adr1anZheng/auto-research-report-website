@@ -73,6 +73,8 @@
 .parallel-result, .parallel-edge { padding: 1rem 1.2rem; background: var(--bg-subtle); border-left: 3px solid var(--brand-primary); }
 .parallel-result { font-weight: 650; }
 .parallel-experiment summary { cursor: pointer; min-height: 44px; }
+.parallel-advanced { margin-top: 1.5rem; padding: .8rem 1rem; border: 1px solid var(--border-default); border-radius: .4rem; }
+.parallel-advanced summary { cursor: pointer; min-height: 44px; font-weight: 600; }
 .parallel-pp-row { display: grid; grid-template-columns: 5rem repeat(4,minmax(0,1fr)); gap: .4rem; margin: .5rem 0; text-align: center; }
 .parallel-pp-row span { background: #e0efe9; color: #174d40; border: 1px solid #9abeb1; }
 .parallel-pp-row i { border: 1px dashed var(--border-default); font-style: normal; color: var(--ink-secondary); }

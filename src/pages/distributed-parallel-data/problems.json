@@ -416,7 +416,7 @@
         "hardwareDependency": "PCP+DCP 的 Ascend MRV2 路径；显存预留与 CANN 9.3 A5 MegaMoE planner 相关。端到端 A/B 采用 4 台 A5 主机、32 NPUs 的 Prefill-only 实例，不能套用为所有 Ascend 型号的固定加速比。",
         "summaryLine": "保持各 rank 的完整头块，仅平衡尾块，减少不必要的整请求复制；CPU 布局、预留估计和后续服务实测各有证据边界。",
         "problem": "PCP8 将 225 个 Prefill token 划为 16 个固定宽度 15 的块时，最后一块为空。旧 PCP+DCP 路径因此让每个 rank 处理整个请求；短请求批量出现时，不仅重复计算，还抬高启动 profile 和 Prefill MC2 / MegaMoE 缓冲预算。直接均分所有块又可能破坏 sparse Indexer 在各 rank 上一致的 planning charge。",
-        "optimization": "每个 rank 保留满宽头块；仅在固定切分会留下空尾、且每个 rank 都能获得至少一个尾 token 时，均匀分配剩余尾 token。225-token 请求变为每 rank 28/29 token，两个块的最大长度仍为 15，因此 planning charge 同为 30。仍需复制的最大 Prefill 长度由 (2P−1)² 收紧为 3P−1，预算同时考虑投机验证长度、rounding 和图捕获下限。复用已有 dispatch、KV 去重写入与 hidden-state restore 接口。",
+        "optimization": "每个 rank 保留满宽头块；仅在固定切分会留下空尾、且每个 rank 都能获得至少一个尾 token 时，均匀分配剩余尾 token。PCP8 的 225-token 请求变为每 rank 28/29 token，两个块的最大长度仍为 15，因此 planning charge 同为 30。\n这里 P 表示 PCP 并行度，即 PCP 组内的 rank 数；DCP 并行度不代入 P。在本 PR 的 Ascend MRV2、PCP>1 且 DCP>1 的双块切分路径下，新旧两式比较的都是因尾块不足而仍需整请求复制的最大 Prefill 长度，按单个请求本轮调度、切分前的 token 数计，不是每 rank 行数或已有 KV 长度。旧规则为 (2P−1)²，新规则为 3P−1；PCP8 对应 225 → 23 token，所以前面的 225-token 请求在新规则下可以分片。这是最大复制长度，不表示所有更短长度都复制：长度 2P（PCP8 时为 16 token）可正常分块。\n预算仍同时考虑投机验证长度、rounding 和图捕获下限，复用已有 dispatch、KV 去重写入与 hidden-state restore 接口。",
         "effectsAndLimits": {
           "resultSummary": "CPU 布局报告：PCP8/DCP8 单个 225-token 请求最重 rank 从 225 行变 29 行；64 个请求从 14,400 变 1,856 行。独立 planner 估计：24,576 token 全局预算下每 rank MegaMoE 容量 15,800 → 4,488 行，通信和 workspace 预留合计约少 7.68 GiB。后续 A5 受控服务 A/B 报告三次均值 TTFT 22.8890 → 8.6523 s、稳定积压区间吞吐 0.8394 → 2.2861 req/s；这三类结果含义不同。",
           "experimentalConditions": "核查 2026-12-02；head eccac8454d244e870029ee348674ca4491769aff，merge 3b66dc3d3fd338ba6cf2254a3feeb59238486e48。2026-11-26 A/B：Kimi K3.1 Pro W4A8 MXFP，4×A5 主机/32 NPUs，eager，DP1/TP1/PP4/PCP8/DCP8，MegaMoE mode 2、3 个 DSpark draft token、64 seq、全局预算 24,576、各 Prefill stage 固定 246 KV blocks；同栈 #22181/#22333/#22656，仅切换 #22983 runtime，3 次冷启动，同样预热与 120 个请求、并发 20，目标输入 131,072、输出 1。已核读全部六个文件补丁和测试记录；未在本地复验。",
@@ -426,12 +426,23 @@
           {
             "refId": "pcp-tail-layout",
             "section": "head eccac845 · AscendPCPManager.replicated_requests / _iter_rank_chunks；get_max_replicated_pcp_prefill；六文件补丁核读",
-            "quoteExcerpt": "补丁摘要（意译）：保留各 rank 的满宽头块，仅重新分配尾块，使 Indexer 的计划负载保持一致。",
+            "quoteExcerpt": "补丁摘要（意译）：保留各 rank 的满宽头块，仅重新分配尾块，使 Indexer 的计划负载保持一致。P 为 PCP 组内 rank 数；下列长度按单个请求本轮调度、切分前的 Prefill token 数计。",
             "metrics": [
-              "225 token → 每 rank 28/29；Indexer charge=2×15=30",
-              "P>1 时最大仍复制 Prefill=3P−1；2P 长度可正常分块"
+              "适用本 PR 的 Ascend MRV2 双块切分路径：PCP 并行度 P>1，且 DCP 并行度>1；P 不取 DCP 并行度",
+              "新规则最大仍复制 Prefill 长度=3P−1；PCP8 时为 23 token。该值不是每 rank 行数或已有 KV 长度",
+              "PCP8 的 225-token 请求可分为每 rank 28/29 token；Indexer charge=2×15=30",
+              "3P−1 是最大复制长度，不是所有更短长度都复制；长度 2P（PCP8 时为 16 token）可正常分块"
             ],
             "sourceUrl": "https://github.com/vllm-project/vllm-ascend/blob/eccac8454d244e870029ee348674ca4491769aff/vllm_ascend/worker/v2/pcp_manager.py"
+          },
+          {
+            "refId": "pcp-tail-old-bound",
+            "section": "base 8120485e · utils.py：get_pcp_profile_num_tokens；与 head eccac845 的 get_max_replicated_pcp_prefill 对照",
+            "quoteExcerpt": "源码摘要：旧预算按固定双块切分的空尾条件使用 (2P−1)²，其中 P=pcp_size；该 Prefill 复制预算只在 PCP>1 且 DCP>1 的分支计入。新 helper 使用 3P−1。",
+            "metrics": [
+              "两式均按单个请求本轮调度、切分前的 Prefill token 数比较；PCP8 时最大仍复制长度从 (2×8−1)²=225 收紧为 3×8−1=23 token"
+            ],
+            "sourceUrl": "https://github.com/vllm-project/vllm-ascend/blob/8120485ea5db8a7ef3ba3f0387c84e011133f5a5/vllm_ascend/utils.py#L104-L107"
           },
           {
             "refId": "pcp-tail-evidence",
