@@ -622,25 +622,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             }
           }
           if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
-          if (event.event === "memory.proposed" || (event.event === "memory.updated" && event.payload.operation !== "retracted"
-            && (event.payload.operation === "created" || !current.current.activeTurn?.memoryProposals.find(item => item.memoryId === event.payload.memoryId)?.body))) {
-            // Proposals omit the optimistic concurrency version. Read it from
-            // the server before offering edit+confirm; never invent a version.
-            const proposalId = event.event === "memory.proposed" ? event.payload.proposalId : event.payload.memoryId;
-            const hydrationEpoch = memoryHydrationEpochRef.current.get(proposalId) || 0;
-            const hydrateCurrent = () => valid() && !deadMemoryIdsRef.current.has(proposalId)
-              && hydrationEpoch === (memoryHydrationEpochRef.current.get(proposalId) || 0);
-            void (async () => {
-              for (let offset = 0; hydrateCurrent();) {
-                const page = await memoryApi.listMemories({ studyId: current.current.activeProjectId || undefined, limit: 100, offset });
-                if (!hydrateCurrent()) return;
-                const memory = page.items.find(item => item.memoryId === proposalId && item.sessionId === turn.sessionId);
-                if (memory) { memoryChanged(memory); return; }
-                if (!page.hasMore || !page.items.length) return;
-                offset += page.items.length;
-              }
-            })().catch(() => { /* The knowledge drawer can retry the version read. */ });
-          }
+          if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
           if (event.event === "turn.completed") { void loadUsage(); void loadIndex(); }
         },
         onStateChange: streamState => { if (valid()) dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState }); }, onError,
@@ -879,7 +861,9 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     memoryReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dispatch({ type: "PATCH", patch: { memoryDrawerOpen: true, drawerOpen: false } });
   }
+  const [memoryRefresh, setMemoryRefresh] = useState(0);
   const memoryPanelProps: WorkbenchMemoryPanelProps = {
+    refreshKey: memoryRefresh,
     hideWriteMode: true, backdropRef: memoryBackdropRef,
     projects: state.projects, sourceTitles: Object.fromEntries(state.sessions.map(item => [item.sessionId, item.title])),
     open: state.memoryDrawerOpen, disabled: !props.available, onClose: () => { if (contextCurrent()) dispatch({ type: "PATCH", patch: { memoryDrawerOpen: false } }); },

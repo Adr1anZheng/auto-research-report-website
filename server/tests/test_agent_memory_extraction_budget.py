@@ -1,0 +1,110 @@
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+import test_agent_runtime_and_sse as runtime_tests
+from test_agent_runtime_and_sse import OWNER, limits, reserve  # noqa: F401
+
+from research_workbench.agent_runtime.sse import AgentRuntimeError
+from research_workbench.site_budget import SiteBudget, SiteBudgetConfig
+
+
+def prepare(env, turn, **kwargs):
+    return env.ledger.prepare_optional_call(
+        turn["turn_id"],
+        site_tokens=1000,
+        site_cost_nusd=10000,
+        model_id="deepseek-v4.1-flash",
+        canonical_id="opencode/deepseek-v4.1-flash",
+        **kwargs,
+    )
+
+
+def test_optional_reservation_is_idempotent_and_unsent_releases_personal(env):
+    turn = reserve(env, reserved_tokens=100, reserved_cost_nusd=100)
+    call = prepare(env, turn)
+    assert call["created"]
+    assert not prepare(env, turn)["created"]
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 1100
+    env.ledger.mark_call_sent_unknown(call["call_id"])
+    env.ledger.mark_call_provably_unsent(call["call_id"])
+    env.ledger.mark_call_provably_unsent(call["call_id"])
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 100
+    assert env.ledger.turn(turn["turn_id"])["charged_turn"] == 1
+
+
+def test_optional_personal_failure_is_atomic(env):
+    turn = reserve(env, reserved_tokens=100)
+    limits(env, daily_token_limit=200)
+    with pytest.raises(AgentRuntimeError):
+        prepare(env, turn)
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 100
+    with env.control.connection() as db:
+        assert db.execute("SELECT count(*) FROM wb_agent_calls").fetchone()[0] == 0
+        assert not db.execute(
+            "SELECT 1 FROM wb_runtime_meta WHERE key LIKE 'memory_call:v2:%'"
+        ).fetchone()
+
+
+def test_optional_uses_next_index_and_unknown_stays_reserved(env):
+    turn = reserve(env)
+    first = env.ledger.prepare_call(turn["turn_id"], 7)
+    env.ledger.mark_call_not_started(first["call_id"])
+    call = prepare(env, turn)
+    assert call["call_id"].endswith(":8")
+    env.ledger.mark_call_sent_unknown(call["call_id"])
+    assert env.ledger.settle_turn_if_reconciled(turn["turn_id"])["settlement_state"] == "pending"
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 1000
+
+
+env = runtime_tests.env
+
+
+def test_optional_site_failure_rolls_back_personal_and_call(env):
+    env.control.site_budget = wallet = SiteBudget(
+        env.control, SiteBudgetConfig("0.000001", 500), clock=env.clock
+    )
+    turn = reserve(env, reserved_tokens=100)
+    with pytest.raises(AgentRuntimeError):
+        prepare(env, turn)
+    assert env.ledger.turn(turn["turn_id"])["reserved_tokens"] == 100
+    assert wallet.summary()["reserved"] == dict(tokens=0, cost_nusd=0)
+    with env.control.connection() as db:
+        assert not db.execute("SELECT 1 FROM wb_agent_calls").fetchone()
+
+
+def test_last_site_budget_is_reserved_by_only_one_optional_call(env):
+    env.control.site_budget = wallet = SiteBudget(
+        env.control, SiteBudgetConfig("0.00001", 1000), clock=env.clock
+    )
+    turns = [reserve(env), reserve(env)]
+
+    def attempt(turn):
+        try:
+            return prepare(env, turn)
+        except AgentRuntimeError as exc:
+            assert exc.code == "site_budget_exhausted"
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = list(pool.map(attempt, turns))
+    assert sum(call is not None for call in calls) == 1
+    assert wallet.summary()["reserved"] == dict(tokens=1000, cost_nusd=10000)
+    assert sum(env.ledger.turn(turn["turn_id"])["reserved_tokens"] for turn in turns) == 1000
+
+
+def test_optional_work_never_waits_for_a_busy_ledger_lock():
+    import threading
+    from time import monotonic
+
+    from research_workbench.agent_storage.optional_work import bounded_work, lock_scope
+
+    lock = threading.Lock()
+    lock.acquire()
+    try:
+        started = monotonic()
+        with pytest.raises(TimeoutError), bounded_work(started + 6):
+            with lock_scope(lock):
+                pytest.fail("busy lock was admitted")
+        assert monotonic() - started < 0.25
+    finally:
+        lock.release()

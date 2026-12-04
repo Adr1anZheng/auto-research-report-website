@@ -209,12 +209,15 @@ export interface AgentMemoryItem {
   memoryId: string; sessionId: string; body: string; state: AgentMemoryState; status: AgentMemoryStatus; version: number;
   consentVersion: string | null; sourceRefs: string[]; createdAt: string; updatedAt: string; deletedAt: string | null;
   memoryType?: AgentMemoryType; retentionPolicy?: string;
+  kind?: "preference" | "environment" | "terminology" | "explicit_fact" | "research_finding" | "legacy";
+  scope?: "global" | "study"; studyId?: string | null; evidenceStatus?: "source_supported" | "manual" | "conflicted" | "not_applicable";
+  manualLock?: boolean; sourceSessionTitle?: string; sourceStudyTitle?: string;
 }
 export interface AgentMemoryListPage { items: AgentMemoryItem[]; limit: number; offset: number; hasMore: boolean; }
 export interface AgentMemoryPatchInput { body: string; version: number; confirm?: boolean; memoryType?: AgentMemoryType; }
 export interface SessionMemoryModeResult { sessionId: string; memoryMode: MemoryMode; consentVersion: string | null; }
 export interface NotesListParams { sourceApp?: string; projectId?: string; reportId?: string; includeTombstones?: boolean; limit?: number; cursor?: string; }
-export interface MemoryListParams { status?: "proposed" | "committed" | "confirmed" | "retracted"; studyId?: string; projectId?: string; limit?: number; offset?: number; }
+export interface MemoryListParams { status?: "proposed" | "committed" | "confirmed" | "retracted"; studyId?: string; projectId?: string; limit?: number; offset?: number; q?: string; kind?: "preference" | "research_finding"; }
 export interface AgentWriteOptions { idempotencyKey: string; signal?: AbortSignal; }
 export interface NotesClientLike {
   listItems(params?: NotesListParams, signal?: AbortSignal): Promise<PrivateNoteListPage>;
@@ -250,6 +253,7 @@ export interface WorkbenchMemoryPanelProps {
   hideWriteMode?: boolean;
   /** This modal's own dismiss control must remain outside background isolation. */
   backdropRef?: RefObject<HTMLElement | null>;
+  refreshKey?: number;
   projects?: { id: string; name: string }[]; sourceTitles?: Record<string, string>;
   onMemoryModeChanged?: (result: SessionMemoryModeResult) => void;
   onMemoryChanged?: (memory: AgentMemoryItem, action: "confirm" | "edit" | "reject" | "undo" | "delete") => void;
