@@ -249,14 +249,18 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
     while (branch && branch !== document.body) {
       const parent: HTMLElement | null = branch.parentElement;
       for (const sibling of Array.from(parent?.children ?? [])) {
-        if (!(sibling instanceof HTMLElement) || sibling === branch) continue;
-        const inert = sibling.inert, inertAttribute = sibling.getAttribute("inert"), hidden = sibling.getAttribute("aria-hidden");
+        if (!(sibling instanceof HTMLElement) || sibling === branch || sibling === props.backdropRef?.current) continue;
+        // React owns the workspace panes' inert state, including viewport changes.
+        // Only acquire and release our own locks; replaying a parent's true snapshot
+        // during unmount would re-disable panes React has just made interactive.
+        if (sibling.inert || sibling.hasAttribute("inert")) continue;
+        const inert = sibling.inert, hidden = sibling.getAttribute("aria-hidden");
         sibling.inert = true;
         sibling.setAttribute("inert", "");
         sibling.setAttribute("aria-hidden", "true");
         restore.push(() => {
           sibling.inert = inert;
-          if (inertAttribute === null) sibling.removeAttribute("inert"); else sibling.setAttribute("inert", inertAttribute);
+          sibling.removeAttribute("inert");
           if (hidden === null) sibling.removeAttribute("aria-hidden"); else sibling.setAttribute("aria-hidden", hidden);
         });
       }
@@ -289,7 +293,7 @@ function OpenMemoryPanel(props: WorkbenchMemoryPanelProps) {
       document.removeEventListener("keydown", keydown, true);
       document.removeEventListener("focusin", focusin, true);
       restore.reverse().forEach(reset => reset());
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.isConnected && !previousFocus.closest("[inert], [hidden]")) previousFocus.focus();
     };
   }, []);
 
