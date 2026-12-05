@@ -326,7 +326,7 @@ export const pragmatic = paper("pragmatic-disaggregation", "Pragmatic Exploratio
       ] },
     effectsAndLimits: {
       performanceSummary: "图 1/8 的模拟对照显示，Prefill 占重、交互约束较紧时分离更容易占优，生成占重且要求宽松时共置可以占优。图 12 的实机原型报告相对最佳静态 1∶1、两端 TP1 配置约 2 倍的达标吞吐。",
-      experimentalConditions: "图 12：DeepSeek-R1 Distilled Llama 8B、H200、3K 输入与 300 输出 token，合成到达率 5–45 请求/秒，论文定义的 FTL 200 ms、TTL 10 ms。图 1/8 的 DeepSeek-R1 对照来自模拟，非同一次实测。",
+      experimentalConditions: "图 12：DeepSeek-R1 Distilled Llama 8B、H200、3K 输入与 300 输出 token，合成到达率 5–45 请求/秒。按论文的生成时延口径，首 token 生成时延（FTL）门限为 200 ms，后续 token 的逐步生成时延（TTL）门限为 10 ms。图 1/8 的 DeepSeek-R1 对照来自模拟，非同一次实测。",
       limitations: "模拟包含厂商画像和配置信息，假设有足够设备及请求充分利用已匹配配置。未测通用网络尾部、跨平台迁移或低负载的每卡经济性。",
       engineeringApplicability: "用针对本模型的共置最优工作点和分离最优工作点对照，再按生产分布重测资源调整。",
     },
@@ -384,14 +384,14 @@ export const prefillDeflection = paper("prefill-deflection", "Prefill Deflection
           mechanism: "在候选 D 上筛出满足估计时限的计划，按 TTFT 估计和边际比较是否转派。把计划传给 vLLM 的 Chunked Prefill 调度器，在 D 生成整段 KV，省去该请求的 P→D 交接。" },
       ] },
     effectsAndLimits: {
-      performanceSummary: "图 4/6 中，作者报告 Bursty 轨迹下两项门限同时满足的工作点由对照的 7 请求/秒扩展至 9。生成步时延消耗了原有余量，随 D 批量增长，能转派的请求数会下降。",
-      experimentalConditions: "§6 Azure A100-SXM4-80GB 节点、跨节点 InfiniBand，DeepSeek-V2-Lite，2P2D，生产形状归一后的 Bursty 轨迹，P95 TTFT ≤4 秒与 P95 TBT ≤70 毫秒，比较传统分离及 TaiChi。",
+      performanceSummary: "图 4 中，作者报告 Bursty 轨迹下，传统 PD 分离与 TaiChi 同时满足两项延迟门限的最高测点均为 7 请求/秒，本文的 Kairos 为 9 请求/秒。图 6 还显示，负载升高时 D 端的批量和缓存长度增长，转派的余量随之减少。",
+      experimentalConditions: "§6 Azure A100-SXM4-80GB 节点、跨节点 InfiniBand，DeepSeek-V2-Lite，2P2D，生产形状归一后的 Bursty 轨迹，P95 TTFT ≤4 秒与 P95 TBT ≤70 毫秒。基线为传统 PD 分离（全部 Prefill 在 P 端完成）和 TaiChi。",
       limitations: "预测误差或陈旧的批次状态可造成超时，论文 §7 明确讨论这一点。论文原型也叫 Kairos，与 Qipeng Wang 的同名阶段内调度是不同工作。",
       engineeringApplicability: "适合存在短时 P 拥塞且部分 D 未饱和的系统，可用实测生成尾部和实际接收页预算校正转派决策。",
     },
   }, [
     evidence("deflection-steps", "§4.2–4.4，式 5–7；§5.4", "在 D 上拼出可行 chunk 序列并通过 TTFT 边际选择路径，再让运行时执行。"),
-    evidence("deflection-results", "§6.1–6.4，图 4/6；§7", "基于 2P2D 的 Bursty 端到端曲线，以及预测误差和状态滞后限制。", ["双门限工作点：7 → 9 请求/秒"]),
+    evidence("deflection-results", "§6.1–6.4，图 4/6；§7", "图 4 给出 2P2D Bursty 的 P95 TTFT 与 P95 TBT 曲线。图 6 给出联合达标比例和转派数。", ["双门限最高测点：传统 PD 分离和 TaiChi 均为 7 请求/秒，本文 Kairos 为 9 请求/秒"]),
   ]);
 
 export const taiChi = paper("taichi", "TaiChi", "2508.01989v1",
