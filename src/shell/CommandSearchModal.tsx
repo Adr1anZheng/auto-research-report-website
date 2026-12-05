@@ -264,22 +264,20 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
   return list;
 }
 
-export default function CommandSearchModal({
-  open,
-  onClose,
-  days,
-  catalog,
-}: {
+export interface CommandSearchModalProps {
   open: boolean;
   onClose: () => void;
   days: string[];
   catalog?: Catalog;
-}) {
+  initialQuery?: string;
+}
+
+export default function CommandSearchModal({ open, onClose, days, catalog, initialQuery = "" }: CommandSearchModalProps) {
   const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined);
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
   const modIndex = useModSearchIndex(open);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>("all");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);

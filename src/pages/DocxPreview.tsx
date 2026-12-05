@@ -1,11 +1,16 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import type { TopicIndex } from "./TopicPages";
 import SiteLayout from "../shell/SiteLayout";
-import OverviewPage from "../views/OverviewPage";
-import ArchivePage from "../views/ArchivePage";
+import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
+import "../views/report-controls.css";
+
+const loadOverview = () => import("../views/OverviewPage");
+const loadArchive = () => import("../views/ArchivePage");
+const OverviewPage = lazy(loadOverview);
+const ArchivePage = lazy(loadArchive);
 
 const DailyReportReader = lazy(() => import("./DailyReportReader"));
 const TopicPages = lazy(() => import("./TopicPages"));
@@ -42,6 +47,11 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
 
 export default function DocxPreview() {
   const { pathname } = useLocation();
+  // Fetch route code alongside its catalog, while containing failures at the route.
+  useEffect(() => {
+    const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
+    if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
+  }, [pathname]);
   const authRoute = pathname === "/login" || pathname === "/register";
   const workloadRoute = !!useMatch("/workloads/:slug?");
   const groupRoute = /^\/group-mods(?:\/|$)/.test(pathname);
@@ -98,8 +108,8 @@ export default function DocxPreview() {
       ) : (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开页面…</div>}>
           <Routes>
-            <Route path="/" element={<OverviewPage catalog={catalog} days={days} result={flow} />} />
-            <Route path="/reports" element={<ArchivePage catalog={catalog} days={days} />} />
+            <Route path="/" element={<AsyncLoadBoundary key="overview" fallback={<PageLoadError />}><OverviewPage catalog={catalog} days={days} result={flow} /></AsyncLoadBoundary>} />
+            <Route path="/reports" element={<AsyncLoadBoundary key="archive" fallback={<PageLoadError />}><ArchivePage catalog={catalog} days={days} /></AsyncLoadBoundary>} />
             <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
             <Route
               path="*"
