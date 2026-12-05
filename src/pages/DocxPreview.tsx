@@ -7,8 +7,13 @@ import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
 
-const loadOverview = () => import("../views/OverviewPage");
-const loadArchive = () => import("../views/ArchivePage");
+// Preload and render must share CSS failures as well as the imported module.
+function loadOnce<T>(load: () => Promise<T>) {
+  let promise: Promise<T> | undefined;
+  return () => (promise ??= load());
+}
+const loadOverview = loadOnce(() => import("../views/OverviewPage"));
+const loadArchive = loadOnce(() => import("../views/ArchivePage"));
 const OverviewPage = lazy(loadOverview);
 const ArchivePage = lazy(loadArchive);
 
