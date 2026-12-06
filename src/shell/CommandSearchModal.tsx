@@ -21,6 +21,7 @@ const topicKeywords: Record<string, string> = {
   "speculative-decoding": "speculative decoding 推测解码 草稿 验证 EAGLE MTP DFlash",
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
+  "kv-eviction": "KV驱逐 KV 驱逐 KV eviction prefix cache preemption retraction 前缀驱逐 抢占 回撤",
   "pd-disaggregation": "PD分离 P/D 分离 Prefill Decode Disaggregation 解耦",
 };
 
