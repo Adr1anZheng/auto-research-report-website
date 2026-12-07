@@ -633,13 +633,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         .finally(() => { if (activeHandle.current === handle) activeHandle.current = null; });
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
-  async function sendTurn() {
-    const selected = current.current;
-    if (!canWrite() || isTurnStreaming(selected.activeTurn) || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || !selected.composer.text.trim()) return;
+  async function sendTurn(text?: string) {
+    const selected = current.current, draft = text ?? selected.composer.text;
+    if (!canWrite() || isTurnStreaming(selected.activeTurn) || turnUncertain() || selected.activeTurn?.failure?.category === "status_unknown" || !draft.trim()) return;
     if (selected.composer.selectedSkill === "research_query") {
-      dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: selected.composer.text, days: 30 } } }); return;
+      dispatch({ type: "PATCH", patch: { localDraftResearchCard: { projectId: selected.activeProjectId || "", query: draft, days: 30 } } }); return;
     }
-    const input = { message: selected.composer.text.trim(), tool: selected.composer.selectedSkill ?? undefined, references: selected.composer.references.map(item => ({ ...item })) };
+    const input = { message: draft.trim(), tool: selected.composer.selectedSkill ?? undefined, references: selected.composer.references.map(item => ({ ...item })) };
     await perform(async signal => {
       readVersions.current.detail++;
       const sessionId = await ensureSession(signal);
@@ -1049,7 +1049,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           streaming={isTurnStreaming(state.activeTurn)} textareaRef={textareaRef} reports={reports} sections={state.reader.knownSections}
           onChange={patch => { setComposerNotice(""); dispatch({ type: "COMPOSER", patch }); }} onSelectSkill={skill => {
             dispatch({ type: "COMPOSER", patch: { selectedSkill: skill } });
-          }} onAddReference={reference => dispatch({ type: "ADD_REFERENCE", reference })} onSend={() => void sendTurn()} onCancelTurn={() => void cancelTurn()} /></div>
+          }} onAddReference={reference => dispatch({ type: "ADD_REFERENCE", reference })} onSend={text => void sendTurn(text)} onCancelTurn={() => void cancelTurn()} /></div>
       </main>
       <WorkbenchWorkspaceResize width={readerWidth.width} onChange={readerWidth.change} label="调整右侧报告栏宽度" min={30} max={62} step={2} shiftStep={5} edge="right" unit="%" containerWidth={() => splitRef.current?.getBoundingClientRect().width || window.innerWidth || 1280} className="wb-agent-reader-resizer" ariaControls="wb-agent-reader" />
       <section ref={readerRef} className="wb-agent-reader" id="wb-agent-reader" role={readerDrawer ? "dialog" : undefined} aria-modal={readerDrawer || undefined} aria-label="报告阅读面板" tabIndex={-1}>{mobileTabs}<header className="wb-agent-reader-heading" hidden={!!state.reader.jobId}><h2><FileText size={17} aria-hidden="true" />项目报告</h2><div className="wb-agent-actions">

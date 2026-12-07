@@ -167,9 +167,20 @@
 .wb-agent-dialog .wb-agent-switch::after { content: ""; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-secondary); transform: translateX(-7px); }
 .wb-agent-dialog .wb-agent-switch[aria-checked="true"] { background: var(--brand-primary); }
 .wb-agent-dialog .wb-agent-switch[aria-checked="true"]::after { background: var(--bg-surface); transform: translateX(7px); }
-.wb-agent-workspace .wb-agent-reference-bar:has([data-kind="skill"]) { float: left; margin: 8px 5px 0 0; max-width: 100%; }
-.wb-agent-workspace .wb-agent-composer:has([data-kind="skill"]) textarea { width: auto; min-width: min(100%, 180px); }
-.wb-agent-workspace .wb-agent-composer-controls { clear: both; }
+/* A skill is a run mode, not message content: it sits in the composer footer as
+   a capsule so it never competes with the draft for width or height. */
+.wb-agent-workspace .wb-agent-composer-tools { display: inline-flex; align-items: center; gap: .5rem; min-width: 0; }
+.wb-agent-workspace .wb-agent-composer-at { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border: 0; border-radius: 999px; display: inline-grid; place-items: center;
+  background: var(--bg-subtle, #f4f8f6); color: var(--ink-primary, #20302d); font-size: 17px; font-weight: 500; line-height: 1; }
+.wb-agent-workspace .wb-agent-composer-at:hover { background: var(--bg-hover, #eef3f0); }
+.wb-agent-workspace .wb-agent-skill-pill { display: inline-flex; align-items: center; height: 2.25rem; min-width: 0; max-width: 15rem; padding: 0 .25rem 0 .8rem;
+  border: 1px solid rgba(20, 96, 77, .22); border-radius: 999px; background: var(--bg-surface, #fff); color: var(--brand-primary, #14604d); font-size: .8125rem; white-space: nowrap; }
+.wb-agent-workspace .wb-agent-skill-pill-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wb-agent-workspace .wb-agent-skill-pill-divider { flex: 0 0 auto; width: 1px; height: .75rem; margin: 0 .1rem 0 .5rem; background: rgba(20, 96, 77, .28); }
+.wb-agent-workspace .wb-agent-skill-pill-remove { position: relative; flex: 0 0 auto; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 999px; background: transparent; color: inherit; font-size: 13px; line-height: 1; }
+.wb-agent-workspace .wb-agent-skill-pill-remove::before { content: ""; position: absolute; inset: -6px; border-radius: 999px; }
+.wb-agent-workspace .wb-agent-skill-pill-remove:hover { background: var(--brand-soft, #eaf4ee); }
+.wb-agent-workspace .wb-agent-send { width: 2.25rem; height: 2.25rem; min-width: 2.25rem; padding: 0; border-radius: 999px; display: inline-grid; place-items: center; }
 .wb-agent-workspace .wb-project-reports { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .wb-agent-workspace .wb-project-report-controls { padding: 12px; border-bottom: 1px solid var(--border-default); display: grid; gap: 10px; }
 .wb-agent-workspace .wb-project-report-controls [role="group"] { display: flex; gap: 4px; background: var(--bg-subtle); border-radius: 7px; padding: 3px; }

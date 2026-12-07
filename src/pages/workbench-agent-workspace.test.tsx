@@ -581,14 +581,97 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
   it("supports ArrowDown/ArrowUp/Enter/Tab/Escape without auto-sending", async () => {
     show(); await ready(); const input = composer();
     fireEvent.change(input, { target: { value: "@", selectionStart: 1 } });
-    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy(); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy(); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("false");
+    fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowDown" }); expect(screen.getByRole("option", { name: "@拆解报告" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(input, { key: "ArrowUp" }); fireEvent.keyDown(input, { key: "ArrowDown" }); fireEvent.keyDown(input, { key: "Enter" });
-    expect(screen.queryByRole("listbox")).toBeNull(); expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("@拆解报告"); expect(input.value).toBe("");
+    fireEvent.keyDown(input, { key: "ArrowUp" }); expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input, { key: "ArrowDown" }); fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.queryByRole("listbox")).toBeNull(); expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("拆解报告"); expect(input.value).toBe("");
     fireEvent.change(input, { target: { value: "@跨报告", selectionStart: 4 } }); fireEvent.keyDown(input, { key: "Tab" });
-    expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("@跨报告对比");
+    expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("跨报告对比");
     fireEvent.change(input, { target: { value: "@", selectionStart: 1 } }); fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull(); expect(input.value).toBe("@"); expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps a long reference title on one truncated line with the full text in title", async () => {
+    show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
+    act(() => reportSlot!.agent.onSelectSection!(sectionRef)); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    await flush();
+    fireEvent.click(screen.getAllByRole("option", { name: /@报告/ })[0]);
+    const chip = document.querySelector(".wb-agent-reference-chip") as HTMLElement;
+    expect(chip.getAttribute("title")).toBe("同名报告");
+    expect(chip.querySelector("span")?.textContent).toBe("同名报告");
+  });
+  it("keeps the picker open while an IME composition cancels with Escape", async () => {
+    show(); await ready(); const input = composer();
+    fireEvent.change(input, { target: { value: "@检", selectionStart: 2 } }); await flush();
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+  it("keeps a literal @ handle that matched no option", async () => {
+    show(); await ready(); const input = composer();
+    fireEvent.change(input, { target: { value: "解释 @torch.compile", selectionStart: 17 } }); await flush();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("解释 @torch.compile");
+    fireEvent.blur(input);
+    expect(input.value).toBe("解释 @torch.compile");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("解释 @torch.compile");
+  });
+  it("only picks a skill on plain Enter without sending", async () => {
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "@检索笔", selectionStart: 4 } }); await flush();
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    expect(document.querySelector('[data-kind="skill"]')?.textContent).toContain("检索笔记");
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("sends the draft verbatim when the picker is still open", async () => {
+    show(); await ready(); const input = composer();
+    fireEvent.change(input, { target: { value: "解释这份报告 @检索笔", selectionStart: 11 } }); await flush();
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("解释这份报告 @检索笔");
+    expect(document.querySelector('[data-kind="skill"]')).toBeNull();
+  });
+  it("sends a bare @ token instead of dropping it", async () => {
+    show(); await ready(); const input = composer();
+    fireEvent.change(input, { target: { value: "@深度研究", selectionStart: 5 } }); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("@深度研究");
+  });
+  it("sends on Ctrl+Enter instead of picking a skill", async () => {
+    show(); await ready(); const input = composer();
+    fireEvent.change(input, { target: { value: "帮我查笔记 @检索笔", selectionStart: 10 } }); await flush();
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(turnPosts()).toHaveLength(1));
+    expect(JSON.parse(String(turnPosts()[0][1]?.body)).message).toBe("帮我查笔记 @检索笔");
+    expect(document.querySelector('[data-kind="skill"]')).toBeNull();
+  });
+  it("dismisses the skill picker on an outside click or a second @ click without selecting", async () => {
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(screen.getByRole("listbox", { name: "技能与引用" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" }));
+    expect(screen.queryByRole("listbox")).toBeNull(); expect(turnPosts()).toHaveLength(0);
+  });
+  it("moves the selected skill into the composer footer as a capsule", async () => {
+    show(); await ready();
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    const pill = document.querySelector('[data-kind="skill"]') as HTMLElement;
+    expect(pill.className).toContain("wb-agent-skill-pill"); expect(pill.textContent).toContain("深度研究");
+    expect(pill.closest(".wb-agent-composer-controls")).toBeTruthy();
+    expect(document.querySelector(".wb-agent-reference-bar")?.textContent).not.toContain("深度研究");
   });
   it.each([["@拆解报告", "decompose_report"], ["@跨报告对比", "compare_reports"], ["@检索笔记", "note_lookup"]] as const)("sends %s with the exact report/section coordinates", async (label, tool) => {
     show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
