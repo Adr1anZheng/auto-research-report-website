@@ -1,4 +1,5 @@
 import type { AclGraphProblem } from "./aclgraph-analysis";
+import { autoTuneBench, forgeKernel, houmao, justGoal, kernelOpt, metaInfer } from "./rsi-kernel-research";
 
 const alphaPdf = "https://arxiv.org/pdf/2506.13131v1";
 const foundryProceedings = "https://proceedings.mlr.press/v306/wiedemann26a.html";
@@ -32,10 +33,12 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
     priorityBadge: "算子搜索",
     gap: {
       background: "拿到一个 PyTorch 参考实现或已经可用的设备内核后，工程师要在分块、融合、并行划分和访存顺序中找组合。一次生成可以写出可运行代码，但单个测速结果通常不足以判断下一步该换算法、减少搬运还是调参数。盲目试错会耗尽编译时间和设备预算。",
-      existingLimitations: "AlphaEvolve 继承已评估的程序，KernelFoundry 保留不同执行特征的候选，CUDA Agent 将执行反馈用于策略训练，KernelSeek 则用问题引导深度剖析。它们所用的种子代码、工具权限、验证次数和人工参与程度不同，性能倍数需要在原实验条件下理解。",
+      existingLimitations: "KernelFoundry 保留不同执行特征的候选，CUDA Agent 将执行反馈用于训练，KernelSeek 用问题引导剖析。ForgeKernel 将验收通过的内核当作下一轮参考，JustGoal 则检验通用 Agent 在单形状与全形状任务的差异。起点、工具和预算会改变结果。",
       researchOpportunity: "选同一批真实热点，固定参考实现、设备、候选验证预算和数据可见性，对比独立采样、同一候选反复改进和保留多条实现路线。分别测首次正确耗时、超越调优基线的比例和最终留出形状收益，并对照 profiler 是否帮助减少无效试验。",
     },
     papers: [
+      forgeKernel,
+      justGoal,
       {
         id: "alphaevolve",
         kind: "paper",
@@ -184,6 +187,7 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
           { refId: "KSQ2", section: "§4 表 1 与附录 F", quoteExcerpt: "原文转述。Blackwell 的正确性分母是可运行场景，性能比较分母是共同覆盖场景。", metrics: ["B200 154/154 正确，124 个对照场景", "相对 FA4 1.46×，相对最快可用参考 1.07×"], sourceUrl: kernelSeekPdf },
         ],
       },
+      houmao,
     ],
     prs: [],
   },
@@ -196,7 +200,7 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
     priorityBadge: "独立评测",
     gap: {
       background: "Agent 反复收到编译、数值和速度分数，容易找到只适合已测形状的版本。若计时漏掉布局转换，正确性只查单个输入，或基线是未经优化的 PyTorch 实现，排行榜收益可能无法重现到目标引擎的实际请求中。",
-      existingLimitations: "robust-kbench 用多输入与软审查配合设备验证；SOL-ExecBench 给出设备性能下界与受控计时；Atrex-Bench 按生产阶段衡量热点，另查实际执行的内核。实际负载覆盖研究表明，可替换部分占关键路径的比例决定了上层收益的空间。",
+      existingLimitations: "robust-kbench 用多输入与审查配合设备验证。SOL-ExecBench 给出设备性能下界与受控计时，Atrex-Bench 用生产形状查实际执行。AutoTuneBench 冻结测量协议并比较基线。建立局部收益到服务性能的联系，还需要分解实际关键路径。",
       researchOpportunity: "用不可被候选修改的验证入口，冻结形状分布、精度和完整输出合同。对留出输入、非整齐形状及不同布局做差分测试，同时记录目标内核执行、拷贝和同步时间。以设备原生优化库为主要对照，在实际负载上复验并公开失败和回退样本。",
     },
     papers: [
@@ -348,6 +352,7 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
           { refId: "WR1", section: "评测与可触达时间分析", quoteExcerpt: "原文转述。作者把可加速的 isolated 测试与真实模型中相应算子的时间占比配对分析。", metrics: ["22/56 个复核题确认加速，中位 1.235×", "七个工作负载可触达比例 8.9–58.2%"], sourceUrl: reachPdf },
         ],
       },
+      autoTuneBench,
     ],
     prs: [],
   },
@@ -360,11 +365,12 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
     priorityBadge: "引擎集成",
     gap: {
       background: "当候选要接回实际引擎时，维护者需要对齐调用签名、张量布局、KV 或递归状态和 CUDA Graph 要求，还要处理未覆盖形状。独立内核节省的时间，可能被一次额外拷贝或同步抵消。",
-      existingLimitations: "FlashInfer-Bench 用 Trace 与 apply() 将已验收实现接入可替换调用点。Kernel-Smith 的合入案例同时提供算子和服务对照。GDN 竞赛报告说明同一候选在本地、计分环境与实际服务下使用的指标和基线各有条件。",
+      existingLimitations: "FlashInfer-Bench 用 Trace 与 apply() 将已验收实现接入可替换调用点。KernelOPT 回接完整模型并按组装路径验收。Kernel-Smith 的合入案例同时提供算子和真实服务对照，三者的评测尺度分别覆盖内核、模型与服务。",
       researchOpportunity: "保留当前后端与候选的明确分派条件，用自然到达的长短请求重放。逐项验证图捕获和重放、缓存更新、未覆盖形状回退，以及每类请求的延迟、Goodput 与失败数，并检查下一次热切换还能复现收益。",
       keyTakeaway: "Kernel-Smith 的 SGLang 案例微基准为 4.78×，24 个服务测点的延迟变化从回退 0.35% 到改善 1.75%。服务验收需要检查优先优化的路径在真实请求中占多少时间。",
     },
     papers: [
+      kernelOpt,
       {
         id: "flashinfer-bench",
         kind: "paper",
@@ -574,10 +580,11 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
     priorityBadge: "异构后端",
     gap: {
       background: "算子换设备时，线程分组、片上内存、搬运队列和可用矩阵指令都可能改变。对于昇腾，主机侧 tiling 和设备核要共同遵守资源和布局约束。直接搬用另一后端的最佳实现可能编译失败、数值不符或更慢。",
-      existingLimitations: "KernelEvolve 在 NVIDIA、AMD 与 MTIA 上为推荐模型分别搜索。GEAK 用 ROCm 实测优化 GPU 内核并在 SGLang 复验。AscendOptimizer 从已有正确实现提炼经验并重搜 tiling，EvoKernel 则同时解决缺少可运行初稿和持续改进的问题。",
+      existingLimitations: "KernelEvolve 在 NVIDIA、AMD 与 MTIA 上分别搜索，GEAK 用 ROCm 实测并在 SGLang 复验，AscendOptimizer 与 EvoKernel 展示昇腾的原生路径。ForgeKernel 记录可复用的硬件机制，MetaInfer 把设备能力保护和算子分派纳入模型整体迁移。",
       researchOpportunity: "迁移前冻结同一算子的精度、布局和状态契约。对比仅继承语义与日志、继承优化策略和直接移植源码三种起点，分别记录目标设备编译通过率、首个正确候选耗时和超越本地强基线的形状比例。",
     },
     papers: [
+      metaInfer,
       {
         id: "kernelevolve",
         kind: "paper",

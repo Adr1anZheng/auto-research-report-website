@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, RotateCcw } from "lucide-react";
 import { Link } from "react-router-dom";
-import { rsiAnalysisPath, rsinferRepository, rsinferSource } from "./rsi-analysis";
+import { rsiAnalysisPath, rsiResearchCutoff, rsinferRepository, rsinferSource } from "./rsi-analysis";
 import "./rsi-guide.css";
 
 const cycle = [
@@ -21,25 +21,25 @@ const kernelReading = [
     problem: "kernel-search",
     label: "用反馈继续搜索",
     detail: "每轮保存可执行实现，记录编译、数值和设备计时，再选择该调参数、改访存还是换计算方法。",
-    works: [["AlphaEvolve", "alphaevolve"], ["KernelFoundry", "kernelfoundry"], ["CUDA Agent", "cuda-agent"], ["KernelSeek", "kernelseek"]],
+    works: [["ForgeKernel", "forgekernel"], ["JustGoal", "justgoal"], ["KernelFoundry", "kernelfoundry"], ["CUDA Agent", "cuda-agent"], ["KernelSeek", "kernelseek"], ["Houmao", "houmao"]],
   },
   {
     problem: "kernel-evaluation",
     label: "验证真实工作与收益",
     detail: "复测未见过的形状和布局，确认实际执行的是候选内核，再对照设备能力和生产后端。",
-    works: [["robust-kbench", "robust-kbench"], ["SOL-ExecBench", "sol-execbench"], ["Atrex-Bench / AKA", "atrex"]],
+    works: [["robust-kbench", "robust-kbench"], ["SOL-ExecBench", "sol-execbench"], ["Atrex-Bench / AKA", "atrex"], ["AutoTuneBench", "autotunebench"]],
   },
   {
     problem: "kernel-integration",
     label: "接回引擎做服务对照",
     detail: "给形状与精度设置分派条件，检查状态和执行图，并测不同并发下的请求性能。",
-    works: [["FlashInfer-Bench", "flashinfer-bench"], ["Kernel-Smith", "kernel-smith"], ["Gated DeltaNet", "gdn-blackwell"]],
+    works: [["KernelOPT", "kernelopt"], ["FlashInfer-Bench", "flashinfer-bench"], ["Kernel-Smith", "kernel-smith"], ["Gated DeltaNet", "gdn-blackwell"]],
   },
   {
     problem: "kernel-portability",
     label: "到目标设备复用经验",
     detail: "保留计算合同和失败记录，在新设备实测分块、搬运与并行策略。昇腾还要联调 host tiling 和设备核。",
-    works: [["KernelEvolve", "kernelevolve"], ["GEAK", "geak"], ["AscendOptimizer", "ascendoptimizer"], ["EvoKernel", "evokernel"]],
+    works: [["MetaInfer", "metainfer"], ["KernelEvolve", "kernelevolve"], ["GEAK", "geak"], ["AscendOptimizer", "ascendoptimizer"], ["EvoKernel", "evokernel"]],
   },
 ] as const;
 
@@ -59,6 +59,43 @@ export default function RsiGuide() {
         <div className="rsi-loop-return"><RotateCcw size={16} aria-hidden="true" /> 带着新基线和试验记录，重新定位当前瓶颈</div>
         <figcaption>例如，更快的 Decode 算子可能让 CPU 调度成为耗时最大的环节。下一轮需要重新测量请求的关键路径。</figcaption>
       </figure>
+    </section>
+
+    <section className="rsi-guide-section" aria-labelledby="rsi-engine-research-heading">
+      <h2 id="rsi-engine-research-heading">怎样让 Agent 改动整条推理路径</h2>
+      <p>同一次优化可能涉及算子、缓存、调度和通信。研究者有的让 Agent 改一个已经可运行的目标引擎，有的让它设计专用引擎，也有工作把模型相关改动封装在通用框架内。</p>
+      <div className="rsi-notes rsi-kernel-reading">
+        <div>
+          <h3><Link to={rsiAnalysisPath("inheritance", "enginetailor")}>EngineTailor <ArrowUpRight size={15} aria-hidden="true" /></Link></h3>
+          <p>每个模型、设备和负载有一个带完整执行与验证路径的最小引擎。已验收的方案可迁移到新目标。论文中，Qwen3-4B/SM100 在并发 16 重新验收一个图边界实现，吞吐从 3,078.6 到 4,654.8 tok/s。</p>
+        </div>
+        <div>
+          <h3><Link to={rsiAnalysisPath("engine-architecture")}>生成专用引擎与发展通用框架 <ArrowUpRight size={15} aria-hidden="true" /></Link></h3>
+          <p>VibeServe 迭代系统设计与实现。WeaveLayer 保留通用运行器与人工架构决策。RoofLang 用分析模型先估算新架构的效果。</p>
+          <ul aria-label="引擎架构代表工作">
+            <li><Link to={rsiAnalysisPath("engine-architecture", "vibeserve")}>VibeServe</Link></li>
+            <li><Link to={rsiAnalysisPath("engine-architecture", "weavelayer")}>WeaveLayer</Link></li>
+            <li><Link to={rsiAnalysisPath("engine-architecture", "rooflang")}>RoofLang</Link></li>
+          </ul>
+        </div>
+        <div>
+          <h3><Link to={rsiAnalysisPath("optimization-budget")}>缩短达到目标的时间 <ArrowUpRight size={15} aria-hidden="true" /></Link></h3>
+          <p>A2Optimizer 在 CPU 仿真中筛选候选，再由真机确认。Arbor 比较如何分配搜索预算，Simthesizer 用真实运行核对新仿真组件。</p>
+          <ul aria-label="搜索与试验成本代表工作">
+            <li><Link to={rsiAnalysisPath("optimization-budget", "a2optimizer")}>A2Optimizer</Link></li>
+            <li><Link to={rsiAnalysisPath("optimization-budget", "arbor")}>Arbor</Link></li>
+            <li><Link to={rsiAnalysisPath("optimization-budget", "simthesizer")}>Simthesizer</Link></li>
+          </ul>
+        </div>
+        <div>
+          <h3><Link to={rsiAnalysisPath("acceptance")}>独立验证真实服务 <ArrowUpRight size={15} aria-hidden="true" /></Link></h3>
+          <p>SWE-Serve 对同一批补丁加上真实服务测试，观察验收通过率。Humanity’s Last System 按留出流量测试从零构建的引擎，并在新容器里核对输出与服务性能。</p>
+          <ul aria-label="整引擎验收代表工作">
+            <li><Link to={rsiAnalysisPath("acceptance", "swe-serve")}>SWE-Serve</Link></li>
+            <li><a href="https://syfi.cs.washington.edu/blog/2026-11-20-introducing-hls/" target="_blank" rel="noreferrer">Humanity’s Last System ↗</a></li>
+          </ul>
+        </div>
+      </div>
     </section>
 
     <section className="rsi-guide-section" aria-labelledby="rsi-kernels-heading">
@@ -85,7 +122,7 @@ export default function RsiGuide() {
 
     <section className="rsi-guide-section" aria-labelledby="rsi-rsinfer-heading">
       <h2 id="rsi-rsinfer-heading">RSInfer 如何在引擎运行时换代码</h2>
-      <p>RSInfer 将调度、模型层和算子封装在可重载的逻辑单元里，权重、KV 池及 NCCL 通信组由更长寿命的状态单元持有。微内核依据接口和依赖生成变更计划，从而在支持的变更中复用已有进程与设备状态。<a href={rsinferRepository} target="_blank" rel="noreferrer">RSInfer 项目 ↗</a></p>
+      <p>RSInfer 将调度、模型层和算子封装在可重载的逻辑单元里，权重、KV 池及 NCCL 通信组由更长寿命的状态单元持有。微内核依据接口和依赖生成变更计划，从而在支持的变更中复用已有进程与设备状态。 <a href={rsinferRepository} target="_blank" rel="noreferrer">RSInfer 项目 ↗</a> · <Link to={rsiAnalysisPath("live-state", "rsinfer-paper")}>RSInfer 技术报告解读 <ArrowUpRight size={14} aria-hidden="true" /></Link></p>
       <figure className="rsi-figure">
         <div className="rsi-architecture">
           <div className="rsi-core">
@@ -123,7 +160,7 @@ export default function RsiGuide() {
         </ul>
         <figcaption>项目实测，1×SM100，Qwen3.8-27B BF16，TP1，空闲引擎，权重文件已在页缓存。FCFS 对应 A1，每组 5 次取中位数。相同报告中，从磁盘换权重三组约 24.8–26.6 秒。 <a href={`${rsinferSource}/doc/evaluations/reload-time-vs-vllm-sglang.md`} target="_blank" rel="noreferrer">原始测试口径与干扰记录 ↗</a></figcaption>
       </figure>
-      <p>在 DeepSeek-V4.1-Flash-1017 的 4×SM100 会话里，项目报告 6 小时内执行 95 次热更新、0 次重启，代码热重载中位耗时 5.18 秒。项目另报 AgentX 256K 盲测轨迹中，输出吞吐在所测并发区间比原版 DeepInfer 高 19.0–31.8%。这两组数据分别衡量更新耗时和更新后的服务。<a href={`${rsinferSource}/README_zh.md#实测亮点`} target="_blank" rel="noreferrer">RSInfer 实测与复现入口 ↗</a></p>
+      <p>RSInfer 技术报告的 4×SM100 DeepSeek-V4.1-Flash 试验在约 4.2 小时内记录 95 次变更，初次启动后没有重启。需要重录 16 个 CUDA Graph 桶的更新中位耗时 5.18 秒。在 256K AgentX 留出轨迹上，相对启用前缀缓存的 DeepInfer，输出吞吐提高 19.0–31.8%。 <Link to={rsiAnalysisPath("live-state", "rsinfer-paper")}>查看报告及试验条件 <ArrowUpRight size={14} aria-hidden="true" /></Link></p>
     </section>
 
     <section className="rsi-guide-section" aria-labelledby="rsi-seis-heading">
@@ -154,6 +191,10 @@ export default function RsiGuide() {
         <li><Check size={17} aria-hidden="true" /><span><strong>复现条件</strong>。保留版本、模型、设备、精度、并发、缓存状态和计时口径，换环境重新验证。</span></li>
       </ul>
       <p><a href={`${rsinferSource}/README.md#starting-your-own-rsi-branch`} target="_blank" rel="noreferrer">RSInfer 晋级流程 ↗</a> · <Link to={rsiAnalysisPath("acceptance", "distserve")}>DistServe 的服务指标 <ArrowUpRight size={14} aria-hidden="true" /></Link></p>
+    </section>
+    <section className="rsi-guide-section" aria-labelledby="rsi-coverage-heading">
+      <h2 id="rsi-coverage-heading">检索范围</h2>
+      <p>截至 <time dateTime={rsiResearchCutoff}>{rsiResearchCutoff}</time>，按推理系统自进化、Agent 算子生成与演化、端到端验收、异构迁移和真机试验成本检索 arXiv，再沿论文引用核对会议记录、作者项目与合入记录。证据卡注明来源版本，按试验给出基线、设备和测量条件。</p>
     </section>
     <Link className="rsi-next" to={rsiAnalysisPath()}>进入专题剖析 <ArrowRight size={18} aria-hidden="true" /></Link>
   </article>;

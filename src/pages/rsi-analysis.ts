@@ -1,11 +1,14 @@
-import { getAclGraphAnalysisStats, type AclGraphProblem } from "./aclgraph-analysis";
+import { getAclGraphAnalysisStats, getAclGraphRepositoryCounts, type AclGraphProblem } from "./aclgraph-analysis";
 import { rsiKernelProblems } from "./rsi-kernel-analysis";
+import { rsiSystemProblems, sweServe } from "./rsi-system-analysis";
 
 export const rsiPath = "/topics/rsi";
+export const rsiResearchCutoff = "2026-12-07";
 export const rsinferRepository = "https://github.com/open-agent-infra/RSInfer";
 const rsinferSnapshot = "fd37e72101adf871a2f284c20a73c6be84e196ba";
 export const rsinferSource = `${rsinferRepository}/blob/${rsinferSnapshot}`;
 const seisPdf = "https://arxiv.org/pdf/2610.04646v1";
+const rsinferPdf = "https://arxiv.org/pdf/2612.05815v1";
 const herschelPdf = "https://arxiv.org/pdf/2609.40247v1";
 const engineTailorPdf = "https://arxiv.org/pdf/2611.37129v1";
 const engramPdf = "https://arxiv.org/pdf/2603.21321v1";
@@ -123,7 +126,46 @@ export const rsiProblems: readonly AclGraphProblem[] = [
       existingLimitations: "RSInfer 用微内核管理逻辑单元和长寿命状态单元，按依赖推导重载、重录图、排空或更大范围的动作。其 EPLB 修复把专家位置与权重共同保留。Mooncake PR 展示部分逻辑重载后可恢复缓存，适用条件取决于权重身份、布局和存储路径。",
       researchOpportunity: "对独立变更和组合变更分别记录状态世代、布局和内容校验。用 A → B → 撤回 A → 冷启 A 的对照，在冷、热两种缓存状态中核对输出、实际前缀命中、图重录和停顿时间，定位哪些兼容性可以在变更前检查。",
     },
-    papers: [],
+    papers: [
+      {
+        id: "rsinfer-paper",
+        kind: "paper",
+        paperId: "arxiv:2612.05815",
+        arxivId: "2612.05815v1",
+        title: "RSInfer: Re-architecting LLM Serving Engines for Fast, Safe, and Accountable Self-Improvement",
+        authors: ["Tianyuan Wu", "Wei Gao", "Ruibo Fan", "Chaokun Chang", "Hanfeng Lu", "Yuechen Tao", "Yinghao Yu", "Wei Wang"],
+        url: rsinferPdf,
+        venueOrYear: "2026",
+        venueName: "",
+        venueTier: "preprint",
+        publicationStatus: "preprint",
+        readDepth: "fulltext",
+        summaryLine: "报告把在线修改开销、故障与回滚、冷启复验和留出服务负载分别量化，覆盖三套模型配置。",
+        problem: {
+          scenario: "Agent 在已启动的推理服务上连续试验调度、缓存和算子时，权重、通信组和执行图需要跨轮保持或重建。",
+          existingGap: "重启会重复加载与预热。绕过依赖直接替换又可能执行旧图、使多卡运行到不同版本，或让残留状态掩盖初始化故障。",
+          impact: "试验成本和错判会降低单位真机时间能够验收的优化量。",
+        },
+        method: {
+          keyIdea: "核心控制单元生命周期。逻辑单元借助声明的依赖使用持久状态，事务按 GPU 绑定方式和状态身份生成计划，异步冷启复核可晋级版本。",
+          designPoints: [
+            { title: "按实际 GPU 绑定规划动作", challengeAddressed: "只重建受到变更影响的资源", mechanism: "区分实时读、绑定地址和固化值的依赖，选择逻辑重载、排空、重捕获图或更高一级的动作。多卡按同一运行世代提交。" },
+            { title: "用状态身份约束回退与晋级", challengeAddressed: "捕获热态中被掩盖的错误", mechanism: "记录版本及状态身份，回退时按依赖处理 GPU 对象和缓存，在新实例中验证可晋级版本。" },
+          ],
+        },
+        effectsAndLimits: {
+          performanceSummary: "作者报告单卡代码及配置更新为 1.00–2.22 秒。4×SM100 的 DeepSeek-V4.1-Flash 实验记录 95 次变更，4 卡重录 16 个 CUDA Graph 桶的中位耗时为 5.18 秒。独立 256K AgentX 留出流量比启用前缀缓存的 DeepInfer 获得 +19.0% 至 +31.8% 输出吞吐。",
+          experimentalConditions: "报告 §6 跨三个模型及 1–4 GPU。95 次记录来自约 4.2 小时的 DS4.1 实验，初次启动后零重启。留出轨迹排除了 85 个调优会话，并报告对照中 256/256 的贪心输出核验。",
+          limitations: "更新耗时取决于动作级别和状态绑定，换权重与改代码须分别测量。安全结论覆盖有界 TLA+ 模型、故障注入、回放及报告中的 GPU 运行条件。",
+          engineeringApplicability: "可将运行中试验、受保护的跨 rank 提交和独立冷启复核连接起来，并分别记录更新时延与服务收益。",
+        },
+        evidenceRefs: [
+          { refId: "RI1", section: "§6.2 图 8、256K 留出轨迹", quoteExcerpt: "报告转述。新引擎在未参与调优的 AgentX 轨迹检验吞吐及输出，另测异步 AKA 找到的 Prefill 候选。", metrics: ["256K 留出，吞吐 +19.0%–31.8%", "贪心输出 256/256 一致"], sourceUrl: `${rsinferPdf}#page=16` },
+          { refId: "RI2", section: "§6.3–6.4、图 10 与表 3", quoteExcerpt: "报告转述。Qwen3.8 运行中拦下 12 个有静默误差的候选内核，冷启另发现一个被预填缓冲区掩盖的故障。", metrics: ["4×SM100，重捕获中位 5.18 秒", "所记载冷启故障的图回放 0/355 通过"], sourceUrl: `${rsinferPdf}#page=18` },
+          { refId: "RI3", section: "RSInfer 项目源代码", quoteExcerpt: "项目仓库提供单元架构、更新规格、试验和复现入口。", metrics: [], sourceUrl: rsinferRepository },
+        ],
+      },
+    ],
     prs: [
       {
         id: "rsinfer-5",
@@ -234,10 +276,11 @@ export const rsiProblems: readonly AclGraphProblem[] = [
     priorityBadge: "独立对照",
     gap: {
       background: "当 Agent 反复使用固定输出长度或少量单请求来选择候选时，忽略 EOS、改变有效计算范围，或让某类用户多排队，都可能换来更好的分数。受影响的是实际请求的输出语义、首个 token 等待与持续生成速度。",
-      existingLimitations: "SEIS 通过生成任务、自然结束检查和代码审计补上了已发现的评测盲区。DistServe 将 TTFT、TPOT 与服务目标及 Goodput 关联。SGLang 的开放 PR 说明贪心 token 一致时，换批大小仍可能改变 logprobs。每项验证覆盖一类行为。",
+      existingLimitations: "SEIS 以生成任务和代码审计发现遗漏。EngineTailor 的受保护验收覆盖目标内的端到端路径，SWE-Serve 量化了服务测试对补丁的筛选。DistServe 将 TTFT、TPOT 与 Goodput 关联。各项验证分别覆盖不同的输出、状态和服务行为。",
       researchOpportunity: "将验收放到候选修改范围外，固定 workload 和计时窗口，交替复测基线与候选。校验 EOS、不同批形状下的数值、相同问题的语义正确数与差值，再比较 Goodput 及长短请求各自的 P95 TTFT、P95 TPOT 和达标率。",
     },
     papers: [
+      sweServe,
       {
         id: "distserve",
         kind: "paper",
@@ -371,28 +414,31 @@ export const rsiProblems: readonly AclGraphProblem[] = [
         venueTier: "peer_reviewed",
         publicationStatus: "accepted",
         readDepth: "fulltext",
-        summaryLine: "为模型、设备和负载提供最小完整引擎，跨目标复用可运行实现，并在目的端重新验收。",
+        summaryLine: "为模型、设备和负载提供最小完整引擎。受保护的独立验收约束多轮改动，迁移到新目标时重新验证。",
         problem: {
           scenario: "Agent 在大型引擎里优化某一模型及设备时，需要看清执行路径与测试接口。跨目标复用还要处理精度、硬件与负载差异。",
           existingGap: "只检索可编辑的代码片段，难以推导实现对整条目标执行路径的影响。原环境的通过记录也无法直接推及新目标。",
           impact: "优化任务容易停在局部修改，或把原条件下成立的结果误当作可直接部署的收益。",
         },
         method: {
-          keyIdea: "每个目标维护最小但完整的引擎和独立验收入口，跨目标共享的是可运行候选及适用条件。",
+          keyIdea: "每个模型、设备和负载组合从冻结的最小完整引擎出发，保留执行、状态、剖析与端到端验证入口。可运行实现连同适用条件跨目标传播。",
           designPoints: [
-            { title: "按目标约束搜索空间", challengeAddressed: "清楚界定待优化运行路径", mechanism: "Manager 根据测量瓶颈分派有界任务给新 Worker。受保护的验收逻辑核验正确性，并对照该目标的性能要求。" },
-            { title: "实现随适用条件迁移", challengeAddressed: "复用版本时保留来由和边界", mechanism: "记录验证过的代码、条件与结果。共享固定执行图边界等实现，并在接收目标的数据和门槛下重新确认。" },
+            { title: "按目标约束搜索空间", challengeAddressed: "让优化任务沿实测瓶颈推进", mechanism: "Manager 根据剖析结果选择任务，给新 Worker 指定允许修改的路径、预算和验收条件。各目标预先注册引擎、工作负载与对照。" },
+            { title: "受保护的独立验证", challengeAddressed: "同时发现输出偏差和服务集成回退", mechanism: "独立重放候选，再按目标的精度和端到端要求决定是否进入引擎。报告用已知损坏实现校准 Qwen 逐位置的 teacher-forced 验收。" },
+            { title: "实现随适用条件迁移", challengeAddressed: "复用版本时保留来由和边界", mechanism: "共享通过的可运行实现、依赖和验证记录。固定图边界、GQA 等方案由接收目标独立复测，失败原因同样归档。" },
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "作者报告固定执行图边界在 Qwen3-4B/SM100 的并发 16 工作负载复核后，吞吐从 3,078.6 到 4,654.8 tok/s，+51.2%。",
-          experimentalConditions: "七个目标包括自回归 LLM、VLA 和交互式世界模型。引用数字来自 Qwen3-4B、SM100、c16 的目标内前后对照。",
-          limitations: "比较依据目标专属引擎和对应验收范围。复用成功取决于接收目标的兼容条件，论文也记录失败迁移。",
+          performanceSummary: "Qwen3-4B/SM100 的固定图边界在 c16 重新验收后，吞吐从 3,078.6 到 4,654.8 tok/s（+51.2%）。另一组 BF16 试验先将单请求生成延迟对齐到不慢于 SGLang，之后 EngineTailor 的 64/128/256 输入 token Prefill 相对自身上轮加速 3.10–4.05×。SGLang 的五次直接尝试均未进入默认路径。",
+          experimentalConditions: "七个预注册目标覆盖 LLM、VLA 与交互式世界模型，其中四个面向边缘设备。Qwen3-4B/SM100 启动后的引擎修改由 Agent 完成，Wall-OSS/Thor 由人设定试验后交给 Agent，其他五个目标含人工协助。",
+          limitations: "同目标的 c16 迁移、短 Prefill 改写和跨引擎对照各有基线。Llama-3.1-8B/SM100 的 c16 端点仍比 SGLang 低 16.9%。论文中的验收覆盖注册工作负载，VLA 核验包含单个动作块。",
           engineeringApplicability: "可用于同类硬件、模型或负载间的候选复用。每次移植应绑定新的模型、设备、负载与正确性准则。",
         },
         evidenceRefs: [
-          { refId: "T1", section: "§3–4 最小完整引擎与受保护验收", quoteExcerpt: "原文转述。目标内的发布决定由独立验收支配，跨目标共享可运行候选和观察到的条件。", metrics: [], sourceUrl: engineTailorPdf },
-          { refId: "T2", section: "§4.4 Conditional reuse", quoteExcerpt: "原文转述。固定图边界在新的 Qwen 工作负载上重新验收后获得收益，迁移效果来自目的端实验。", metrics: ["Qwen3-4B / SM100 / 并发 16", "3,078.6 → 4,654.8 tok/s（+51.2%）"], sourceUrl: `${engineTailorPdf}#page=7` },
+          { refId: "T1", section: "§3.3 与 §4.1，任务、验收和人工参与", quoteExcerpt: "原文转述。按目标冻结可运行起点，由 Manager 分配任务，再为 Worker 的结果独立执行验收。", metrics: ["7 个预注册目标，3 种运行方式"], sourceUrl: "https://arxiv.org/html/2611.37129v1#S3.SS3" },
+          { refId: "T2", section: "§4.2–4.3、表 3–4，目标与基线对照", quoteExcerpt: "原文转述。匹配单请求生成性能后统计后续 Prefill 试验收益。此前达到匹配性能所用预算单列。", metrics: ["5 次直接 SGLang 尝试均未被接受", "64/128/256 输入 token Prefill 3.10–4.05×"], sourceUrl: "https://arxiv.org/html/2611.37129v1#S4.SS2" },
+          { refId: "T3", section: "§4.4、图 3–4，完整性检查、验收准则与条件复用", quoteExcerpt: "原文转述。独立算子提速可能无法捕获到图里，逐位置校验可检出已知损坏实现。固定图边界在新的 Qwen 负载重新验收。", metrics: ["Qwen3-4B / SM100 / 并发 16", "3,078.6 → 4,654.8 tok/s（+51.2%）"], sourceUrl: "https://arxiv.org/html/2611.37129v1#S4.SS4" },
+          { refId: "T4", section: "作者公开的目标引擎与复现代码", quoteExcerpt: "仓库提供各目标运行入口、配置和对应结果。", metrics: [], sourceUrl: "https://github.com/qhy991/EngineTailor" },
         ],
       },
       {
@@ -437,15 +483,11 @@ export const rsiProblems: readonly AclGraphProblem[] = [
     prs: [],
   },
   ...rsiKernelProblems,
+  ...rsiSystemProblems,
 ];
 
 export const rsiStats = getAclGraphAnalysisStats(rsiProblems);
-export const rsiRepositoryCounts: Readonly<Record<string, number>> = rsiProblems
-  .flatMap(problem => problem.prs)
-  .reduce<Record<string, number>>((counts, card) => {
-    counts[card.repository] = (counts[card.repository] ?? 0) + 1;
-    return counts;
-  }, {});
+export const rsiRepositoryCounts: Readonly<Record<string, number>> = getAclGraphRepositoryCounts(rsiProblems);
 
 export function rsiAnalysisPath(problem?: string, card?: string): string {
   const query = new URLSearchParams({ view: "analysis" });

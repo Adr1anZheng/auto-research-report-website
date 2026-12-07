@@ -67,4 +67,43 @@ describe("RSI technical topic", () => {
     expect(kernelPr).toContain("4.78×");
     expect(kernelPr).toContain("1.75%");
   });
+
+  it("makes EngineTailor reachable from the guide and the kernel search problem", () => {
+    const guide = renderRoute(rsiPath);
+    const kernels = renderRoute(rsiAnalysisPath("kernel-search"));
+    for (const html of [guide, kernels]) {
+      expect(html).toContain("problem=inheritance&amp;card=enginetailor");
+    }
+    const engineTailor = renderRoute(rsiAnalysisPath("inheritance", "enginetailor"));
+    expect(engineTailor).toContain('role="dialog"');
+    expect(engineTailor).toContain("https://arxiv.org/pdf/2611.37129v1");
+    expect(engineTailor).toContain("https://github.com/qhy991/EngineTailor");
+    expect(engineTailor).toContain("3,078.6 → 4,654.8");
+  });
+
+  it("links the new research from the guide to the matching analysis cards", () => {
+    const guide = renderRoute(rsiPath);
+    expect(guide).toContain('dateTime="2026-12-07"');
+    for (const [problem, card, arxiv] of [
+      ["live-state", "rsinfer-paper", "2612.05815v1"],
+      ["acceptance", "swe-serve", "2609.26777v1"],
+      ["kernel-search", "forgekernel", "2611.04998v1"],
+      ["kernel-search", "justgoal", "2610.36434v1"],
+      ["kernel-search", "houmao", "2608.14560v1"],
+      ["kernel-evaluation", "autotunebench", "2609.18123v1"],
+      ["kernel-integration", "kernelopt", "2609.30059v3"],
+      ["kernel-portability", "metainfer", "2607.12875v3"],
+      ["engine-architecture", "vibeserve", "2605.06068v3"],
+      ["engine-architecture", "weavelayer", "2612.03253v1"],
+      ["engine-architecture", "rooflang", "2609.12551v2"],
+      ["optimization-budget", "a2optimizer", "2611.36831v1"],
+      ["optimization-budget", "arbor", "2606.12563v2"],
+      ["optimization-budget", "simthesizer", "2608.24650v2"],
+    ]) {
+      expect(guide).toContain(`problem=${problem}&amp;card=${card}`);
+      const work = renderRoute(rsiAnalysisPath(problem, card));
+      expect(work).toContain('role="dialog"');
+      expect(work).toContain(`href="https://arxiv.org/pdf/${arxiv}"`);
+    }
+  });
 });
