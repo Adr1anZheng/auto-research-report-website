@@ -38,6 +38,8 @@ function ProgressLinks({ id, papers, prs }: AclGraphProblem) {
     </li>)}
     {id === "multiturn-handoff" && <>
       <li><Link to={`${path}?view=analysis&problem=flexible-execution&card=paper-ampd`}>AMPD · 多轮增量的本地与远端路径</Link></li>
+      <li><Link to={`${path}?view=analysis&problem=flexible-execution&card=paper-taichi`}>TaiChi · 已进入生成阶段的请求迁移</Link></li>
+      <li><a href="https://arxiv.org/html/2612.07221v1#S3.SS3" target="_blank" rel="noreferrer">DepthPivot §3.3–3.5 · 派发时固定层切点，D 按步调整块大小</a></li>
       <li><a href="https://arxiv.org/html/2602.16603v1#S4" target="_blank" rel="noreferrer">FlowPrefill §4 · 同一 P 实例内的抢占与恢复</a></li>
     </>}
     {id === "failure-recovery" && <li>

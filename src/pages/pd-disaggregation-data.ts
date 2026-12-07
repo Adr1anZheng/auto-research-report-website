@@ -99,7 +99,7 @@ export const pdProblems: AclGraphProblem[] = [
     priorityBadge: "执行边界与可靠性",
     gap: {
       background: "多轮工具调用返回一段较长输入。持有会话历史 KV 的 D₀ 开始增量 Prefill，完成几个 chunk 后，新的解码流让 D₀ 变忙，或 D₁ 刚好腾出容量。此时还有输入要算，本轮尚未输出首 token。调度器可以留在 D₀、求助专用 P，或让 D₁ 续算。若 D₁ 代算后交回，D₀ 要能读取新 KV。若 D₁ 接管后续生成，还要给解码和下一轮会话留下空间。",
-      existingLimitations: "轮首选址的 AMPD 和 PPD 利用原 D 的历史命中，用生成干扰换取更少的往返。跨实例接力的 Libra、Cronus 和 FluidPD 已让两端依次计算同一段输入，分别在请求到达、派发前或 P 等待队列中选切点。执行中也已有调度先例，FlowPrefill 在原 P 抢占和恢复，TaiChi 与 STAR 可以移动已开始生成的请求。这些工作分别验证了切分、抢占和迁移。所核论文未给出增量 Prefill 已在 D₀ 执行后，依据新负载改派 D₁ 的端到端对照。",
+      existingLimitations: "轮首选址的 AMPD 和 PPD 利用原 D 的历史命中，节省往返。Libra、Cronus 和 FluidPD 已让两端接力算同一输入，分别在到达、派发前或 P 等待队列中确定 token 切点。DepthPivot 在派发时固定层切点，D 收到边界隐藏状态就能续算，前面各层的 KV 可在生成前到齐。若按 token 改派下一个 chunk，D₁ 在每层算注意力时就要读该层的历史 KV。执行中，FlowPrefill 能在原 P 抢占和恢复，TaiChi 与 STAR 能迁移已开始生成的请求。所核论文未给出增量 Prefill 已在 D₀ 执行后，依据新负载改派 D₁ 的端到端对照。",
       researchOpportunity: "在同一套 1P+2D 上重放短对话与长工具返回，让轮首策略和轮中策略同样能选 P、D₀、D₁，仅后者能在已完成的 chunk 边界重新决定。先估计交接免费时能挽回多少违约，再加入实际 KV 就绪时间。分别记录目标缺失字节、D₀/D₁ 原有流的 P99 ITL、当前会话首二 token 间隔和联合 SLO 达标吞吐。若实际轨迹多为单块增量，或负载在一轮内一直稳定，轮中决策的机会就很少。",
       keyTakeaway: "接手者要读到历史和本轮已完成的前缀。比较收益时统一算到首 token 已产生且后续 Decode 已就绪，并另测客户端看到首、次 token 的时间。",
     },

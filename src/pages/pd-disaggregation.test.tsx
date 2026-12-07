@@ -61,6 +61,7 @@ describe("PD disaggregation topic", () => {
     const html = renderTopic(target + "&card=paper-libra");
     expect(html).toContain('class="acl-modal-breadcrumb">问题 08 · 多轮增量 Prefill 的轮中交接');
     expect(html).toContain("https://www.usenix.org/conference/nsdi26/presentation/ruan-libra");
+    expect(html).toContain("https://arxiv.org/html/2612.07221v1#S3.SS3");
     expect(html).not.toContain("arxiv.org/abs/undefined");
   });
 

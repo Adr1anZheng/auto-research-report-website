@@ -44,10 +44,12 @@
 | 决策时机 | 代表工作 | 共同思路 | 已验证的边界 |
 | --- | --- | --- | --- |
 | 新一轮输入开始时 | AMPD、PPD | 在持有会话的 D 和专用 P 之间权衡缓存命中、排队与生成干扰 | 一次选择覆盖本段新增输入 |
-| 同一 Prefill 开算前选切点 | Libra、Cronus、FluidPD | 把输入前后段交给两端，后者复用前缀 KV 续算 | 交接发生在执行中，切点分别在到达、派发前或等待队列中选定 |
+| 同一 Prefill 开算前选切点 | Libra、Cronus、FluidPD、DepthPivot | 前三者按 token 切，DepthPivot 按模型层切，两端依次完成同一输入 | 到达、派发或还在队列中时确定分工。FluidPD、DepthPivot 的 D 可逐步调整块大小 |
 | 已有工作执行期间 | FlowPrefill、TaiChi、STAR | 在新负载或运行进度可见后，抢占或迁移活跃任务 | FlowPrefill 在同一 P 上恢复，TaiChi 和 STAR 迁移的任务已进入 Decode |
 
 五张新增论文卡保留各自的机器数、设备角色和测量口径。PPD 的慢互连和 STAR 的大规模集群属于模拟。FluidPD 的完整系统还会调整 P/D 角色数，其整体达标率不能直接归因于单次后缀交接。FlowPrefill 作为相邻问题的原文入口，AMPD 和 TaiChi 复用原有卡片。[FlowPrefill §4](https://arxiv.org/html/2602.16603v1#S4)
+
+DepthPivot（2026 年 12 月预印本）在请求派发时固定分层位置。D 收到分层边界的隐藏状态即可计算剩余层，P 先前各层的 KV 可以在这段计算中异步送达，到 Decode 前才必须就绪。若按 token 把后续 chunk 改派到 D₁，D₁ 在每层计算注意力时就要能读到该层的历史 KV。两者的传输关键路径不同。DepthPivot 的实机包括一台四卡 A100（1P1D、2P2D），以及四台各一张 A30、经 200 Gb/s RoCEv2 互联的服务器（2P2D）。[DepthPivot §3.3–3.5](https://arxiv.org/html/2612.07221v1#S3.SS3) · [§6.1](https://arxiv.org/html/2612.07221v1#S6.SS1)
 
 导引列出 D₀ 继续、P 或 D₁ 代算后交回、D₁ 接管后续生成四条路径。昇腾的公开依据分别对应历史 KV 池和活跃 KV 传输。轮中 D₀→D₁ 的性能仍待实机测量。建议在同一 1P+2D 配置与轨迹上先比较轮首固定和允许轮中改派，再区分无交接开销的理想上界与真实交接开销。记录客户端首二 token 间隔、两端已有流 P99 ITL、缺失字节及联合 SLO 达标吞吐。[CloudMatrix-Infer §4.3.3](https://arxiv.org/html/2506.12708v3#S4.SS3.SSS3) · [§4.4.2](https://arxiv.org/html/2506.12708v3#S4.SS4.SSS2) · [MemFabric 实现与传输基准](https://github.com/Ascend/memfabric_hybrid/blob/004d9317289fe99bd6bf13def0500b3fa3795ccc/README.md)
 
