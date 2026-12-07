@@ -26,6 +26,13 @@ export default function TopicDirectoryCard({
     count: repositories[id] ?? 0,
     color: repositoryColors[index % repositoryColors.length],
   }));
+  if (breakdown && repositories) {
+    for (const [id, count] of Object.entries(repositories)) {
+      if (!Object.hasOwn(repositoryLabels, id) && count > 0) {
+        breakdown.push({ id, label: id, count, color: "topic-directory-other" });
+      }
+    }
+  }
   return (
     <li className="topic-directory-card">
       <div className="topic-directory-card-top">

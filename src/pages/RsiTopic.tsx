@@ -54,17 +54,22 @@ const problemReferences: Readonly<Record<string, readonly [label: string, href: 
   ],
 };
 
-const overview = {
+const analysisCopy = {
+  eyebrow: "",
   title: "推理引擎怎样形成可持续优化的闭环",
   scope: "专题从线上瓶颈、状态更新、服务验收与继承讲到算子生成、独立评测、引擎回接及跨 GPU 和 NPU 的优化。证据保留各自的版本、设备和测量口径。",
-  problemReferences(problem: AclGraphProblem) {
-    return <div className="rsi-problem-references">
-      {(problemReferences[problem.id] ?? []).map(([label, href]) => href.startsWith(rsiPath)
-        ? <Link key={href} to={href}>{label}</Link>
-        : <a key={href} href={href} target="_blank" rel="noreferrer">{label} ↗</a>)}
-    </div>;
-  },
+  background: "背景与场景",
+  progress: "现有工作与进展",
+  opportunity: "研究机会",
 };
+
+function renderProblemReferences(problem: AclGraphProblem) {
+  return <div className="rsi-problem-references">
+    {(problemReferences[problem.id] ?? []).map(([label, href]) => href.startsWith(rsiPath)
+      ? <Link key={href} to={href}>{label}</Link>
+      : <a key={href} href={href} target="_blank" rel="noreferrer">{label} ↗</a>)}
+  </div>;
+}
 
 export function RsiTopicCard({ topic }: { topic: Topic }) {
   return <TopicDirectoryCard
@@ -105,6 +110,13 @@ export default function RsiTopic({ topic }: { topic: Topic }) {
       current: section === id ? "page" : undefined,
     }))}
   >
-    {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis problems={rsiProblems} overview={overview} />}
+    {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
+      problems={rsiProblems}
+      copy={analysisCopy}
+      problemLabels={{ empty: "暂无专题剖析内容。" }}
+      renderProblemFooter={renderProblemReferences}
+      testId="rsi-analysis"
+      generalTopic
+    />}
   </TopicDetailLayout>;
 }
