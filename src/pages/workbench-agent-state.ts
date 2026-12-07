@@ -77,6 +77,8 @@ export interface AgentWorkspaceState {
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  localDraftComposer?: AgentWorkspaceState["composer"];
+  researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
     sectionId?: string; job?: Job; error?: string | ContentFailure; loading: boolean; projectJobs: Job[]; knownSections: StructuredReferenceChip[] };
   memoryDrawerOpen: boolean; drawerOpen: boolean; authClearedNotice?: string;
@@ -87,7 +89,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
     sessionDetail: null, sessionLoading: false, sessionError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
-    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] },
+    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
     memoryDrawerOpen: false, drawerOpen: false,
   };
@@ -102,6 +104,9 @@ export type AgentWorkspaceAction =
   | { type: "RESET_ALL" }
   | { type: "PATCH"; patch: Partial<AgentWorkspaceState> }
   | { type: "COMPOSER"; patch: Partial<AgentWorkspaceState["composer"]> }
+  | { type: "BIND_RESEARCH_COMPOSER"; callId: string; sessionId: string; snapshot: AgentWorkspaceState["composer"] }
+  | { type: "RELEASE_RESEARCH_COMPOSER_SOURCE"; callId: string }
+  | { type: "CLEAR_SUBMITTED_COMPOSER"; callId: string; sessionId: string }
   | { type: "READER"; patch: Partial<AgentWorkspaceState["reader"]> }
   | { type: "SELECT_PROJECT"; projectId: string | null }
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
@@ -124,6 +129,7 @@ function selectContext(state: AgentWorkspaceState, projectId: string | null, ses
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     sessionLoading: false, sessionError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
     researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
+    localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
 }
@@ -202,11 +208,37 @@ function reduceEvent(state: AgentWorkspaceState, event: AgentSSEEvent): AgentWor
   }
   return { ...state, activeTurn: turn };
 }
+function releaseResearchComposerSource(state: AgentWorkspaceState, callId: string): AgentWorkspaceState {
+  if (!state.researchComposerSources[callId]) return state;
+  const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[callId];
+  return { ...state, researchComposerSources };
+}
+function releaseTerminalResearchComposerSources(state: AgentWorkspaceState, cards: readonly ResearchCard[]): AgentWorkspaceState {
+  let next = state;
+  // Pending/confirming cards and cards absent from a snapshot retain their source for a retry.
+  for (const card of cards) {
+    if (["confirmed", "rejected", "expired", "deleted"].includes(card.status)) next = releaseResearchComposerSource(next, card.callId);
+  }
+  return next;
+}
 export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentWorkspaceAction): AgentWorkspaceState {
   switch (action.type) {
     case "RESET_ALL": return createInitialAgentWorkspaceState();
-    case "PATCH": return { ...state, ...action.patch };
+    case "PATCH": {
+      const next = { ...state, ...action.patch };
+      return action.patch.researchCards ? releaseTerminalResearchComposerSources(next, action.patch.researchCards) : next;
+    }
     case "COMPOSER": return { ...state, composer: { ...state.composer, ...action.patch } };
+    case "BIND_RESEARCH_COMPOSER": return action.sessionId !== state.activeSessionId ? state : { ...state,
+      researchComposerSources: { ...state.researchComposerSources, [action.callId]: { sessionId: action.sessionId, snapshot: action.snapshot } } };
+    case "RELEASE_RESEARCH_COMPOSER_SOURCE": return releaseResearchComposerSource(state, action.callId);
+    case "CLEAR_SUBMITTED_COMPOSER": {
+      const source = state.researchComposerSources[action.callId];
+      if (!source || source.sessionId !== action.sessionId || action.sessionId !== state.activeSessionId) return state;
+      const researchComposerSources = { ...state.researchComposerSources }; delete researchComposerSources[action.callId];
+      return { ...state, researchComposerSources,
+        composer: state.composer === source.snapshot ? { text: "", selectedSkill: null, references: [] } : state.composer };
+    }
     case "READER": return { ...state, reader: { ...state.reader, ...action.patch } };
     case "SELECT_PROJECT": return selectContext(state, action.projectId, null);
     case "SELECT_SESSION": return selectContext(state, action.projectId, action.sessionId);
@@ -246,9 +278,11 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
     case "SCRUB_MEMORY": return !state.activeTurn ? state : { ...state, activeTurn: { ...state.activeTurn,
       memoryProposals: state.activeTurn.memoryProposals.map(item => item.memoryId !== action.memoryId ? item : { ...item,
         body: "", sourceRefs: [], ...(action.permanent ? { state: "retracted" as const, unavailable: true } : { conflict: true }) }) } };
-    case "UPSERT_RESEARCH_CARD":
+    case "UPSERT_RESEARCH_CARD": {
       if (action.card.sessionId !== state.activeSessionId) return state;
-      return { ...state, researchCards: [...state.researchCards.filter(card => card.callId !== action.card.callId), action.card] };
+      const next = { ...state, researchCards: [...state.researchCards.filter(card => card.callId !== action.card.callId), action.card] };
+      return releaseTerminalResearchComposerSources(next, [action.card]);
+    }
     case "MEMORY_CHANGED": {
       const retracted = action.memory.state === "retracted" || action.memory.status === "retracted" || action.memory.deletedAt != null;
       return !state.activeTurn ? state : { ...state, activeTurn: { ...state.activeTurn,

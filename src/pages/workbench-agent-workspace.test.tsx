@@ -22,6 +22,7 @@ import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS,
   normalizeResearchQuery, THINKING_PHASE_LABELS, validResearchQuery, type AgentWorkspaceState,
 } from "./workbench-agent-state";
+import * as workspaceState from "./workbench-agent-state";
 import { parseAgentResearchParams, researchPath, safeNextPath, safeResearchContext, siteLoginReturn } from "./workbench-navigation";
 import "./workbench-agent.css";
 
@@ -424,7 +425,7 @@ describe("workbench layout and navigation", () => {
       const option = screen.getAllByRole("option", { name })[0]; expect(option.getAttribute("aria-disabled")).toBe("true");
       expect(option.getAttribute("title")).toContain("开启项目报告"); fireEvent.click(option);
     }
-    expect(document.querySelector('.wb-agent-reference-chip[data-kind="skill"]')).toBeNull(); expect(turnPosts()).toHaveLength(0);
+    expect(document.querySelector('.wb-agent-skill-pill[data-kind="skill"]')).toBeNull(); expect(turnPosts()).toHaveLength(0);
     expect(screen.getByRole("option", { name: "@深度研究" }).getAttribute("aria-disabled")).toBe("false");
   });
   it("shows a read-only default source range for unassigned conversations", async () => {
@@ -513,12 +514,12 @@ describe("project tree, isolation, settings, usage and viewer permissions", () =
     act(() => stale.onDeriveSubResearch!({ projectId: "p1", sourceReference: sectionRef, queryDraft: "A 的私密研究草稿" }));
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); expect(screen.getByRole("textbox", { name: "研究问题" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Project B" })); await flush();
-    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip")).toBeNull(); expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
+    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip, .wb-agent-skill-pill")).toBeNull(); expect(screen.queryByRole("region", { name: "深度研究确认" })).toBeNull();
     act(() => {
       stale.onAskAgentAboutSection!({ reference: sectionRef, promptDraft: "迟到的 A 问题" });
       stale.onDeriveSubResearch!({ projectId: "p1", sourceReference: sectionRef, queryDraft: "迟到的 A 研究" }); stale.onSelectSection!(sectionRef);
     });
-    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip")).toBeNull(); expect(document.body.textContent).not.toContain("A 的私密研究草稿");
+    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip, .wb-agent-skill-pill")).toBeNull(); expect(document.body.textContent).not.toContain("A 的私密研究草稿");
     expect(turnPosts()).toHaveLength(0); expect(confirmations()).toHaveLength(0); expect(screen.getByTestId("location").textContent).toBe("/research?project=p2");
   });
   it("fences late project reads, including clients that ignore their AbortSignal", async () => {
@@ -712,6 +713,176 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
 });
 
 describe("explicit Track 1 confirmation and truthful research progress", () => {
+  function observeWorkspaceState() {
+    let latest: AgentWorkspaceState;
+    const reduce = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      latest = reduce(state, action); return latest;
+    });
+    return () => latest;
+  }
+  async function researchFromComposer() {
+    show(); await ready();
+    fireEvent.change(composer(), { target: { value: "需要调研的原始问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getAllByRole("option", { name: /@报告/ })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(screen.queryByRole("heading", { name: "从一个研究问题开始" })).toBeNull();
+  }
+  it("clears the submitted text, skill and references after an explicit confirmed receipt", async () => {
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe(""); expect(document.querySelector(".wb-agent-reference-chip, .wb-agent-skill-pill")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "从一个研究问题开始" })).toBeNull();
+  });
+  it("audit regression: retains an unrelated draft written before confirming a local research card", async () => {
+    await researchFromComposer();
+    fireEvent.change(composer(), { target: { value: "A separate unsent research question" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("A separate unsent research question");
+    expect(document.querySelector('[data-kind="skill"]')).toBeTruthy(); expect(document.querySelector('[data-kind="report"]')).toBeTruthy();
+  });
+  it("audit regression: retains a new draft when confirming a restored pending research card", async () => {
+    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
+    fireEvent.change(composer(), { target: { value: "Unrelated new draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("Unrelated new draft"); expect(confirmations()).toHaveLength(1);
+  });
+  it("audit regression: retains a new draft when confirming research derived from a report section", async () => {
+    show("/research?project=p1&session=s1&job=j1", { renderReportPanel: reportRenderer }); await ready();
+    fireEvent.change(composer(), { target: { value: "Unrelated section draft" } });
+    act(() => reportSlot!.agent!.onDeriveSubResearch!({ queryDraft: "Synthetic section research", projectId: "p1", days: 30, sourceReference: sectionRef }));
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("Unrelated section draft");
+  });
+  it.each(["failure", "unknown", "unconfirmed"])("retains composer contents when confirmation is %s", async outcome => {
+    intercept = path => path.endsWith("/confirm") ? outcome === "failure" ? json({ detail: { code: "quota_exceeded" } }, 429)
+      : outcome === "unknown" ? Promise.reject(new TypeError("response lost")) : json({ ...cards[0], status: "pending_confirmation" }) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(confirmations()).toHaveLength(1)); await flush();
+    expect(composer().value).toBe("需要调研的原始问题");
+    expect(document.querySelector('[data-kind="skill"]')).toBeTruthy(); expect(document.querySelector('[data-kind="report"]')).toBeTruthy();
+  });
+  it.each(["prepare", "confirm"])("does not erase new input typed while awaiting %s", async phase => {
+    const pending = deferred<Response>();
+    await researchFromComposer();
+    intercept = (path, init) => phase === "prepare" && path.endsWith("/research-drafts") && init.method === "POST" ? pending.promise
+      : phase === "confirm" && path.endsWith("/confirm") ? pending.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(calls(phase === "prepare" ? /\/research-drafts$/ : /\/confirm$/, "POST")).toHaveLength(1));
+    fireEvent.change(composer(), { target: { value: "等待期间新写的问题" } });
+    const wire = phase === "prepare" ? JSON.parse(String(calls(/\/research-drafts$/, "POST")[0][1]?.body)) : undefined;
+    if (phase === "prepare") cards = [researchCard({ ...wire, sessionId: "s1", query: wire.query, confirmationHash: "test-hash", argumentsDigest: "test-digest" })];
+    await act(async () => pending.resolve(json(phase === "prepare" ? cards[0] : { ...cards[0], status: "confirmed" })));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("等待期间新写的问题"); expect(document.querySelector('[data-kind="skill"]')).toBeTruthy();
+  });
+  it.each(["prepare", "confirm"])("fences a late %s research receipt after a session switch", async phase => {
+    const pending = deferred<Response>(); await researchFromComposer();
+    intercept = (path, init) => phase === "prepare" && path.endsWith("/research-drafts") && init.method === "POST" ? pending.promise
+      : phase === "confirm" && path.endsWith("/confirm") ? pending.promise : undefined;
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(calls(phase === "prepare" ? /\/research-drafts$/ : /\/confirm$/, "POST")).toHaveLength(1));
+    const wire = phase === "prepare" ? JSON.parse(String(calls(/\/research-drafts$/, "POST")[0][1]?.body)) : undefined;
+    const receipt = phase === "prepare" ? researchCard({ ...wire, sessionId: "s1" }) : { ...cards[0], status: "confirmed" as const };
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    fireEvent.change(composer(), { target: { value: "New session draft" } });
+    await act(async () => pending.resolve(json(receipt))); await flush();
+    expect(composer().value).toBe("New session draft"); expect(screen.getByTestId("location").textContent).toContain("session=s2");
+    expect(screen.queryByRole("region", { name: "研究进度" })).toBeNull();
+  });
+  it.each(["callId", "sessionId"])("retains the submitted composer for a confirmed receipt with a mismatched %s", async field => {
+    intercept = path => path.endsWith("/confirm") ? json({ ...cards[0], status: "confirmed", [field]: "other-fixture" }) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(confirmations()).toHaveLength(1)); await flush();
+    expect(composer().value).toBe("需要调研的原始问题");
+  });
+  it("retains the original source binding across a failed confirmation and retry", async () => {
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    fireEvent.change(composer(), { target: { value: "Unrelated retry draft" } }); intercept = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" })); await screen.findByRole("region", { name: "研究进度" });
+    expect(composer().value).toBe("Unrelated retry draft"); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(1);
+  });
+  it.each(["confirmed", "rejected", "expired", "deleted"] as const)("releases the source binding on a %s list refresh without changing the composer", async status => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const card = state().researchCards[0], source = state().composer;
+    expect(state().researchComposerSources[card.callId]?.snapshot).toBe(source);
+    cards = cards.map(item => item.callId === card.callId ? { ...item, status } : item);
+    fireEvent.click(screen.getByRole("button", { name: "刷新查看状态" }));
+    await waitFor(() => expect(state().researchCards.find(item => item.callId === card.callId)?.status).toBe(status));
+    expect(state().composer).toBe(source); expect(state().researchComposerSources).toEqual({});
+  });
+  it("preserves the source binding on pending, confirming and partial list refreshes", async () => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const card = state().researchCards[0], source = state().composer, sources = state().researchComposerSources;
+    expect(sources[card.callId]?.snapshot).toBe(source);
+    for (const status of ["pending_confirmation", "confirming", "missing"] as const) {
+      cards = status === "missing" ? [] : [{ ...card, status }];
+      const previousCards = state().researchCards;
+      fireEvent.click(screen.getByRole("button", { name: "刷新查看状态" }));
+      await waitFor(() => expect(state().researchCards).not.toBe(previousCards));
+      expect(state().researchCards.map(item => item.status)).toEqual(status === "missing" ? [] : [status]);
+      expect(state().researchComposerSources).toBe(sources); expect(state().composer).toBe(source);
+    }
+  });
+  it("releases the source binding after cancelling a failed confirmation without changing the composer", async () => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const card = state().researchCards[0], source = state().composer;
+    expect(state().researchComposerSources[card.callId]?.snapshot).toBe(source);
+    expect(Object.keys(state().researchComposerSources)).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(state().researchCards.find(item => item.callId === card.callId)?.status).toBe("rejected"));
+    expect(cards.find(item => item.callId === card.callId)?.status).toBe("rejected");
+    expect(state().researchComposerSources).toEqual({}); expect(state().composer).toBe(source);
+    expect(composer().value).toBe("需要调研的原始问题");
+    expect(document.querySelector('[data-kind="skill"]')).toBeTruthy(); expect(document.querySelector('[data-kind="report"]')).toBeTruthy();
+  });
+  it("releases the old source on supersede and the replacement source after confirmation", async () => {
+    const state = observeWorkspaceState();
+    intercept = path => path.endsWith("/confirm") ? json({ detail: { code: "quota_exceeded" } }, 429) : undefined;
+    await researchFromComposer(); fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    const oldCallId = state().researchCards[0].callId, source = state().composer, pending = deferred<Response>();
+    expect(state().researchComposerSources[oldCallId]?.snapshot).toBe(source);
+    intercept = path => path.endsWith("/confirm") ? pending.promise : undefined;
+    fireEvent.change(screen.getByRole("textbox", { name: "研究问题" }), { target: { value: "替换后的研究问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(confirmations()).toHaveLength(2));
+    const replacement = state().researchCards.find(item => item.callId !== oldCallId)!;
+    expect(state().researchCards.some(item => item.callId === oldCallId)).toBe(false);
+    expect(state().researchComposerSources[oldCallId]).toBeUndefined();
+    expect(state().researchComposerSources[replacement.callId]?.snapshot).toBe(source);
+    expect(Object.keys(state().researchComposerSources)).toHaveLength(1); expect(state().composer).toBe(source);
+    cards = cards.map(item => item.callId === replacement.callId ? { ...item, status: "confirmed" } : item);
+    await act(async () => pending.resolve(json(cards.find(item => item.callId === replacement.callId))));
+    await screen.findByRole("region", { name: "研究进度" });
+    expect(state().researchCards.find(item => item.callId === replacement.callId)?.status).toBe("confirmed");
+    expect(state().researchCards.some(item => item.callId === oldCallId)).toBe(false);
+    expect(state().researchComposerSources).toEqual({}); expect(composer().value).toBe("");
+    expect(state().composer).toEqual({ text: "", selectedSkill: null, references: [] });
+  });
+  it("hides welcome examples for hydrated research cards and scrolls new confirmation into view", async () => {
+    const scroll = vi.fn(); Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
+    expect(screen.queryByRole("heading", { name: "从一个研究问题开始" })).toBeNull();
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    expect((scroll.mock.instances.at(-1) as HTMLElement).getAttribute("aria-label")).toBe("深度研究确认");
+    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+  });
   it("shows one review card and starts once after explicit confirmation", async () => {
     show(); await ready(); fireEvent.change(composer(), { target: { value: "  ＡＩ   研究  " } });
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
