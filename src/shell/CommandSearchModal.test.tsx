@@ -57,7 +57,7 @@ describe("pure command search query filtering", () => {
   it.each(["EngineTailor", "2611.37129", "https://arxiv.org/pdf/2611.37129"])("opens the RSI paper for %s", query => {
     const results = computeCommandSearchResults({ ...inputs, query, category: "topic" });
     const paper = results.find(row => row.id === "topic-rsi-card-enginetailor");
-    expect(paper?.to).toBe("/topics/rsi?view=analysis&problem=inheritance&card=enginetailor");
+    expect(paper?.to).toBe("/topics/rsi?view=analysis&problem=engine-architecture&card=enginetailor");
     const fallback = computeCommandSearchResults({ ...inputs, topics: undefined, query, category: "topic" });
     expect(fallback.find(row => row.id === paper?.id)?.to).toBe(paper?.to);
   });

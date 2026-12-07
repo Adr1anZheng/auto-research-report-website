@@ -6,7 +6,7 @@ import RsiGuide from "./RsiGuide";
 import TopicDetailLayout from "./TopicDetailLayout";
 import TopicDirectoryCard from "./TopicDirectoryCard";
 import type { Topic } from "./TopicPages";
-import { rsiAnalysisPath, rsiPath, rsiProblems, rsiRepositoryCounts, rsiResearchCutoff, rsinferSource, rsiStats } from "./rsi-analysis";
+import { resolveRsiProblemId, rsiAnalysisPath, rsiPath, rsiProblemGroups, rsiProblems, rsiRepositoryCounts, rsiResearchCutoff, rsinferSource, rsiStats } from "./rsi-analysis";
 
 const sections = [
   { id: "guide", label: "导引", search: "" },
@@ -14,69 +14,48 @@ const sections = [
 ] as const;
 
 const problemReferences: Readonly<Record<string, readonly [label: string, href: string][]>> = {
-  diagnosis: [
-    ["从热点找到候选内核", rsiAnalysisPath("kernel-search")],
-    ["Atrex 如何从生产轨迹选取形状", rsiAnalysisPath("kernel-evaluation", "atrex")],
-    ["SEIS 的跨层改动", rsiAnalysisPath("inheritance", "seis")],
-  ],
-  "live-state": [
-    ["RSInfer 技术报告的分级更新与留出压测", rsiAnalysisPath("live-state", "rsinfer-paper")],
-    ["RSInfer 单元架构", `${rsinferSource}/README_zh.md#核心思路与系统架构`],
-    ["状态兼容与迁移规格", `${rsinferSource}/doc/specs/state-changes.md`],
-    ["EPLB 映射失配的修复与复测", `${rsinferSource}/doc/framework-bugs/2026-11-16-eplb-model-reload-resets-maps-without-restoring-weights.md`],
-  ],
-  "distributed-update": [
-    ["RSInfer 变更协议", `${rsinferSource}/doc/specs/change.md`],
-    ["TLA+ 验证范围及实现回放", `${rsinferSource}/tests/framework/formal/README.md`],
-  ],
-  acceptance: [
-    ["SEIS 的开发检查与事后验证", rsiAnalysisPath("inheritance", "seis")],
-    ["EngineTailor 的独立验收", rsiAnalysisPath("inheritance", "enginetailor")],
-    ["Humanity’s Last System 的留出负载与 token 验证", "https://syfi.cs.washington.edu/blog/2026-11-20-introducing-hls/"],
-  ],
-  inheritance: [
-    ["比较专用与通用推理引擎的设计", rsiAnalysisPath("engine-architecture")],
-    ["ForgeKernel 如何继承已验收的内核", rsiAnalysisPath("kernel-search", "forgekernel")],
-    ["RSInfer 的目标分支策略", `${rsinferSource}/README.md#develop--evolve-a-tree-of-rsi-branches`],
-  ],
   "kernel-search": [
-    ["EngineTailor 怎样把局部候选带到完整引擎", rsiAnalysisPath("inheritance", "enginetailor")],
-    ["KernelBench 任务与参考实现", rsiAnalysisPath("diagnosis", "kernelbench")],
+    ["EngineTailor 怎样把局部候选带到完整引擎", rsiAnalysisPath("engine-architecture", "enginetailor")],
     ["Kevin 多轮强化学习", "https://arxiv.org/abs/2507.11948"],
     ["KernelAgent 的硬件剖析反馈", "https://pytorch.org/blog/kernelagent-hardware-guided-gpu-kernel-optimization-via-multi-agent-orchestration/"],
   ],
-  "kernel-evaluation": [
-    ["AI CUDA Engineer 初版的候选与评测档案", "https://huggingface.co/datasets/SakanaAI/AI-CUDA-Engineer-Archive"],
-    ["引擎级独立验收", rsiAnalysisPath("acceptance")],
-  ],
   "kernel-integration": [
     ["RSInfer 如何委托并集成 AKA 候选", `${rsinferSource}/.claude/skills/optimize-kernels-with-aka/SKILL.md`],
-    ["EngineTailor 完整路径与局部性能的对照", rsiAnalysisPath("inheritance", "enginetailor")],
+    ["AI CUDA Engineer 初版的候选与评测档案", "https://huggingface.co/datasets/SakanaAI/AI-CUDA-Engineer-Archive"],
     ["SWE-GPU-Bench 的仓库级补丁验证", "https://arxiv.org/abs/2611.41278"],
+    ["引擎级独立验收", rsiAnalysisPath("acceptance")],
   ],
   "kernel-portability": [
     ["Kernel-Smith 的 NVIDIA 与 MetaX 评测", rsiAnalysisPath("kernel-integration", "kernel-smith")],
     ["ForgeKernel 的 GPU 与 Ascend 910C 实测", rsiAnalysisPath("kernel-search", "forgekernel")],
-    ["GEAK 当前的单算子和整引擎工作流", "https://rocm.docs.amd.com/projects/geak/en/latest/what-is-geak.html"],
+    ["GEAK 的单算子和整引擎工作流", "https://rocm.docs.amd.com/projects/geak/en/latest/what-is-geak.html"],
   ],
   "engine-architecture": [
-    ["EngineTailor 的最小完整引擎、受保护验收与复用", rsiAnalysisPath("inheritance", "enginetailor")],
-    ["RSInfer 的逻辑与状态单元生命周期", rsiAnalysisPath("live-state", "rsinfer-paper")],
-    ["SEIS 怎么跨轮沿用同一个引擎的代码与报告", rsiAnalysisPath("inheritance", "seis")],
+    ["Atrex 如何从生产轨迹选取形状", rsiAnalysisPath("kernel-integration", "atrex")],
+    ["ForgeKernel 如何继承已验收的内核", rsiAnalysisPath("kernel-search", "forgekernel")],
+    ["RSInfer 的目标分支策略", `${rsinferSource}/README.md#develop--evolve-a-tree-of-rsi-branches`],
   ],
-  "optimization-budget": [
-    ["RSInfer 的热更新开销与真机吞吐", rsiAnalysisPath("live-state", "rsinfer-paper")],
-    ["Humanity’s Last System 的预算、成功率与成本对照", "https://syfi.cs.washington.edu/blog/2026-11-20-introducing-hls/"],
+  "live-state": [
+    ["状态兼容与迁移规格", `${rsinferSource}/doc/specs/state-changes.md`],
+    ["RSInfer 变更协议", `${rsinferSource}/doc/specs/change.md`],
+    ["TLA+ 验证范围及实现回放", `${rsinferSource}/tests/framework/formal/README.md`],
+    ["EPLB 映射失配的修复与复测", `${rsinferSource}/doc/framework-bugs/2026-11-16-eplb-model-reload-resets-maps-without-restoring-weights.md`],
+  ],
+  acceptance: [
+    ["SEIS 的开发检查与事后验证", rsiAnalysisPath("engine-architecture", "seis")],
+    ["EngineTailor 的独立验收", rsiAnalysisPath("engine-architecture", "enginetailor")],
+    ["Humanity’s Last System 的留出验收与预算对照", "https://syfi.cs.washington.edu/blog/2026-11-20-introducing-hls/"],
   ],
 };
 
 const analysisCopy = {
   eyebrow: "",
-  title: "推理引擎怎样形成可持续优化的闭环",
-  scope: `检索截至 ${rsiResearchCutoff}。从算子演化、引擎集成、异构迁移讲到整引擎架构、在线状态更新、独立验收和试验成本。证据保留各自的版本、基线和测量条件。`,
+  title: "算子与框架的自进化",
+  scope: `检索截至 ${rsiResearchCutoff}。算子部分关注候选的搜索、集成与迁移，框架部分关注引擎的演化、热更新与验收。`,
   background: "背景与场景",
   progress: "现有工作与进展",
   opportunity: "研究机会",
+  showStepTags: false,
 };
 
 function renderProblemReferences(problem: AclGraphProblem) {
@@ -94,8 +73,8 @@ export function RsiTopicCard({ topic }: { topic: Topic }) {
     title={topic.title}
     description={topic.description}
     path={rsiPath}
-    summary={`${rsiStats.problems} 个问题 · ${rsiStats.prs} 条工程 PR`}
-    detail={`${rsiStats.papers} 篇论文 · ${rsiStats.fulltextPapers} 篇全文精读`}
+    summary={`${rsiProblemGroups.length} 部分 · ${rsiStats.problems} 个问题`}
+    detail={`${rsiStats.papers} 篇论文与报告 · ${rsiStats.prs} 条工程 PR`}
     repositories={rsiRepositoryCounts}
     repositoryLabels={{
       "open-agent-infra/RSInfer": "RSInfer",
@@ -108,16 +87,24 @@ export function RsiTopicCard({ topic }: { topic: Topic }) {
 }
 
 export default function RsiTopic({ topic }: { topic: Topic }) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const section = query.get("view") === "analysis" ? "analysis" : "guide";
-  const hasTarget = section === "analysis" && Boolean(
-    rsiProblems.some(problem => problem.id === query.get("problem"))
-    || findAclGraphCardById(query.get("card") ?? "", rsiProblems),
-  );
+  const requestedProblem = query.get("problem");
+  const card = query.get("card");
+  const cardProblem = card ? findAclGraphCardById(card, rsiProblems)?.problem.id : undefined;
+  const targetProblem = cardProblem ?? (requestedProblem ? resolveRsiProblemId(requestedProblem) : null);
+  const hasTarget = section === "analysis" && rsiProblems.some(problem => problem.id === targetProblem);
 
   useEffect(() => {
     if (!hasTarget) window.scrollTo(0, 0);
   }, [section, hasTarget]);
+
+  useEffect(() => {
+    if (section !== "analysis" || !targetProblem || targetProblem === requestedProblem) return;
+    const nextQuery = new URLSearchParams(query);
+    nextQuery.set("problem", targetProblem);
+    setQuery(nextQuery, { replace: true });
+  }, [section, targetProblem, requestedProblem, query, setQuery]);
 
   return <TopicDetailLayout
     title={topic.title}
@@ -129,9 +116,9 @@ export default function RsiTopic({ topic }: { topic: Topic }) {
     }))}
   >
     {section === "guide" ? <RsiGuide /> : <AclGraphAnalysis
-      problems={rsiProblems}
+      problemGroups={rsiProblemGroups}
       copy={analysisCopy}
-      problemLabels={{ empty: "暂无专题剖析内容。" }}
+      problemLabels={{ count: "个问题", navigation: "研究问题导航", empty: "暂无专题剖析内容。" }}
       renderProblemFooter={renderProblemReferences}
       testId="rsi-analysis"
       generalTopic

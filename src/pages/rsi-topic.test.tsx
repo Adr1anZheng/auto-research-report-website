@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import topicIndex from "../../public/word-reports/topics.json";
 import { filterAclGraphProblems } from "./AclGraphAnalysis";
 import { getAclGraphCardEntries, validateAclGraphProblems } from "./aclgraph-analysis";
-import { rsiAnalysisPath, rsiPath, rsiProblems, rsiRepositoryCounts, rsiStats } from "./rsi-analysis";
+import { resolveRsiProblemId, rsiAnalysisPath, rsiPath, rsiProblemGroups, rsiProblems, rsiRepositoryCounts, rsiStats } from "./rsi-analysis";
 import TopicPages, { type TopicIndex } from "./TopicPages";
 
 const index = topicIndex as unknown as TopicIndex;
@@ -18,6 +18,7 @@ function renderRoute(path: string) {
 describe("RSI technical topic", () => {
   it("publishes unique evidence with source links and matching directory counts", () => {
     expect(validateAclGraphProblems(rsiProblems)).toEqual([]);
+    expect(rsiStats).toMatchObject({ problems: 6, papers: 35, prs: 8 });
     const entries = getAclGraphCardEntries(rsiProblems);
     expect(entries.every(({ card }) => card.evidenceRefs.every(({ sourceUrl }) => sourceUrl))).toBe(true);
     expect(index.topics.find(({ id }) => id === "rsi")?.counts).toEqual({
@@ -29,10 +30,25 @@ describe("RSI technical topic", () => {
     expect(directory).toContain(`href="${rsiAnalysisPath()}"`);
   });
 
+  it("presents three questions under each of the two parts", () => {
+    expect(rsiProblemGroups.map(group => [group.title, group.problems.map(problem => problem.id)])).toEqual([
+      ["算子自进化", ["kernel-search", "kernel-integration", "kernel-portability"]],
+      ["框架自进化", ["engine-architecture", "live-state", "acceptance"]],
+    ]);
+    const guide = renderRoute(rsiPath);
+    const analysis = renderRoute(rsiAnalysisPath());
+    expect(guide.match(/<h2[^>]*>(算子自进化|框架自进化)<\/h2>/g)).toHaveLength(2);
+    expect(analysis).toContain('role="group" aria-label="算子自进化"');
+    expect(analysis).toContain('role="group" aria-label="框架自进化"');
+    expect(analysis.match(/class="acl-problem-section"/g)).toHaveLength(6);
+    expect(resolveRsiProblemId("kernel-evaluation")).toBe("kernel-integration");
+    expect(resolveRsiProblemId("optimization-budget")).toBe("acceptance");
+  });
+
   it("links the guide to the SEIS paper and preserves problem and card deep links", () => {
     const guide = renderRoute(rsiPath);
-    expect(guide).toContain("RSInfer 如何在引擎运行时换代码");
-    expect(guide).toContain("problem=inheritance&amp;card=seis");
+    expect(guide).toContain("problem=live-state&amp;card=rsinfer-paper");
+    expect(guide).toContain("problem=engine-architecture&amp;card=seis");
     const analysis = renderRoute(rsiAnalysisPath("live-state"));
     expect(analysis).toContain('id="problem-live-state"');
     expect(analysis).toContain("现有工作与进展");
@@ -54,7 +70,7 @@ describe("RSI technical topic", () => {
   it("links the guide to each kernel problem and resolves native-device and merged-PR evidence", () => {
     const guide = renderRoute(rsiPath);
     for (const [problem, card] of [
-      ["kernel-search", "kernelfoundry"], ["kernel-evaluation", "atrex"],
+      ["kernel-search", "kernelfoundry"], ["kernel-integration", "atrex"],
       ["kernel-integration", "kernel-smith"], ["kernel-portability", "ascendoptimizer"],
     ]) {
       expect(guide).toContain(`problem=${problem}&amp;card=${card}`);
@@ -72,7 +88,7 @@ describe("RSI technical topic", () => {
     const guide = renderRoute(rsiPath);
     const kernels = renderRoute(rsiAnalysisPath("kernel-search"));
     for (const html of [guide, kernels]) {
-      expect(html).toContain("problem=inheritance&amp;card=enginetailor");
+      expect(html).toContain("problem=engine-architecture&amp;card=enginetailor");
     }
     const engineTailor = renderRoute(rsiAnalysisPath("inheritance", "enginetailor"));
     expect(engineTailor).toContain('role="dialog"');
@@ -90,15 +106,15 @@ describe("RSI technical topic", () => {
       ["kernel-search", "forgekernel", "2611.04998v1"],
       ["kernel-search", "justgoal", "2610.36434v1"],
       ["kernel-search", "houmao", "2608.14560v1"],
-      ["kernel-evaluation", "autotunebench", "2609.18123v1"],
+      ["kernel-integration", "autotunebench", "2609.18123v1"],
       ["kernel-integration", "kernelopt", "2609.30059v3"],
       ["kernel-portability", "metainfer", "2607.12875v3"],
       ["engine-architecture", "vibeserve", "2605.06068v3"],
       ["engine-architecture", "weavelayer", "2612.03253v1"],
       ["engine-architecture", "rooflang", "2609.12551v2"],
-      ["optimization-budget", "a2optimizer", "2611.36831v1"],
-      ["optimization-budget", "arbor", "2606.12563v2"],
-      ["optimization-budget", "simthesizer", "2608.24650v2"],
+      ["acceptance", "a2optimizer", "2611.36831v1"],
+      ["acceptance", "arbor", "2606.12563v2"],
+      ["acceptance", "simthesizer", "2608.24650v2"],
     ]) {
       expect(guide).toContain(`problem=${problem}&amp;card=${card}`);
       const work = renderRoute(rsiAnalysisPath(problem, card));
