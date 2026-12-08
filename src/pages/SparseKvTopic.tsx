@@ -95,7 +95,7 @@ function SparseKvGuide() {
   return <article className="sparse-kv-guide" aria-label="稀疏 KV 导引">
     <section>
       <h2>每一步只读少量历史，为什么还需要保存更多 KV？</h2>
-      <p>处理长文档或多轮 Agent 对话时，模型把历史位置产生的 Key 和 Value 保存在 KV 缓存中。之后生成新 token，原生稀疏模型用索引器先选出当前 Query 需要的历史位置，主注意力只读取这些位置的 KV。下一步可能选到其他位置，所以历史仍需可读。将主 KV 放在主机内存、把热集留在设备，可以缓解高带宽显存（HBM）的容量压力。</p>
+      <p>处理长文档或多轮 Agent 对话时，模型把历史位置的键（Key，K）和值（Value，V）保存在 KV 缓存中。生成时，模型用当前查询（Query，Q）与历史的 K 比较相关性，再按相关性汇总对应的 V。原生稀疏模型先用索引器选出当前查询需要的历史位置，主注意力只读取这些位置的 KV。下一步可能选到其他位置，所以历史仍需可读。将主 KV 放在主机内存、把热集留在设备，可以缓解高带宽显存（HBM）的容量压力。</p>
       <ResidencyExample />
       <p>这里的无损指，同一模型配置下，缓存策略只改变数据的位置和搬运时机。预测落空后按原生结果回载，注意力仍取 B、F、H。工程验证还应核对物理地址、数值和输出 token。</p>
       <div className="sparse-kv-links">

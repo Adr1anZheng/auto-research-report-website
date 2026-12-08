@@ -134,10 +134,10 @@ export const sparseKvProblems: readonly AclGraphProblem[] = [
           { title: "Decode 查询内预取", challengeAddressed: "完整分数尚未生成", mechanism: "用部分索引分数估计候选，和后续索引计算流水执行。从最终 Top-k 补齐遗漏。" },
           { title: "Prefill 查询间预取", challengeAddressed: "相邻查询的索引和搬运顺序串行", mechanism: "为后续查询利用相邻查询的选集规律，融合核用分块流水重叠打分和搬运。" },
         ] },
-        effectsAndLimits: { performanceSummary: "论文图 12(a) 的长输入高负载峰值比 SGLang 高约 2.1 倍，低请求率下吞吐接近。", experimentalConditions: "8×H20，4-bit DeepSeek-V3.2-Exp；Decode 节点与预计算 Prefill KV，InfiniteBench 80K–100K 输入，固定 256 输出 token。基线为 SGLang v0.5.4 与 vLLM v0.11.1。", limitations: "峰值对照包含卸载后批量增大的收益。该结果适用于论文设备和模型，Agent 工具窗口与 V4-Flash W8A8 的原生路径还需独立验证。", engineeringApplicability: "部分分数预测与精确回退可作策略基线，CUDA 图和融合算子的调度假设需要按目标平台复核。" },
+        effectsAndLimits: { performanceSummary: "论文图 12(a) 显示，长输入高负载下，ECHO 的峰值吞吐约为 SGLang 的 2.1 倍。低请求率下，两者吞吐接近。", experimentalConditions: "8×H20，4-bit DeepSeek-V3.2-Exp；Decode 节点与预计算 Prefill KV，InfiniteBench 80K–100K 输入，固定 256 输出 token。基线为 SGLang v0.5.4 与 vLLM v0.11.1。", limitations: "峰值对照包含卸载后批量增大的收益。该结果适用于论文设备和模型，Agent 工具窗口与 V4-Flash W8A8 的原生路径还需独立验证。", engineeringApplicability: "部分分数预测与精确回退可作策略基线，CUDA 图和融合算子的调度假设需要按目标平台复核。" },
         evidenceRefs: [
           { refId: "ECHO-METHOD", section: "§4–5，无损预取与融合核", sourceUrl: `${echoPdf}#page=7`, quoteExcerpt: "摘要：在索引仍在计算时搬运候选。最终索引确认所需位置后回载遗漏项。", metrics: [] },
-          { refId: "ECHO-EVAL", section: "§6.1–6.2，图 12(a)", sourceUrl: `${echoPdf}#page=11`, quoteExcerpt: "摘要：8×H20 的 Decode 压测在高请求率下由更大有效批量提供吞吐收益。", metrics: ["InfiniteBench 80K–100K 输入、256 输出 token；约 2.1 倍 SGLang 峰值吞吐"] },
+          { refId: "ECHO-EVAL", section: "§6.1–6.2，图 12(a)", sourceUrl: `${echoPdf}#page=11`, quoteExcerpt: "摘要：8×H20 的 Decode 压测在高请求率下由更大有效批量提供吞吐收益。", metrics: ["InfiniteBench 80K–100K 输入、256 输出 token；ECHO 的峰值吞吐约为 SGLang 的 2.1 倍"] },
         ],
       },
     ],
