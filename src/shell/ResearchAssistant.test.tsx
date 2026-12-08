@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import ResearchAssistant from "./ResearchAssistant";
 import SiteLayout from "./SiteLayout";
 
@@ -11,6 +11,7 @@ vi.mock("./WorkbenchAccount", () => ({ default: () => null, WorkbenchSessionNoti
 let signal: AbortSignal;
 let emit: (text: string) => void;
 let finish: (result: { truncated: boolean }) => void;
+beforeAll(async () => { await import("./ResearchAssistantMarkdown"); });
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", undefined);
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
