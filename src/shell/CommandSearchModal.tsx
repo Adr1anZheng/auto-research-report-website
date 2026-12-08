@@ -22,6 +22,7 @@ const topicKeywords: Record<string, string> = {
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
   "pd-disaggregation": "PD分离 P/D 分离 Prefill Decode Disaggregation 解耦",
+  "sparse-kv": "sparse KV DeepSeek-V4-Flash CSA DSA ECHO HiSparse LeanSparse Agent 工具窗口 Top-k",
 };
 
 const stageCatalog = [
