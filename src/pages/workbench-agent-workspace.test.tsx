@@ -1531,6 +1531,332 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
   });
 });
 
+describe("issue 222 terminal progress cleanup", () => {
+  const hit = { resourceId: "saved-source", sourceId: "source1", text: "已完成的检索摘录", title: "已完成的来源", sourcePath: "reports/j1",
+    sourceArchived: false, score: 0.8, modelId: null, level: 2 };
+  let serverSeq = 0;
+  const event = (type: AgentSSEEventType, payload: unknown, seq = ++serverSeq): AgentSSEEvent => {
+    serverSeq = Math.max(serverSeq, seq);
+    return { id: `t1:${seq}`, v: 1, turnId: "t1", seq, at: stamp, event: type, payload } as AgentSSEEvent;
+  };
+  function apply(state: AgentWorkspaceState, type: AgentSSEEventType, payload: unknown, seq?: number) {
+    return agentWorkspaceReducer(state, { type: "SSE_EVENT", event: event(type, payload, seq) });
+  }
+  function runningState() {
+    // A server journal advances independently of whether the reducer accepts an event.
+    serverSeq = 0;
+    let state = agentWorkspaceReducer(createInitialAgentWorkspaceState(), { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
+    state = agentWorkspaceReducer(state, { type: "SESSION_DETAIL", detail: details.s1 });
+    return agentWorkspaceReducer(state, { type: "TURN_START", turn: recoveryTurn() });
+  }
+  function progressState() {
+    let state = runningState();
+    state = apply(state, "tool.called", { callId: "done", tool: "kb_decision_search", status: "started" });
+    state = apply(state, "tool.result", { callId: "done", status: "completed", sourceArchived: false, result: { hits: [hit] } });
+    state = apply(state, "tool.called", { callId: "unfinished", tool: "public_daily_search", status: "started" });
+    return apply(state, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+  }
+  function noLiveProgress(state: AgentWorkspaceState) {
+    expect(state.activeTurn?.thinkingPhase).toBeUndefined(); expect(state.activeTurn?.thinkingStatus).toBeUndefined();
+    expect(state.activeTurn?.toolCalls.some(call => call.status === "started")).toBe(false);
+  }
+  const statusCard = () => document.querySelector('[data-turn-id="t1"]') as HTMLElement;
+  const noThinking = () => expect(document.querySelector(".wb-agent-thinking-card")).toBeNull();
+  function observeLiveTurns() {
+    const snapshots: AgentWorkspaceState["activeTurn"][] = [], reduce = agentWorkspaceReducer;
+    vi.spyOn(workspaceState, "agentWorkspaceReducer").mockImplementation((state, action) => {
+      const next = reduce(state, action); snapshots.push(next.activeTurn); return next;
+    });
+    return snapshots;
+  }
+
+  it.each(["completed", "cancelled", "failed"] as const)("ends %s progress through SSE, a receipt and session hydration", terminal => {
+    for (const source of ["sse", "receipt", "hydrate"] as const) {
+      let state = progressState();
+      const receipt = recoveryTurn({ state: terminal, settlementState: "pending" });
+      state = source === "sse" ? apply(state, "turn.completed", { status: terminal, settlementState: "pending" })
+        : agentWorkspaceReducer(state, source === "receipt" ? { type: "TURN_STATUS", turn: receipt }
+          : { type: "SESSION_DETAIL", detail: { ...details.s1, turns: [receipt] } });
+      noLiveProgress(state); expect(state.activeTurn?.terminalStatus).toBe(terminal); expect(state.activeTurn?.settlementState).toBe("pending");
+      if (source !== "hydrate") expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+      expect(apply(state, "thinking.delta", { phase: "retrieving", status: "started" })).toBe(state);
+      expect(apply(state, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" })).toBe(state);
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    }
+  });
+  it.each(["sse", "http"] as const)("closes progress on %s errors without inventing a server terminal state", source => {
+    let state = progressState();
+    state = source === "sse" ? apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" })
+      : agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new AgentApiError("offline", "stream_disconnected", 0)) });
+    noLiveProgress(state); expect(state.activeTurn?.terminalStatus).toBeUndefined();
+    expect(state.sessionDetail?.turns?.[0].state).toBe("running"); expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+    state = apply(state, "thinking.delta", { phase: "searching", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: serverSeq, lastEventId: `t1:${serverSeq}`, replayIncomplete: false }); noLiveProgress(state);
+    state = apply(state, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: serverSeq, lastEventId: `t1:${serverSeq}`, replayIncomplete: false }); noLiveProgress(state);
+    expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn?.terminalStatus).toBe("failed"); noLiveProgress(state);
+  });
+  it("consumes suppressed progress without losing contiguous answer text or citations", () => {
+    let state = apply(runningState(), "message.delta", { messageId: "answer", text: "valid prefix" });
+    state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 3, lastEventId: "t1:3", replayIncomplete: false }); noLiveProgress(state);
+    state = apply(state, "message.delta", { messageId: "answer", text: " valid suffix" });
+    const citation = { citationId: "kept", resourceId: "saved-source", title: "保留的引用", url: "https://example.org/source" };
+    state = apply(state, "citation.attached", citation);
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 6, lastEventId: "t1:6", replayIncomplete: false,
+      streamingBody: "valid prefix valid suffix", citations: [citation], terminalStatus: "failed" });
+    expect(state.sessionDetail?.messages.at(-1)).toMatchObject({ body: "valid prefix valid suffix", citations: [citation] }); noLiveProgress(state);
+  });
+  it("still marks a real gap at suppressed progress and rejects its answer suffix", () => {
+    let state = apply(runningState(), "message.delta", { messageId: "answer", text: "prefix" });
+    state = apply(state, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    state = apply(state, "thinking.delta", { phase: "retrieving", status: "started" }, 4); // Server seq 3 really is missing.
+    expect(state.activeTurn).toMatchObject({ lastSeq: 4, lastEventId: "t1:4", replayIncomplete: true, streamingBody: "", citations: [] });
+    state = apply(state, "message.delta", { messageId: "answer", text: "incomplete suffix" });
+    state = apply(state, "citation.attached", { citationId: "gap", title: "不完整的引用", url: "https://example.org/gap" });
+    state = apply(state, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(state.activeTurn).toMatchObject({ lastSeq: 7, replayIncomplete: true, streamingBody: "", citations: [] }); noLiveProgress(state);
+  });
+  it.each(["failed", "cancelled", "completed"] as const)("cannot auto-reconnect a transport that has stopped as %s after an SSE error", streamState => {
+    let state = apply(progressState(), "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    expect(state.activeTurn?.streamRecoveryPending).toBe(true);
+    state = agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState });
+    expect(state.activeTurn).toMatchObject({ streamState, streamRecoveryPending: false }); noLiveProgress(state);
+    for (const next of ["reconnecting", "connected"] as const) {
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: next })).toBe(state);
+    }
+  });
+  it.each(["transport", "resume_unavailable"] as const)("does not auto-reconnect an unrecoverable %s failure", kind => {
+    let state = progressState();
+    state = kind === "transport"
+      ? agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new AgentApiError("offline", "stream_disconnected", 0)) })
+      : apply(state, "error", { code: "stream_resume_unavailable", message: "无法恢复", retryable: false, traceId: "trace" });
+    for (const streamState of ["reconnecting", "connected"] as const) {
+      expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState })).toBe(state);
+    }
+    noLiveProgress(state);
+  });
+  it("keeps a separate research confirmation prompt when the conversational turn ends", () => {
+    let state = apply(progressState(), "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" });
+    state = apply(state, "turn.completed", { status: "completed", settlementState: "settled" });
+    noLiveProgress(state); expect(state.activeTurn?.toolCalls.find(call => call.callId === "confirm")?.status).toBe("pending_confirmation");
+    expect(state.activeTurn?.toolCalls[0].hits).toEqual([hit]);
+  });
+  it.each(["cancelled", "failed"] as const)("does not apply a %s turn's old progress, errors and receipts to the next turn", terminal => {
+    let state = apply(progressState(), "turn.completed", { status: terminal, settlementState: "settled" });
+    state = agentWorkspaceReducer(state, { type: "TURN_START", turn: recoveryTurn({ turnId: "t2" }) });
+    noLiveProgress(state); expect(state.activeTurn?.toolCalls).toEqual([]);
+    const nextEvent: AgentSSEEvent = { id: "t2:1", v: 1, turnId: "t2", seq: 1, at: stamp, event: "thinking.delta", payload: { phase: "planning", status: "started" } };
+    state = agentWorkspaceReducer(state, { type: "SSE_EVENT", event: nextEvent });
+    expect(apply(state, "thinking.delta", { phase: "retrieving", status: "started" })).toBe(state);
+    expect(agentWorkspaceReducer(state, { type: "STREAM_STATE", turnId: "t1", streamState: "connected" })).toBe(state);
+    expect(agentWorkspaceReducer(state, { type: "TURN_FAILURE", turnId: "t1", failure: agentFailure(new Error("late")) })).toBe(state);
+    state = agentWorkspaceReducer(state, { type: "TURN_STATUS", turn: recoveryTurn({ state: "cancelled" }) });
+    expect(state.activeTurn).toMatchObject({ turnId: "t2", thinkingPhase: "planning", thinkingStatus: "started" });
+  });
+
+  it.each(["retrieving", "synthesizing", "finalizing"] as const)("stops %s immediately and keeps completed evidence until authoritative hydration", async phase => {
+    show(); const channel = await send();
+    await emit(channel, "tool.called", { callId: "done", tool: "kb_decision_search", status: "started" });
+    await emit(channel, "tool.result", { callId: "done", status: "completed", sourceArchived: false, result: { hits: [hit] } });
+    await emit(channel, "thinking.delta", { phase, status: "in_progress" });
+    if (phase !== "retrieving") await emit(channel, "message.delta", { messageId: "answer", text: "正在生成的回答" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    await within(statusCard()).findByRole("heading", { name: "已取消" }); noThinking();
+    expect(screen.getByLabelText("检索来源").textContent).toContain(hit.text);
+    expect(calls("/api/agent/turns/t1/events")[0][1]?.signal?.aborted).toBe(true); expect(channel.cancel).toHaveBeenCalled();
+    await act(async () => detail.resolve(json(details.s1))); await flush(); noThinking();
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it.each(["failed", "cancelled", "completed"] as const)("ends progress on an automatic SSE %s before the history read finishes", async state => {
+    show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    await emit(channel, "turn.completed", { status: state, settlementState: "pending" }); noThinking();
+    if (state !== "completed") { expect(within(statusCard()).getByText("结算确认中")).toBeTruthy(); expect(statusCard().dataset.state).toBe(state); }
+    await act(async () => detail.resolve(json(details.s1))); await flush(); noThinking();
+  });
+  it.each(["failed", "cancelled"] as const)("renders the same %s request after refresh, conversation/project switches and full hydration", async state => {
+    let view = show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "in_progress" });
+    Object.assign(turns.t1, { state, errorCode: state === "failed" ? "tool_failed" : "cancelled", settlementState: "pending" });
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await within(statusCard()).findByRole("heading", { name: state === "failed" ? "失败" : "已取消" }); noThinking();
+    expect(channel.cancel).toHaveBeenCalled(); // The receipt stops the stream even while the detail read is pending.
+    await act(async () => detail.resolve(json(details.s1))); await flush(); intercept = undefined;
+    expect(channel.cancel).toHaveBeenCalled();
+    const snapshot = statusCard().textContent;
+    for (const target of ["A 第二对话", "B 对话"]) {
+      fireEvent.click(screen.getByRole("button", { name: target })); await flush();
+      fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await flush();
+      noThinking(); expect(statusCard().textContent).toBe(snapshot);
+    }
+    view.unmount(); view = show(); await ready(); noThinking(); expect(statusCard().textContent).toBe(snapshot);
+    expect(within(statusCard()).getByText("结算确认中")).toBeTruthy(); expect(turnPosts()).toHaveLength(1); view.unmount();
+  });
+  it("ends progress on an SSE error and ignores late tool/thinking chunks while accepting its final receipt", async () => {
+    show(); const channel = await send(); await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" });
+    await emit(channel, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" }); noThinking();
+    await emit(channel, "thinking.delta", { phase: "searching", status: "started" });
+    await emit(channel, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" }); noThinking();
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(statusCard().dataset.state).toBe("failed"); expect(screen.getByText("结算确认中")).toBeTruthy(); noThinking();
+  });
+  it("keeps the full answer and citation through an error and suppressed progress in the real SDK", async () => {
+    const snapshots = observeLiveTurns(); show(); const channel = await send();
+    await emit(channel, "message.delta", { messageId: "answer", text: "valid prefix" });
+    await emit(channel, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    await emit(channel, "thinking.delta", { phase: "retrieving", status: "started" }); noThinking();
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 3, lastEventId: "t1:3", replayIncomplete: false });
+    await emit(channel, "message.delta", { messageId: "answer", text: " valid suffix" });
+    const citation = { citationId: "kept", title: "保留的引用", url: "https://example.org/source" };
+    await emit(channel, "citation.attached", citation);
+    expect(screen.getByText("valid prefix valid suffix")).toBeTruthy(); expect(screen.getByRole("link", { name: "保留的引用" })).toBeTruthy();
+    const detail = deferred<Response>(); intercept = path => path === "/api/agent/sessions/s1" ? detail.promise : undefined;
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" });
+    expect(snapshots.at(-1)).toMatchObject({ lastSeq: 6, lastEventId: "t1:6", replayIncomplete: false,
+      streamingBody: "valid prefix valid suffix", citations: [citation], terminalStatus: "failed" });
+    expect(screen.getByText("valid prefix valid suffix")).toBeTruthy(); expect(screen.getByRole("link", { name: "保留的引用" })).toBeTruthy();
+    expect(screen.queryByText("执行状态已恢复，部分过程无法回放")).toBeNull(); noThinking();
+    await act(async () => detail.resolve(json(details.s1))); await flush();
+  });
+  it.each([false, true])("loads a research confirmation arriving after an SSE error (answer already saved: %s)", async savedAnswer => {
+    show(); const channel = await send();
+    if (savedAnswer) {
+      details.s1.messages.push({ messageId: "answer", sessionId: "s1", turnId: "t1", role: "assistant", body: "已形成的回答", sourceRefs: [], createdAt: stamp });
+      await emit(channel, "message.delta", { messageId: "answer", text: "已形成的回答" });
+      fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+      fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await flush();
+    }
+    const active = channels.at(-1)!, card = researchCard({ callId: "confirm" }), read = deferred<Response>();
+    intercept = path => path === "/api/agent/tool-calls/confirm" ? read.promise : undefined;
+    // A new handle replays the same server journal when returning to this conversation.
+    if (savedAnswer) await emit(active, "message.delta", { messageId: "answer", text: "已形成的回答" });
+    await emit(active, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" });
+    await emit(active, "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" });
+    await waitFor(() => expect(calls("/api/agent/tool-calls/confirm")).toHaveLength(1));
+    await emit(active, "tool.called", { callId: "confirm", tool: "research_query", status: "pending_confirmation" }, active.seq);
+    expect(calls("/api/agent/tool-calls/confirm")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "查看研究请求" })).toBeTruthy();
+    if (savedAnswer) expect(screen.getByText("已形成的回答")).toBeTruthy();
+    await act(async () => read.resolve(json(card))); await flush();
+    const confirmation = await screen.findByRole("region", { name: "深度研究确认" });
+    expect(within(confirmation).getByDisplayValue(card.query)).toBeTruthy();
+    expect(confirmations()).toHaveLength(0); expect(calls(/\/research-drafts$/, "POST")).toHaveLength(0); expect(turnPosts()).toHaveLength(1); noThinking();
+  });
+  it("recovers activity and answer text after an SSE error, EOF and automatic SDK reconnect", async () => {
+    const retry = deferred<void>(), sleep = vi.fn((_milliseconds: number, _signal?: AbortSignal) => retry.promise), snapshots = observeLiveTurns();
+    show(undefined, { streamClient: new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep }) });
+    const first = await send(); await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    await emit(first, "error", { code: "tool_failed", message: "工具失败", retryable: false, traceId: "trace" }); noThinking();
+    expect(snapshots.at(-1)).toMatchObject({ streamState: "failed", lastSeq: 2 });
+    await act(async () => first.close()); await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+    expect(snapshots.at(-1)?.streamState).toBe("reconnecting");
+    expect(screen.getByText("连接中断，正在按已接收事件恢复当前执行。请勿重复发送。")).toBeTruthy();
+    await act(async () => retry.resolve()); await waitFor(() => expect(channels).toHaveLength(2));
+    expect(snapshots.at(-1)?.streamState).toBe("connected");
+    expect(new Headers(calls("/api/agent/turns/t1/events")[1][1]?.headers).get("Last-Event-ID")).toBe("t1:2");
+    await emit(channels[1], "thinking.delta", { phase: "searching", status: "started" }, 3);
+    expect(screen.getByText("搜索相关资料…")).toBeTruthy();
+    await emit(channels[1], "message.delta", { messageId: "answer", text: "自动恢复后的完整回答" }, 4);
+    expect(screen.getByText("自动恢复后的完整回答")).toBeTruthy();
+    expect(snapshots.at(-1)).toMatchObject({ streamState: "connected", lastSeq: 4, lastEventId: "t1:4", replayIncomplete: false, failure: undefined });
+    await emit(channels[1], "turn.completed", { status: "completed", settlementState: "settled" }, 5);
+    expect(screen.getByText("自动恢复后的完整回答")).toBeTruthy(); noThinking(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("fences an old generation after reconnecting the same turn, including late research confirmations", async () => {
+    const options: AgentStreamOptions[] = [], snapshots = observeLiveTurns();
+    const streamTurn = vi.fn((turnId: string, next: Omit<AgentStreamOptions, "turnId"> = {}) => {
+      options.push({ ...next, turnId });
+      return { abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}) };
+    });
+    const notify = (index: number, type: AgentSSEEventType, payload: unknown, seq: number) => act(() => {
+      options[index].onEvent!({ id: `t1:${seq}`, v: 1, turnId: "t1", seq, at: stamp, event: type, payload } as AgentSSEEvent);
+    });
+    show(undefined, { streamClient: { streamTurn, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+    await ready(); fireEvent.change(composer(), { target: { value: "同一请求的恢复" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(1));
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 1);
+    act(() => options[0].onError!(new AgentApiError("offline", "stream_disconnected", 0))); noThinking();
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(options).toHaveLength(2)); await flush();
+    expect(options.map(option => option.turnId)).toEqual(["t1", "t1"]); expect(options[1].lastEventId).toBe("t1:1");
+    act(() => options[1].onStateChange!("connected"));
+    notify(1, "thinking.delta", { phase: "planning", status: "started" }, 2);
+    const currentSnapshot = snapshots.at(-1);
+    act(() => { options[0].onStateChange!("reconnecting"); options[0].onStateChange!("connected"); });
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 3);
+    notify(0, "tool.called", { callId: "stale-confirm", tool: "research_query", status: "pending_confirmation" }, 4);
+    expect(snapshots.at(-1)).toBe(currentSnapshot); expect(calls("/api/agent/tool-calls/stale-confirm")).toHaveLength(0);
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    notify(1, "message.delta", { messageId: "answer", text: "同一请求已恢复" }, 3);
+    expect(screen.getByText("同一请求已恢复")).toBeTruthy(); expect(snapshots.at(-1)).toMatchObject({ lastSeq: 3, replayIncomplete: false });
+    expect(turnPosts()).toHaveLength(1);
+  });
+  it("clears progress after an HTTP stream error and can explicitly reconnect the same server request", async () => {
+    const retry = deferred<void>(), client = new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep: () => retry.promise });
+    show(undefined, { streamClient: client }); const first = await send();
+    await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    intercept = path => path.endsWith("/events") ? json({ detail: { code: "stream_conflict" } }, 409) : undefined;
+    await act(async () => first.close()); await act(async () => retry.resolve());
+    await screen.findByRole("heading", { name: "已提交，正在确认" }); noThinking(); expect(composer().disabled).toBe(true);
+    intercept = undefined; fireEvent.click(within(statusCard()).getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(channels).toHaveLength(2));
+    await emit(channels[1], "thinking.delta", { phase: "searching", status: "started" }, 2);
+    expect(screen.getByText("搜索相关资料…")).toBeTruthy(); expect(turnPosts()).toHaveLength(1);
+  });
+  it("cancels a reconnect timer and never brings the old progress into the next request", async () => {
+    const retry = deferred<void>(), sleep = vi.fn((_milliseconds: number, _signal?: AbortSignal) => retry.promise);
+    show(undefined, { streamClient: new WorkbenchAgentStreamClient(api, { fetchImpl: fetcher, sleep }) });
+    const first = await send(); await emit(first, "thinking.delta", { phase: "retrieving", status: "started" });
+    await act(async () => first.close()); await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(statusCard()).getByRole("button", { name: "停止" }));
+    await within(statusCard()).findByRole("heading", { name: "已取消" }); await flush(); noThinking();
+    expect(sleep.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => retry.resolve()); await flush(); expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
+    await send("紧接着的下一轮"); await waitFor(() => expect(channels).toHaveLength(2)); noThinking();
+    await emit(channels[1], "thinking.delta", { phase: "planning", status: "started" });
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    expect(calls("/api/agent/turns/t1/events")).toHaveLength(1);
+  });
+  it.each(["cancelled", "failed", "completed"] as const)("fences late callbacks from a %s connection before and after sending the next request", async terminal => {
+    const options: AgentStreamOptions[] = [], snapshots = observeLiveTurns();
+    const stream = vi.fn((turnId: string, next: Omit<AgentStreamOptions, "turnId"> = {}) => {
+      options.push({ ...next, turnId });
+      return { abort: vi.fn(), cancelTurn: vi.fn(), getLastEventId: () => null, done: new Promise(() => {}) };
+    });
+    const notify = (index: number, type: AgentSSEEventType, payload: unknown, seq: number) => act(() => {
+      const turnId = options[index].turnId;
+      options[index].onEvent!({ id: `${turnId}:${seq}`, v: 1, turnId, seq, at: stamp, event: type, payload } as AgentSSEEvent);
+    });
+    show(undefined, { streamClient: { streamTurn: stream, clear: vi.fn() } as unknown as WorkbenchAgentStreamClient });
+    await ready(); fireEvent.change(composer(), { target: { value: "第一轮" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(1));
+    notify(0, "thinking.delta", { phase: "retrieving", status: "started" }, 1);
+    Object.assign(turns.t1, { state: terminal, settlementState: "settled" });
+    notify(0, "turn.completed", { status: terminal, settlementState: "settled" }, 2); await flush(); noThinking();
+    const lateCallbacks = () => {
+      notify(0, "thinking.delta", { phase: "retrieving", status: "in_progress" }, 3);
+      notify(0, "tool.called", { callId: "late", tool: "kb_decision_search", status: "started" }, 4);
+      notify(0, "tool.called", { callId: "stale-confirm", tool: "research_query", status: "pending_confirmation" }, 5);
+      act(() => { options[0].onStateChange!("reconnecting"); options[0].onStateChange!("connected"); options[0].onError!(new AgentApiError("late", "stream_disconnected", 0)); });
+    };
+    const terminalSnapshot = snapshots.at(-1);
+    lateCallbacks(); noThinking(); expect(snapshots.at(-1)).toBe(terminalSnapshot);
+    fireEvent.change(composer(), { target: { value: "第二轮" } }); fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(options).toHaveLength(2)); noThinking();
+    notify(1, "thinking.delta", { phase: "planning", status: "started" }, 1);
+    const nextSnapshot = snapshots.at(-1); lateCallbacks(); expect(snapshots.at(-1)).toBe(nextSnapshot);
+    expect(screen.getByText("规划研究步骤…")).toBeTruthy(); expect(screen.queryByText("检索知识来源…")).toBeNull();
+    expect(turnPosts()).toHaveLength(2); expect(options).toHaveLength(2);
+    expect(calls("/api/agent/tool-calls/stale-confirm")).toHaveLength(0);
+  });
+});
+
 describe("state-machine isolation, idempotence and XSS safety", () => {
   function runningState() {
     let state = createInitialAgentWorkspaceState(); state = agentWorkspaceReducer(state, { type: "SELECT_SESSION", sessionId: "s1", projectId: "p1" });
