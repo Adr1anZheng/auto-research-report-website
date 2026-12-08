@@ -18,17 +18,17 @@ type Reading = {
 const operatorReading: readonly Reading[] = [
   {
     problem: "kernel-search",
-    detail: "根据编译、数值与设备计时选择下一轮，积累通过的代码和失败记录。",
+    detail: "从现有内核出发，试不同的计算安排和数据读写方式，再用检查结果和耗时选择下一轮。",
     works: [["ForgeKernel", "forgekernel"], ["JustGoal", "justgoal"], ["KernelFoundry", "kernelfoundry"], ["CUDA Agent", "cuda-agent"], ["KernelSeek", "kernelseek"], ["Houmao", "houmao"]],
   },
   {
     problem: "kernel-integration",
-    detail: "在强基线与留出形状上验算，再测候选接回引擎后的分派、回退和服务性能。",
+    detail: "用搜索时没见过的输入检查结果，再把候选放回引擎，实测真实请求有没有变快。",
     works: [["Atrex-Bench / AKA", "atrex"], ["AutoTuneBench", "autotunebench"], ["SOL-ExecBench", "sol-execbench"], ["FlashInfer-Bench", "flashinfer-bench"], ["KernelOPT", "kernelopt"], ["Kernel-Smith", "kernel-smith"]],
   },
   {
     problem: "kernel-portability",
-    detail: "用新设备复测分块、访存和并行策略。昇腾还要联调主机 tiling 和设备核。",
+    detail: "不同加速卡擅长的计算和数据搬运方式不同。把经验带到新设备，再验证哪些改法有效。",
     works: [["MetaInfer", "metainfer"], ["GEAK", "geak"], ["KernelEvolve", "kernelevolve"], ["AscendOptimizer", "ascendoptimizer"], ["EvoKernel", "evokernel"]],
   },
 ];
@@ -36,17 +36,17 @@ const operatorReading: readonly Reading[] = [
 const frameworkReading: readonly Reading[] = [
   {
     problem: "engine-architecture",
-    detail: "从实测定位热点。SEIS 跨轮继承代码，EngineTailor 让可运行方案在多个最小完整引擎之间复用。",
+    detail: "先测时间花在哪里，再持续改进引擎。SEIS 继承上一轮的代码，EngineTailor 在不同引擎间复用可运行的方案。",
     works: [["SEIS", "seis"], ["EngineTailor", "enginetailor"], ["Herschel", "herschel"], ["VibeServe", "vibeserve"], ["WeaveLayer", "weavelayer"], ["RoofLang", "rooflang"]],
   },
   {
     problem: "live-state",
-    detail: "区分可重载代码和常驻状态，在各 rank 一致后恢复流量。切换失败时撤回或恢复。",
+    detail: "更新运行中的代码时保留可复用的模型参数和缓存。多卡切换要对齐版本，失败时撤回或进入恢复流程。",
     works: [["RSInfer 技术报告", "rsinfer-paper"], ["跨重载前缀缓存", "rsinfer-5"]],
   },
   {
     problem: "acceptance",
-    detail: "用搜索策略与仿真节约真机时间，再用留出请求独立核对输出、Goodput 与长短请求的延迟。",
+    detail: "先筛选值得上机测试的候选，再用没参与优化的请求核对输出、长短请求的延迟，以及每秒有多少请求在时限内成功完成。",
     works: [["A2Optimizer", "a2optimizer"], ["Arbor", "arbor"], ["Simthesizer", "simthesizer"], ["SWE-Serve", "swe-serve"], ["DistServe", "distserve"]],
   },
 ];
@@ -70,11 +70,14 @@ function ReadingLinks({ group, items }: { group: (typeof rsiProblemGroups)[numbe
 export default function RsiGuide() {
   const [operators, framework] = rsiProblemGroups;
   return <article className="rsi-guide" aria-label="推理引擎自进化导引">
-    <p className="rsi-guide-intro">RSI（Recursive Self-Improvement，递归自优化）用实测反馈持续改进推理引擎。Agent 或工程师带着已验收的代码、测量和失败记录进入下一轮。</p>
+    <div className="rsi-guide-intro">
+      <p>推理引擎是让模型处理请求的软件。它安排哪些请求一起算、管理请求缓存，并调用注意力、矩阵乘法等算子。算子描述要做的计算，内核是这项计算在 GPU 或 NPU 上运行的代码。编程 Agent 根据测量结果改算子或引擎代码，再跑测试。RSI（Recursive Self-Improvement，递归自优化）就是让这轮改进的结果成为下一轮的起点。</p>
+      <p>以注意力内核为例，先在目标设备上用一组固定输入记录原实现的输出和耗时，把它作为基线。Agent 发现时间主要花在读取数据上，就尝试改变每次读取的数据块大小。用同一组输入检查候选输出是否符合允许误差，再按同样方式计时。通过检查且更快就保留候选，否则沿用旧实现。把代码、测量条件、结果和失败原因交给下一轮，后续可以接着试，也能避开已知的弯路。</p>
+    </div>
 
     <section className="rsi-guide-section" aria-labelledby="rsi-operators-heading">
       <h2 id="rsi-operators-heading">{operators.title}</h2>
-      <p>从内核实现出发，用真实张量形状和设备反馈搜索候选，最后在引擎的请求路径上验证。</p>
+      <p>把新内核接回推理引擎后，还要用真实请求复测，看看单次计算省下的时间能带来多少服务收益。</p>
       <ReadingLinks group={operators} items={operatorReading} />
       <figure className="rsi-figure">
         <div className="rsi-unit-pair rsi-kernel-results">
@@ -101,13 +104,13 @@ export default function RsiGuide() {
             <ArrowDown size={20} aria-hidden="true" />
             <div className="rsi-unit-pair">
               <div><strong>逻辑单元</strong><span>调度、模型层与算子</span></div>
-              <div><strong>状态单元</strong><span>权重、KV 池与通信组</span></div>
+              <div><strong>状态单元</strong><span>模型参数、请求缓存与多卡通信组</span></div>
             </div>
           </div>
-          <figcaption>逻辑按声明的接口访问状态。切换时按依赖决定复用、重录图、排空或迁移状态。 <a href={rsinferRepository} target="_blank" rel="noreferrer">RSInfer 项目 ↗</a></figcaption>
+          <figcaption>切换前，微内核判断现有资源可以继续用，还是需要重新准备执行步骤、等待在途请求退出或迁移缓存。 <a href={rsinferRepository} target="_blank" rel="noreferrer">RSInfer 项目 ↗</a></figcaption>
         </figure>
         <figure className="rsi-figure rsi-benchmark">
-          <div className="rsi-benchmark-label">改 FCFS 策略到恢复服务的耗时</div>
+          <div className="rsi-benchmark-label">修改先到先服务策略到新版本可接收请求的耗时</div>
           <ul>
             {changeBench.map(({ engine, seconds }) => <li key={engine}>
               <span>{engine}</span>

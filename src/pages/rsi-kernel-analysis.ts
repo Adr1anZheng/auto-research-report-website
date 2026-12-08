@@ -33,9 +33,9 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
     title: "怎样迭代出更快的算子？",
     priorityBadge: "候选生成",
     gap: {
-      background: "从参考实现或已有内核出发，Agent 需要用编译、数值和设备计时判断该调分块、改访存，还是换一条计算路径。",
-      existingLimitations: "AlphaEvolve 和 KernelFoundry 保留可继续改写的候选。ForgeKernel 继承通过的内核及硬件解释，JustGoal 比较通用 Agent 与专用流程在不同形状覆盖下的表现。",
-      researchOpportunity: "固定种子、设备和试验预算，对比独立采样、继续优化和多路线搜索。记录首次通过时间、超过调优基线的比例和留出形状收益。",
+      background: "在同一算子和设备上反复试验时，每轮从初始代码重新生成，容易重复验证已经试过的修改。只留当前最快的实现，也可能过早丢掉还能改进、或对其他输入形状更合适的路线。在有限的上机预算内，有效探索的候选就会变少。",
+      existingLimitations: "ForgeKernel 把已通过的内核和验证过的硬件经验交给下一轮，KernelFoundry 保留访存和并行方式不同的候选，给多条路线留下继续优化的机会。两者的收益仍受测过的形状、设备和试验预算限制，换输入或设备需要复测。",
+      researchOpportunity: "固定初始内核、设备和上机次数，对比各轮独立生成、只继承当前最优、保留多条实现路线。记录首次通过时间及留出形状上超过同一调优基线的比例。",
     },
     papers: [
       forgeKernel,
@@ -383,14 +383,14 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "作者对 12 个 robust-kbench 任务做搜索，指定配置的前向最高约 2.5×。留出形状显示 LayerNorm 与 MNIST Linear-ReLU 的收益可能回落，ResNet 个案较稳定。",
-          experimentalConditions: "论文图 4、图 5 展示选定任务、形状与测量条件。演化迭代围绕一个指定形状开展，泛化测试再换用其他形状。",
+          performanceSummary: "图 4 的 MNIST Linear-ReLU 前向个案在指定形状上相对 PyTorch eager 加速约 2.5×。图 5 换用搜索时未见的输入形状后，MNIST Linear-ReLU 与 LayerNorm 的加速回落，ResNet Block 在所测形状上仍有收益。",
+          experimentalConditions: "内核在单张 H100 上用 CUDA 12.4 测量。图 4 按每任务一个形状优化运行时间。图 5 标注 MNIST Linear-ReLU 的优化形状为批量 64、D=128，并另测留出形状。",
           limitations: "模型筛查仍会错判。较快的初筛可降低设备开销，部署判断依赖真实设备上的数值、性能和适用形状。",
           engineeringApplicability: "适合设计能反复演化的受保护评测，保留训练和留出形状以及性能退化记录。",
         },
         evidenceRefs: [
           { refId: "RB1", section: "§3–4 任务规范与软验证", quoteExcerpt: "原文转述。评估覆盖多配置和不同计算路径，模型审查与设备检验相互补充。", metrics: [], sourceUrl: robustPdf },
-          { refId: "RB2", section: "图 4、图 5 测速及泛化", quoteExcerpt: "原文转述。选定前向案例有明显收益，留出形状表现因操作而异。", metrics: ["12 个任务，指定配置前向最高约 2.5×"], sourceUrl: robustPdf },
+          { refId: "RB2", section: "图 4、图 5 单形状测速及留出形状复测", quoteExcerpt: "原文转述。MNIST Linear-ReLU 在优化形状上提速，换用未见形状后收益回落。ResNet Block 的收益覆盖所测形状。", metrics: ["H100，MNIST Linear-ReLU 前向相对 PyTorch eager 约 2.5×", "优化用形状为批量 64、D=128，留出形状另测"], sourceUrl: `${robustPdf}#page=7` },
         ],
       },
       {
@@ -495,13 +495,14 @@ export const rsiKernelProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "一个前沿配置在 56 个复核题中有 22 个可靠加速，成功加速样本的中位为 1.235×。七个模型工作负载的可触达时间占比为 8.9–58.2%。",
-          experimentalConditions: "使用作者选取的 KernelBench L1 子集，以及三个领域的七种工作负载剖析。",
+          performanceSummary: "GPT-5.6 生成的 Triton 内核在 56 道题中有 22 道经独立复测确认加速，这 22 个内核的加速中位数为 1.235×。逐题以 PyTorch eager、torch.compile（Inductor）和同设备预录的 Inductor 计时中的最快结果为参考。另一组工作负载剖析中，七种配置的可触达时间占比为 8.9–58.2%。",
+          experimentalConditions: "算子复测使用 KernelBench L1 的单算子题，60 题中剔除 4 道正确性检查无效的题，采用 A100 80GB 和 BF16。可触达时间来自 Transformer、卷积网络与推荐模型的运行剖析。",
           limitations: "可触达比例取决于库函数是否在搜索范围以及设备和具体负载。论文的端到端预测来自耗时分解，宜另做服务实测。",
           engineeringApplicability: "先从实际 profile 统计候选的覆盖比例，再用真实引擎的请求级指标检验收益。",
         },
         evidenceRefs: [
-          { refId: "WR1", section: "评测与可触达时间分析", quoteExcerpt: "原文转述。作者把可加速的 isolated 测试与真实模型中相应算子的时间占比配对分析。", metrics: ["22/56 个复核题确认加速，中位 1.235×", "七个工作负载可触达比例 8.9–58.2%"], sourceUrl: reachPdf },
+          { refId: "WR1", section: "§2、§3 与 §4.2 基线和独立复测", quoteExcerpt: "原文转述。以逐题最快的 PyTorch 参考计时比较，复测确认的加速样本用于计算中位数。", metrics: ["GPT-5.6 生成 Triton，22/56 个任务确认加速", "22 个加速样本的中位为 1.235×"], sourceUrl: `${reachPdf}#page=3` },
+          { refId: "WR2", section: "§6 表 3 实际工作负载的可触达时间", quoteExcerpt: "原文转述。作者按设备事件区分可改写算子、强库路径及其他开销。", metrics: ["七种工作负载配置可触达比例 8.9–58.2%"], sourceUrl: `${reachPdf}#page=5` },
         ],
       },
       autoTuneBench,

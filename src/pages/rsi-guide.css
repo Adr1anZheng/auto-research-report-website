@@ -11,6 +11,14 @@
   line-height: 1.8;
 }
 
+.rsi-guide-intro p {
+  margin: 0;
+}
+
+.rsi-guide-intro p + p {
+  margin-top: 0.65rem;
+}
+
 .rsi-guide-section {
   min-width: 0;
   padding: clamp(1rem, 3vw, 1.8rem);

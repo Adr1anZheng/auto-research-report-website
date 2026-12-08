@@ -372,14 +372,15 @@ const rsiFrameworkProblems: readonly AclGraphProblem[] = [
           ],
         },
         effectsAndLimits: {
-          performanceSummary: "相对论文选取的系统基线，作者报告在维持超过 90% 请求满足延迟约束时，最高支持 7.4× 请求量，另一对照下可承受最多 12.6× 更严格的 SLO。",
-          experimentalConditions: "OSDI 2024 §6 的不同模型、工作负载和服务目标对照。不同增益对应各自的运行点。",
+          performanceSummary: "在 OPT-13B 的 ShareGPT 聊天负载下，DistServe 每 GPU 可承载的最大请求速率（请求/秒）约为 DeepSpeed-MII 的 7.4×。在 OPT-66B 的 LongBench 摘要负载下，固定每 GPU 请求速率，用同一系数缩放 TTFT 和 TPOT 上限。保持同一达标率时，DistServe 所能满足的两项最紧上限均约为 vLLM 的 1/12.6。",
+          experimentalConditions: "两项实验均用 NVIDIA A100 80GB，目标是 90% 的请求同时满足首 token 等待时间（TTFT）和每输出 token 平均耗时（TPOT）的上限。聊天的上限分别为 250 ms 和 100 ms，摘要从 15 s 和 150 ms 起同比例缩放。",
           limitations: "收益受请求分布、GPU 配置、并行方案及 KV 传输成本影响。论文关注服务架构与 Goodput，候选的自进化验证仍需额外流程。",
           engineeringApplicability: "可借鉴联合延迟目标与达标率衡量方式，评价 Agent 生成的内核、调度或缓存改动。",
         },
         evidenceRefs: [
           { refId: "D1", section: "§2.1、§3 服务指标与目标", quoteExcerpt: "原文转述。应用分别设置首 token 与每输出 token 延迟目标，满足目标的请求比例约束可承载速率。", metrics: ["TTFT、TPOT、SLO attainment、每 GPU Goodput"], sourceUrl: distServePdf },
-          { refId: "D2", section: "§6 评测及原文摘要", quoteExcerpt: "原文转述。增加请求速率与收紧服务目标分别评测，摘要列出的倍数是不同实验中的最大值。", metrics: ["最高 7.4× 请求量或 12.6× 更严格 SLO", "超过 90% 请求满足延迟约束"], sourceUrl: "https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin" },
+          { refId: "D2", section: "§6.2 图 8(a) 与表 1 聊天负载", quoteExcerpt: "原文转述。固定两个延迟门槛，逐步提高请求速率，比较 90% 达标率下每卡可承载的最大速率。", metrics: ["OPT-13B、ShareGPT，TTFT ≤ 250 ms、TPOT ≤ 100 ms", "每 GPU 请求速率约为 DeepSpeed-MII 的 7.4×"], sourceUrl: `${distServePdf}#page=11` },
+          { refId: "D3", section: "§6.2 图 9(b) 与表 1 摘要负载", quoteExcerpt: "原文转述。固定请求速率，同时同比例调整两个延迟门槛，以 90% 达标率找到可承受的最小系数。", metrics: ["OPT-66B、LongBench，基准 TTFT 15 s、TPOT 150 ms", "最小 SLO 缩放系数约为 vLLM 的 1/12.6"], sourceUrl: `${distServePdf}#page=12` },
         ],
       },
       ...optimizationBudgetPapers,

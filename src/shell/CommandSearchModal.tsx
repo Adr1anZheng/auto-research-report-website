@@ -100,7 +100,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
       if (t.id === "rsi" && needle) {
         for (const { problem, card } of rsiCards) {
           if (card.kind !== "paper") continue;
-          const fields = [card.title, card.id, card.arxivId, card.url];
+          const fields = [card.title, card.id, card.arxivId, card.url, card.summaryLine];
           if (!fields.some(value => value?.toLowerCase().includes(needle))) continue;
           list.push({
             id: `topic-rsi-card-${card.id}`,
