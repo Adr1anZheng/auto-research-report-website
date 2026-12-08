@@ -1,7 +1,10 @@
 import type { ResearchJob } from "./research-api";
-import { parseReportInfo, type ReportInfo } from "./workbench-quality";
+import { parseReportInfo, parseResearchQuality, researchTitle, type ReportInfo, type ResearchQuality } from "./workbench-quality";
 
+export type MemberRole = "viewer" | "researcher" | "maintainer" | "admin";
 export type Member = {
+  role?: MemberRole;
+  authz_version?: number;
   user_id: string; auth_provider: "github" | "local"; auth_kind?: "github" | "local"; github_id: number | null; github_login: string | null;
   username: string; display_name: string; is_admin: boolean; status: string;
   daily_generation_limit: number; active_job_limit: number; created_at?: number; last_login_at?: number | null;
@@ -13,7 +16,8 @@ export type Study = {
 };
 export type Conversation = Study & { projectId: string | null; storageStudyId: string; requestCount: number; legacy: boolean; latestJob?: Job };
 export type OwnerReport = Job & { projectId?: string; projectName?: string; conversationId?: string; conversationName?: string };
-export type Job = ResearchJob & {
+export type Job = ResearchJob & Partial<ResearchQuality> & {
+  title?: string;
   studyId: string; number: number; createdAt: string; updatedAt?: string; completedAt?: string;
   retryOf?: string; retryable?: boolean; reportExpiresAt?: string; reportExpired?: boolean;
   reviewOutcome?: string; synthesisOutcome?: string;
@@ -34,14 +38,14 @@ export type MemberResolution = { github_id: number; github_login: string; confir
 
 export type DeleteState = "none" | "pending" | "complete";
 export type CatalogCoverage = { startDate: string | null; endDate: string | null };
-export type CatalogQuality = ReportInfo & { issuesTruncated: boolean };
+export type CatalogQuality = ReportInfo & ResearchQuality & { issuesTruncated: boolean };
 export type CursorPage<T> = { items: T[]; nextCursor?: string };
 export type ArchivedReport = { reportId: string; studyId: string; studyName?: string; number: number; finishedAt?: string; userReadableUntil: string; archivedAt?: string; deleteState: DeleteState };
 export type DeleteReceipt = { reportId: string; deleteState: "pending" | "complete"; operationId?: string };
 export type AdminRecord = { id: string; userId: string; githubLogin?: string | null; username?: string; studyId: string; studyName?: string; number: number; query: string; days: number;
   status: Job["status"]; stage?: string; stageHistory?: string[]; createdAt: string; updatedAt?: string; startedAt?: string; finishedAt?: string; errorCode?: string; retryable?: boolean; reportId?: string };
 export type AdminReport = { id: string; reportId: string; jobId: string; userId: string; githubLogin?: string | null; username?: string; studyId: string; studyName?: string; number: number;
-  query: string; days: number; finishedAt: string; userReadableUntil: string; reportArchived: boolean; contentState: "ready" | "unavailable" | "deleting"; reportVersion: string;
+  title?: string; query: string; days: number; finishedAt: string; userReadableUntil: string; reportArchived: boolean; contentState: "ready" | "unavailable" | "deleting"; reportVersion: string;
   quality?: CatalogQuality; coverage?: CatalogCoverage; formats: Partial<Record<"html" | "pdf" | "json", string>> };
 export type ResearchFilters = { userId?: string; studyId?: string; status?: Job["status"]; archive?: "all" | "online" | "archived"; from?: string; until?: string };
 
@@ -110,6 +114,13 @@ function authErrorMessage(code: string, status = 0, retryAfter: string | null = 
 }
 export function parseMember(value: unknown): Member {
   const data = obj(value);
+  if (data.role !== undefined && !["viewer", "researcher", "maintainer", "admin"].includes(data.role)) {
+    throw new WorkbenchError(unavailable, "invalid_response");
+  }
+  if (data.authz_version !== undefined && (typeof data.authz_version !== "number"
+    || !Number.isSafeInteger(data.authz_version) || data.authz_version < 1)) {
+    throw new WorkbenchError(unavailable, "invalid_response");
+  }
   if ((data.auth_kind !== undefined && data.auth_kind !== "github" && data.auth_kind !== "local")
     || (data.auth_provider !== undefined && data.auth_provider !== "github" && data.auth_provider !== "local")
     || (data.auth_provider !== undefined && data.auth_kind !== undefined && data.auth_provider !== data.auth_kind)) {
@@ -128,7 +139,9 @@ export function parseMember(value: unknown): Member {
     || !Number.isInteger(data.daily_generation_limit) || !Number.isInteger(data.active_job_limit)) {
     throw new WorkbenchError(unavailable, "invalid_response");
   }
-  return { user_id: data.user_id, auth_provider: provider, auth_kind: provider, github_id: data.github_id, github_login: data.github_login,
+  return { ...(data.role !== undefined ? { role: data.role } : {}),
+    ...(data.authz_version !== undefined ? { authz_version: data.authz_version } : {}),
+    user_id: data.user_id, auth_provider: provider, auth_kind: provider, github_id: data.github_id, github_login: data.github_login,
     username: username || data.github_login, display_name: displayName,
     is_admin: data.is_admin, status: data.status, daily_generation_limit: data.daily_generation_limit,
     active_job_limit: data.active_job_limit, created_at: typeof data.created_at === "number" ? data.created_at : undefined,
@@ -154,11 +167,12 @@ export function parseJob(value: unknown, studyId: string): Job {
     || ![7, 30, 90, 180, 365].includes(data.days)) throw new WorkbenchError(unavailable, "invalid_response");
   const id = identifier(data.id);
   const stages = ["searching", "supplementing_1", "supplementing_2", "synthesizing", "reviewing", "revising", "rendering"];
+  const catalogQuality = parseCatalogQuality(data.quality);
   const job: Job = { id, studyId, status: data.status, number: data.number, createdAt: data.createdAt,
     updatedAt: str(data.updatedAt) || undefined, completedAt: str(data.finishedAt || data.generatedAt || data.completedAt) || undefined,
-    query: data.query, days: data.days, reportExpiresAt: str(data.userReadableUntil || data.reportExpiresAt) || undefined,
+    query: data.query, title: researchTitle(data.title, data.query), ...parseResearchQuality(catalogQuality ?? data), days: data.days, reportExpiresAt: str(data.userReadableUntil || data.reportExpiresAt) || undefined,
     reportId: data.reportId == null ? undefined : identifier(data.reportId), userReadableUntil: optionalDate(data.userReadableUntil),
-    reportArchived: data.reportArchived === true, deleteState: parseDeleteState(data.deleteState), quality: parseCatalogQuality(data.quality), coverage: parseCatalogCoverage(data.coverage),
+    reportArchived: data.reportArchived === true, deleteState: parseDeleteState(data.deleteState), quality: catalogQuality, coverage: parseCatalogCoverage(data.coverage),
     reviewOutcome: str(data.reviewStatus) || undefined, synthesisOutcome: str(data.synthesisStatus) || undefined,
     reportExpired: data.reportExpired === true, retryable: typeof data.retryable === "boolean" ? data.retryable : undefined, retryOf: str(data.retryOf) || undefined };
   if (job.reportId && job.reportId !== id) throw new WorkbenchError(unavailable, "invalid_response");
@@ -218,11 +232,16 @@ function parseCatalogCoverage(value: unknown): CatalogCoverage | undefined {
 }
 function parseCatalogQuality(value: unknown): CatalogQuality | undefined {
   if (value == null) return undefined;
-  const data = obj(value);
-  if (!Array.isArray(data.issues) || data.issues.length > 8 || typeof data.issuesTruncated !== "boolean") throw new WorkbenchError(unavailable, "invalid_response");
+  const data = value && typeof value === "object" && !Array.isArray(value) ? obj(value) : {};
+  const projection = parseResearchQuality(data);
+  const unknown = (): CatalogQuality => ({ ...parseReportInfo({}), ...parseResearchQuality(null), issuesTruncated: true });
+  if (!("issues" in data) && !("issuesTruncated" in data)) return { ...parseReportInfo({}), ...projection, issuesTruncated: false };
+  if (!Array.isArray(data.issues) || data.issues.length > 8 || typeof data.issuesTruncated !== "boolean") return unknown();
   const info = parseReportInfo({ review: { status: data.reviewStatus, issues: data.issues }, synthesisStatus: data.synthesisStatus });
-  if (info.issues.some(issue => [...issue.reason].length > 512) || new TextEncoder().encode(JSON.stringify(info)).byteLength > 16384) throw new WorkbenchError(unavailable, "invalid_response");
-  return { ...info, issuesTruncated: data.issuesTruncated };
+  if (info.issues.some(issue => [...issue.reason].length > 512) || new TextEncoder().encode(JSON.stringify(info)).byteLength > 16384) return unknown();
+  const result = { ...info, ...projection, issuesTruncated: data.issuesTruncated };
+  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 16384) return unknown();
+  return result;
 }
 const cursorValue = (value: unknown) => {
   if (value == null) return undefined;
@@ -262,7 +281,7 @@ export function parseAdminReport(value: unknown): AdminReport {
     const expected = adminReportPath(id, format); if (formats[format] !== expected) throw new WorkbenchError(unavailable, "invalid_report_path"); clean[format] = expected;
   }
   return { id, reportId: id, jobId: id, userId: identifier(data.userId), githubLogin: loginName(data.githubLogin), username: localName(data.username), studyId: identifier(data.studyId), studyName: str(data.studyName) || undefined,
-    number: data.number, query: data.query, days: data.days, finishedAt: requiredDate(data.finishedAt), userReadableUntil: requiredDate(data.userReadableUntil), reportArchived: data.reportArchived,
+    number: data.number, query: data.query, title: researchTitle(data.title, data.query), days: data.days, finishedAt: requiredDate(data.finishedAt), userReadableUntil: requiredDate(data.userReadableUntil), reportArchived: data.reportArchived,
     contentState: data.contentState, reportVersion: data.reportVersion, quality: parseCatalogQuality(data.quality), coverage: parseCatalogCoverage(data.coverage), formats: clean };
 }
 function researchFilterQuery(filters: ResearchFilters, cursor?: string) {
@@ -288,6 +307,9 @@ export class WorkbenchApi {
   adoptSession(next: Session): void { this.sessionOwner = next.member.user_id; this.csrf = next.csrf_token; }
   hasPendingAuth(): boolean { return !!this.authController; }
   hasCsrf(): boolean { return !!this.csrf; }
+  getCsrfToken(): string { return this.csrf; }
+  getSessionOwner(): string { return this.sessionOwner; }
+  notifySessionRejected(error: WorkbenchError): void { this.onSessionRejected?.(error); }
   currentAuthEpoch(): number { return this.authEpoch; }
   onSessionRejected?: (error: WorkbenchError) => void;
   clear() { this.cancelPending(); this.csrf = ""; this.sessionOwner = ""; }

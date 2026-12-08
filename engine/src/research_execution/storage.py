@@ -8,10 +8,17 @@ import stat
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
+from threading import local
 from time import time
 from uuid import UUID
 
-from .protocol import FORMATS, MAX_ARTIFACT_BYTES, MAX_REQUEST_TTL, request_digest
+from .protocol import (
+    FORMATS,
+    GENERATION_CONFIG,
+    MAX_ARTIFACT_BYTES,
+    MAX_REQUEST_TTL,
+    request_digest,
+)
 
 TERMINAL = {"complete", "failed", "cancelled", "cleared"}
 STAGES = {
@@ -26,6 +33,12 @@ STAGES = {
     "verifying",
     "rendering",
     "processing",
+}
+STAGE_ALIASES = {
+    "reading_evidence": "analyzing",
+    "synthesizing_research": "synthesizing",
+    "reviewing_research": "reviewing",
+    "revising_research": "revising",
 }
 
 
@@ -78,7 +91,9 @@ def validate(payload):
 
 
 class EngineStore:
-    def __init__(self, directory, *, generation_config="default", max_active=10, clock=time):
+    def __init__(
+        self, directory, *, generation_config=GENERATION_CONFIG, max_active=10, clock=time
+    ):
         self.directory = Path(directory).resolve()
         if self.directory in {Path(self.directory.anchor), Path.home()}:
             raise ValueError("a dedicated execution directory is required")
@@ -92,6 +107,7 @@ class EngineStore:
         self.generation_config = generation_config
         self.max_active = max_active
         self.clock = clock
+        self.execution_context = local()
         with self.connection(write=True) as conn:
             tables = {
                 r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
@@ -229,6 +245,8 @@ class EngineStore:
                              started_at=?,updated=?,revision=revision+1 WHERE id=?""",
                     (now, now, row["id"]),
                 )
+                # The pinned worker calls query on the same thread as claim_next.
+                self.execution_context.identity = row["id"]
                 return {
                     "id": row["id"],
                     "query": payload["query"],
@@ -242,6 +260,12 @@ class EngineStore:
             row = self._row(conn, identity)
             if row["cancel_requested"] or row["status"] != "running":
                 raise ExecutionCancelled()
+            if stage == "site_budget_exhausted":
+                self._finish(conn, row, "failed", "site_budget_exhausted")
+                return
+            stage = STAGE_ALIASES.get(stage, stage)
+            if isinstance(stage, str) and re.fullmatch(r"supplementing_[1-9][0-9]?", stage):
+                stage = "supplementing"
             conn.execute(
                 "UPDATE executions SET stage=?,updated=?,revision=revision+1 WHERE id=?",
                 (stage if stage in STAGES else "processing", self.clock(), identity),

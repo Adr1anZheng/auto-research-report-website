@@ -7,7 +7,6 @@ import { Badge,ComparisonCollection,Empty,External,History,ModCard,Profile,Quest
 import type { Bundle,GroupIndex } from "../features/group-mods/types";
 import { inferenceStageNames, isInferenceStage, legacyStageLabels, modStageView } from "../features/group-mods/stages";
 import { StageDistribution } from "../features/group-mods/StageDistribution";
-import { isWithdrawnTopic } from "./withdrawn-topics";
 import "../features/group-mods/group-mods.css";
 
 export default function GroupMods() {
@@ -58,6 +57,14 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
+   {mod.componentId === "pyramidkv-ascend-migration" && <section className="gm-mod-questions">
+    <h2>MMLU-Pro · 短输入未触发 PyramidKV 压缩</h2>
+    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，低于该配置超过 4,096 token 的准入条件。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
+    <p>该配对用于核对未触发条件。单题答案变化的原因尚未确定。</p>
+    <a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201/contract.json">负载版本与运行契约</a>
+    {" · "}<a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201">公开配对实测</a>
+    {" · "}<a className="gm-back" href="https://github.com/intellistream/llm-workload-mod-evidence/blob/0542b5783dc53e765e655606d65ce9302795b707/docs/evidence/pyramidkv-mmlu-pro-rc2.md">研究记录（需仓库权限）</a>
+   </section>}
    <nav className="gm-tabs" aria-label="MOD 详情"><Link aria-current={view==="compare"?"page":undefined} to={groupHref(mod.componentId,query,{view:"compare",question:null})}>社区对照</Link><Link aria-current={view==="questions"?"page":undefined} to={groupHref(mod.componentId,query,{view:"questions",relation:null})}>后续研究问题</Link><Link aria-current={["overview","history"].includes(view)?"page":undefined} to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>MOD 概况与来源</Link></nav>
    {view==="overview"?<Profile mod={mod} bundle={bundle}/>:view==="compare"?<>
     <p className="gm-muted">“有依据”针对所述方法或边界关系；迁移收益仍需单独验证。</p>
@@ -91,7 +98,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
 function Metric({value,label}:{value:number;label:string}){return <div><strong>{value}</strong><span>{label}</span></div>;}
 function TopicContexts({bundle,modId}:{bundle:Bundle;modId:string}) {
  const coverage=bundle.payload.coverage.find(c=>c.modId===modId);
- const topics=coverage?.topicContexts.filter(c=>!isWithdrawnTopic(c.topicId))||[];
+ const topics=coverage?.topicContexts||[];
  const names:Record<string,string>={"aclgraph":"ACL Graph","speculative-decoding":"推测解码"};
  return topics.length?<section className="gm-panel"><h2>继续阅读相关专题</h2><p>以下是范围导航，不计为已确认的方法关系。</p><div className="gm-actions">{topics.map(c=><Link key={c.topicId} to={"/topics/"+c.topicId}>{names[c.topicId]||c.topicId}</Link>)}</div></section>:null;
 }

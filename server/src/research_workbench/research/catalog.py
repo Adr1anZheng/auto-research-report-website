@@ -13,6 +13,7 @@ from .engine_client import EngineError
 from .errors import ResearchError, missing
 from .files import ArtifactFileError
 from .publication import _enqueue_catalog_outbox
+from .quality import quality_projection, short_title
 from .schema import JOB_COLUMNS
 
 
@@ -170,8 +171,22 @@ class CatalogStoreMixin:
         else:
             _enqueue_source_deleted_outbox(conn, fact["ownerUserId"], identity, self.clock())
 
-    def _revoked(self, conn, report_id, study_id):
+    @staticmethod
+    def _permanent_report_denial(conn, report_id):
+        from ..agent_storage.revocation_log import control_denial_key
+
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='wb_runtime_meta'").fetchone():
+            return False
         return (
+            conn.execute(
+                "SELECT 1 FROM wb_runtime_meta WHERE key=?",
+                (control_denial_key("report", report_id),),
+            ).fetchone()
+            is not None
+        )
+
+    def _revoked(self, conn, report_id, study_id):
+        return self._permanent_report_denial(conn, report_id) or (
             conn.execute(
                 """SELECT 1 FROM wb_research_tombstones WHERE
             (kind='study' AND object_id=?) OR (kind IN ('job','report') AND object_id=?) LIMIT 1""",
@@ -181,7 +196,7 @@ class CatalogStoreMixin:
         )
 
     def _record_deleted(self, conn, job_id, study_id):
-        return (
+        return self._permanent_report_denial(conn, job_id) or (
             conn.execute(
                 "SELECT 1 FROM wb_research_tombstones WHERE (kind='study' AND object_id=?) OR (kind='job' AND object_id=?) OR (kind='report' AND object_id=? AND reason='deleted') LIMIT 1",
                 (study_id, job_id, job_id),
@@ -463,6 +478,7 @@ class CatalogStoreMixin:
 
     def _report_payload(self, conn, row):
         archived = self.clock() >= row["user_readable_until"] or row["archive_state"] == "archived"
+        quality = json.loads(row["quality_summary_json"])
         formats = (
             {
                 a[0]: f"{ADMIN_REPORTS}/{row['report_id']}/report.{a[0]}"
@@ -485,13 +501,17 @@ class CatalogStoreMixin:
             studyName=row["study_name_snapshot"],
             number=row["job_number"],
             query=row["query_snapshot"],
+            title=short_title(
+                quality.get("title") if isinstance(quality, dict) else None, row["query_snapshot"]
+            ),
+            **quality_projection(quality),
             days=row["days"],
             finishedAt=_iso(row["finished_at"]),
             userReadableUntil=_iso(row["user_readable_until"]),
             reportArchived=archived,
             contentState=row["content_state"],
             reportVersion=row["report_version"],
-            quality=json.loads(row["quality_summary_json"]),
+            quality=quality,
             coverage=json.loads(row["coverage_json"]),
             formats=formats,
         )

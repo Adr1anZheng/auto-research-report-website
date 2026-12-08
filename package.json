@@ -19,7 +19,8 @@
     "check:group-mods": "node scripts/check-group-research.mjs",
     "test:group-mods": "node --test scripts/tests/group-research-*.node.mjs scripts/tests/community-corpus.node.mjs scripts/tests/mod-pr-screening.node.mjs",
     "test:workbench-release": "node --test scripts/tests/workbench-release.node.mjs",
-    "test:scripts": "npm run test:group-mods && npm run test:workbench-release",
+    "test:composer-layout": "node --test scripts/tests/composer-layout.node.mjs",
+    "test:scripts": "npm run test:group-mods && npm run test:workbench-release && npm run test:composer-layout",
     "build:community-corpus": "node scripts/build-community-corpus.mjs",
     "screen:mod-prs": "node scripts/screen-mod-prs.mjs"
   },
@@ -30,7 +31,9 @@
     "lucide-react": "0.468.0",
     "react": "19.0.0",
     "react-dom": "19.0.0",
-    "react-router-dom": "7.18.7"
+    "react-markdown": "10.1.0",
+    "react-router-dom": "7.18.7",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@testing-library/react": "16.3.0",
