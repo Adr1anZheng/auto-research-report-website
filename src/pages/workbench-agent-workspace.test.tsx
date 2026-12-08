@@ -906,13 +906,65 @@ describe("explicit Track 1 confirmation and truthful research progress", () => {
     expect(state().researchComposerSources).toEqual({}); expect(composer().value).toBe("");
     expect(state().composer).toEqual({ text: "", selectedSkill: null, references: [] });
   });
-  it("hides welcome examples for hydrated research cards and scrolls new confirmation into view", async () => {
-    const scroll = vi.fn(); Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+  // jsdom has no layout. Give the history a 400px viewport and put new entries below it.
+  function transcriptGeometry() {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const history = this.closest<HTMLElement>(".wb-message-history");
+      if (!history) return original.call(this);
+      if (this === history) return DOMRect.fromRect({ y: 100, height: 400 });
+      const tall = this.matches(".wb-agent-research-confirmation");
+      return DOMRect.fromRect({ y: 800 - history.scrollTop, height: tall ? 600 : this.textContent?.includes("继续") ? 180 : 120 });
+    });
+    return () => screen.getByLabelText("对话记录");
+  }
+  it("reveals the action end of both hydrated and locally submitted confirmation cards", async () => {
+    const history = transcriptGeometry();
     cards = [researchCard()]; show(); await ready(); await screen.findByRole("region", { name: "深度研究确认" });
     expect(screen.queryByRole("heading", { name: "从一个研究问题开始" })).toBeNull();
-    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
-    expect((scroll.mock.instances.at(-1) as HTMLElement).getAttribute("aria-label")).toBe("深度研究确认");
-    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    expect(history().scrollTop).toBe(900);
+    history().scrollTop = 0; fireEvent.scroll(history());
+    fireEvent.change(composer(), { target: { value: "独立的新研究" } });
+    fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@深度研究" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(screen.getAllByRole("button", { name: "开始研究" })).toHaveLength(2);
+    expect(history().scrollTop).toBe(900);
+  });
+  it("keeps a historical session in place and reveals the progress of an explicitly confirmed draft", async () => {
+    const history = transcriptGeometry();
+    cards = [researchCard({ callId: "past", status: "confirmed" })];
+    await researchFromComposer();
+    expect(history().scrollTop).toBe(900);
+    fireEvent.click(screen.getByRole("button", { name: "开始研究" }));
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "研究进度" })).toHaveLength(2));
+    expect(history().scrollTop).toBe(700);
+    fireEvent.click(screen.getByRole("button", { name: "A 第二对话" })); await flush();
+    history().scrollTop = 150;
+    fireEvent.click(screen.getByRole("button", { name: "A 第一对话" })); await ready();
+    expect(screen.getAllByRole("region", { name: "研究进度" })).toHaveLength(2);
+    expect(history().scrollTop).toBe(150);
+  });
+  it("reveals a new turn and its processing status, pauses streaming follow when reading above, and resumes at the response", async () => {
+    const history = transcriptGeometry();
+    show(); const channel = await send();
+    expect(history().scrollTop).toBe(420);
+    history().scrollTop = 0; fireEvent.scroll(history());
+    await emit(channel, "message.delta", { messageId: "a1", text: "正在回答" });
+    expect(history().scrollTop).toBe(0);
+    history().scrollTop = 420; fireEvent.scroll(history());
+    await emit(channel, "message.delta", { messageId: "a1", text: "，继续" });
+    expect(history().scrollTop).toBe(480);
+  });
+  it("brings the quota failure into view even when an older research card follows it in the DOM", async () => {
+    const history = transcriptGeometry();
+    cards = [researchCard()]; show(); await ready();
+    history().scrollTop = 0; fireEvent.scroll(history());
+    intercept = (path, init) => path.endsWith("/turns") && init.method === "POST"
+      ? json({ detail: { code: "quota_exceeded", message: "当前请求次数较多，请稍后再试。" } }, 429) : undefined;
+    fireEvent.change(composer(), { target: { value: "普通问题" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await screen.findByRole("heading", { name: "达到使用上限" });
+    expect(history().scrollTop).toBe(420);
   });
   it("shows one review card and starts once after explicit confirmation", async () => {
     show(); await ready(); fireEvent.change(composer(), { target: { value: "  ＡＩ   研究  " } });
