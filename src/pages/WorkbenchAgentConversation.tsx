@@ -1,5 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, Menu, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
+import { BookOpen, Menu, PanelRightClose, PanelRightOpen, Sparkles } from "lucide-react";
 import { useWorkbenchConversationScroll } from "./useWorkbenchConversationScroll";
 import WorkbenchAgentDialog from "./WorkbenchAgentDialog";
 import WorkbenchContentState from "./WorkbenchContentState";
@@ -11,7 +11,7 @@ import { AgentFailureCard, ResearchConfirmCard, ResearchProgressCard, RetrievalT
 export interface WorkbenchAgentConversationProps {
   state: AgentWorkspaceState; memberRole?: MemberRole; disabled?: boolean; busy?: boolean; legacyContext?: string;
   hidden?: boolean; onOpenReport: (id: string, sectionId?: string) => void; onToggleReader: () => void;
-  readerOpen?: boolean; onExample: (text: string) => void;
+  readerOpen?: boolean; examples: ReactNode;
   knowledgeCount: number; onAvailableSources: () => void; onRenameTitle: (title: string) => Promise<void>;
   onToggleDrawer: () => void; onRefresh: () => void; onResend?: () => void;
   onLoadEarlierTurns?: () => void; onRefreshTurn?: (turnId: string) => void;
@@ -85,8 +85,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
       {state.sessionDetail?.turnsNextCursor && <button disabled={props.disabled || props.busy || props.recoveryBusy || state.turnsPageLoading} onClick={props.onLoadEarlierTurns}>{state.turnsPageLoading ? "正在加载更早请求状态…" : "加载更早请求状态"}</button>}
       {state.turnsPageError && <p role="alert">{state.turnsPageError}</p>}
       {!state.sessionLoading && !state.sessionDetail?.messages.length && !turn && !state.researchCards.length && !state.localDraftResearchCard && <div className="wb-agent-welcome"><span className="wb-agent-welcome-icon"><Sparkles size={25} aria-hidden="true" /></span><h2 className="wb-agent-title">从一个研究问题开始</h2><p>普通提问几秒出答案；需要长篇报告时用「深度研究」。</p>
-        <div className="wb-agent-examples">{["总结本项目最新报告的关键结论", "@深度研究 探索一个新的研究方向", "对比两份报告的主要发现", "从我的笔记中寻找研究线索"].map(text => <button type="button" key={text} disabled={props.disabled || props.memberRole === "viewer"} onClick={() => props.onExample(text)}><span>{text}</span><ArrowUpRight size={15} aria-hidden="true" /></button>)}</div>
-        <span className="wb-agent-meta">点击示例填入输入框，由你决定何时发送</span>
+        {props.examples}
       </div>}
       <HistoricalMessages messages={state.sessionDetail?.messages} turns={turns} props={props} onOpenReport={props.onOpenReport} />
       {turn && <div className="wb-agent-live-turn" aria-label="当前执行">

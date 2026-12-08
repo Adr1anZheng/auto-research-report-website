@@ -509,6 +509,86 @@ describe("workbench layout and navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
     expect(currentWorkspace().getAttribute("data-sidebar-collapsed")).toBe("false"); expect(composer().value).toBe("总结本项目最新报告的关键结论");
   });
+  it("offers a general prompt and takes an unassigned user to the project picker", async () => {
+    show("/research"); await ready();
+    expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "如何把一个研究方向拆成可验证的问题？" }));
+    expect(composer().value).toBe("如何把一个研究方向拆成可验证的问题？");
+    fireEvent.click(screen.getByRole("button", { name: "折叠侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择项目以使用报告" }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Project A" })));
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("shows a generation action when no current project report can be cited", async () => {
+    jobs = [
+      { ...report(), reportArchived: true }, { ...report("j2"), userReadableUntil: stamp },
+      { ...report("j3"), deleteState: "pending" }, { ...report("j4"), status: "running" },
+      { ...report("j5"), reportExpired: true }, { ...report("j6"), report: undefined }, report("j7"),
+    ];
+    show(undefined, { deletedReports: new Set(["j7"]) }); await ready();
+    expect(screen.getByText(/可引用 0 份在线报告，归档原文不参与/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "生成一份深度研究报告" }));
+    expect(composer().value).toBe("探索一个新的研究方向"); expect(screen.getByRole("button", { name: "移除技能：深度研究" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps late reads out of the new project's one-report example and submits its exact reference", async () => {
+    const late = deferred<Awaited<ReturnType<WorkbenchApi["jobs"]>>>();
+    const page = (items: Job[]) => ({ items, total: items.length, offset: 0, limit: 20 });
+    vi.mocked(api.jobs).mockImplementation(id => id === "p1" ? late.promise : Promise.resolve(page([{ ...report("b1", "p2", 3), reportVersion: "b-v1" }])));
+    show(); await ready();
+    expect(screen.getByText("正在读取「Project A」的项目资料…")).toBeTruthy();
+    expect(screen.queryByText(/可引用 0 份/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
+    await act(async () => late.resolve(page([report(), report("a2")])));
+    expect(await screen.findByText(/「Project B」可引用 1 份.*需要第二份/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "对比两份报告的主要发现" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "总结本项目最新报告的关键结论" }));
+    expect(screen.getByRole("button", { name: "移除引用：#3 · 同名报告" })).toBeTruthy();
+    expect(turnPosts()).toHaveLength(0); fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(String(turnPosts()[0][0])).toContain("/sessions/s3/turns");
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ tool: "decompose_report", references: [{ reportId: "b1", studyId: "p2", reportVersion: "b-v1" }] });
+  });
+  it("offers reports from every page, selects the latest by date, and confirms replacement of an existing draft", async () => {
+    const records = [report("first"), { ...report("latest", "p1", 2), completedAt: "2026-12-03T09:00:00Z" }, report("third", "p1", 3)];
+    vi.mocked(api.jobs).mockImplementation(async (_id, offset = 0) => ({ items: records.slice(offset, offset + 1), total: records.length, offset, limit: 1 }));
+    show(); await ready();
+    expect(await screen.findByText(/可引用 3 份在线报告/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "总结本项目最新报告的关键结论" }));
+    expect(document.querySelector('[data-ref-id="report:latest"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "对比两份报告的主要发现" }));
+    let dialog = screen.getByRole("dialog", { name: "选择对比报告" });
+    expect(within(dialog).getByText("项目 · Project A")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(composer().value).toBe("总结本项目最新报告的关键结论");
+    fireEvent.click(screen.getByRole("button", { name: "对比两份报告的主要发现" }));
+    dialog = screen.getByRole("dialog", { name: "选择对比报告" });
+    const choose = (label: string, value: string) => fireEvent.change(within(dialog).getByRole("combobox", { name: label }), { target: { value } });
+    choose("第二份报告", "report:latest");
+    const apply = within(dialog).getByRole("button", { name: "替换现有草稿" }) as HTMLButtonElement; expect(apply.disabled).toBe(true);
+    choose("第一份报告", "report:first"); choose("第二份报告", "report:third"); fireEvent.click(apply);
+    expect(turnPosts()).toHaveLength(0); expect(document.querySelector('[data-ref-id="report:latest"]')).toBeNull();
+    expect(composer().value).toBe("对比两份报告的主要发现");
+    fireEvent.click(screen.getByRole("button", { name: "发送" })); await flush();
+    expect(JSON.parse(String(turnPosts()[0][1]?.body))).toMatchObject({ tool: "compare_reports", references: [
+      { reportId: "first", studyId: "p1", label: "#1 · 同名报告" }, { reportId: "third", studyId: "p1", label: "#3 · 同名报告" },
+    ] });
+  });
+  it("offers an actionable retry on a failed report list and source settings when reports are excluded", async () => {
+    // A stalled second page must not advertise a partial count as authoritative.
+    vi.mocked(api.jobs).mockResolvedValueOnce({ items: [report()], total: 2, limit: 1, offset: 0 })
+      .mockResolvedValueOnce({ items: [], total: 2, limit: 1, offset: 1 });
+    show(); await ready();
+    expect(screen.queryByText(/可引用 1 份/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "重新加载项目资料" }));
+    await screen.findByText(/可引用 2 份在线报告/);
+    fireEvent.click(sourceSwitch("项目报告"));
+    await waitFor(() => expect(sourceSwitch("项目报告").getAttribute("aria-checked")).toBe("false"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭可用资料" }));
+    expect(screen.queryByRole("button", { name: "总结本项目最新报告的关键结论" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "设置可用资料" }));
+    expect(screen.getByRole("dialog", { name: "可用资料" })).toBeTruthy();
+  });
   it("keeps project deletion inside a keyboard menu and requires a second confirmation", async () => {
     show(); await ready(); const remove = vi.mocked(api.deleteStudy);
     expect(screen.queryByRole("menuitem", { name: "删除项目" })).toBeNull();
@@ -748,7 +828,7 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
     const reportOptions = screen.getAllByRole("option", { name: "@报告：同名报告" }); expect(reportOptions).toHaveLength(2); fireEvent.click(reportOptions[0]);
     fireEvent.click(screen.getByRole("button", { name: "选择技能与引用" })); fireEvent.click(screen.getByRole("option", { name: "@章节：同名章节" }));
     expect(document.querySelector(`[data-ref-id="${sectionRef.id}"]`)).toBeTruthy(); await send("按结构化引用分析");
-    const input = JSON.parse(String(turnPosts()[0][1]?.body)); expect(input).toEqual({ message: "按结构化引用分析", tool, references: [
+    const input = JSON.parse(String(turnPosts()[0][1]?.body)); expect(input).toEqual({ message: "按结构化引用分析", tool, ...(tool === "note_lookup" ? {} : { arguments: {} }), references: [
       { id: "report:j1:version-7", kind: "report", label: "同名报告", reportId: "j1", reportVersion: "version-7", studyId: "p1" }, sectionRef,
     ] });
     expect(turnPosts()[0][1]?.headers).toMatchObject({ "X-CSRF-Token": "fixture-csrf", "Idempotency-Key": expect.any(String) });
