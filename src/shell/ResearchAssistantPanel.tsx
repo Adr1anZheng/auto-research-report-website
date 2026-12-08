@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { ArrowUp, GripHorizontal, Minus, MoveDiagonal2, Plus, Square } from "lucide-react";
 import { resizePanel, viewportSize, type Dock, type Point, type Size } from "./assistant-position";
 import { askAssistant, maxQuestionLength, type ChatHistory } from "./chat-stream";
+import ResearchAssistantAnswer from "./ResearchAssistantAnswer";
 import { useFloatingDrag } from "./useFloatingDrag";
 
 const endpoint = import.meta.env.VITE_CHAT_API_URL?.trim() ||
@@ -71,11 +72,12 @@ export default function ResearchAssistantPanel({
   useLayoutEffect(() => {
     if (expanded && open) transcript.current?.focus({ preventScroll: true });
   }, [expanded, open]);
-  useLayoutEffect(() => {
+  const scrollToLatest = useCallback(() => {
     if (follow.current && transcript.current) {
       transcript.current.scrollTop = transcript.current.scrollHeight;
     }
-  }, [open, turns]);
+  }, []);
+  useLayoutEffect(scrollToLatest, [open, turns, scrollToLatest]);
 
   function updateTurn(id: number, update: (turn: Turn) => Turn) {
     setTurns((current) => current.map((turn) => turn.id === id ? update(turn) : turn));
@@ -190,7 +192,7 @@ export default function ResearchAssistantPanel({
             {turns.map((turn) => (
               <article className="research-assistant-turn" key={turn.id}>
                 <p className="research-assistant-question">{turn.question}</p>
-                {turn.answer && <p className="research-assistant-answer">{turn.answer}</p>}
+                {turn.answer && <ResearchAssistantAnswer text={turn.answer} onReady={scrollToLatest} />}
                 {turn.status === "streaming" && (
                   <p className="research-assistant-status" role="status">正在生成回答…</p>
                 )}
