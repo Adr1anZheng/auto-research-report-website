@@ -5105,12 +5105,12 @@ export const specDecEvidence = {
   "paper:CurveK": {
     "kind": "paper",
     "title": "CurveK",
-    "href": "https://arxiv.org/abs/2612.05252",
-    "summary": "利用逐请求接受深度估计批内 K 的吞吐曲线。",
-    "problem": "批内接受分布异质，单一平均接受率或 arm reward 难以描述不同位置的边际收益。",
-    "method": "复用 verifier 返回的 accepted depth，估计不同 K 对应的吞吐曲线并选择峰值。",
-    "outcome": "摘要报告在 vLLM 的 8B/70B 模型和混合 workload 中相对基线提高吞吐。；共享 batch K 与逐请求预算不同；正文成本模型、实验条件及图开销待复核。",
-    "locator": "arXiv v1 · Abstract",
+    "href": "https://arxiv.org/abs/2612.05252v1",
+    "summary": "用逐请求接受深度估计批级吞吐曲线。",
+    "problem": "相同平均接受深度或首位置接受概率可能对应不同的最优 K，批内请求的前缀接受分布需要分别建模。",
+    "method": "对每请求已接受深度做 EWMA，全接受且 K 未达上限时以 k+1 作延续估计；先截断再聚合得到 L(k)，最大化 (1+L(k))/(1+k·cr)，K=0 后周期探测。",
+    "outcome": "8B 六组对照相对 OTF/TurboSpec 平均 +8.5%/+9.9%；混合流 B128 为3360.04 tok/s，AR 3246.23；紧 SLO 下90%达标的最高到达率10 req/s，AR 7.5，BanditSpec 同为10。；全接受的 k+1 是启发式而非观测；批共享 K、成本一次标定（可替换逐长度表）；相对事后最佳固定 K，随机采样平均 −0.76%。",
+    "locator": "§§4–6, Tables 1–4, Apps. E/G/I",
     "venue": "arXiv 2026",
     "authors": [
       "Guanghui Wang",
@@ -5126,99 +5126,127 @@ export const specDecEvidence = {
       "Qingming Huang"
     ],
     "fullTitle": "CurveK: Throughput-Curve Estimation for Batched Speculative Decoding",
-    "readDepth": "原文摘要核验",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "摘要报告在 vLLM 的 8B/70B 模型和混合 workload 中相对基线提高吞吐。",
-      "conditions": "vLLM、8B/70B、多种 workload（摘要口径）。",
-      "limits": "共享 batch K 与逐请求预算不同；正文成本模型、实验条件及图开销待复核。"
+      "result": "8B 六组对照相对 OTF/TurboSpec 平均 +8.5%/+9.9%；混合流 B128 为3360.04 tok/s，AR 3246.23；紧 SLO 下90%达标的最高到达率10 req/s，AR 7.5，BanditSpec 同为10。",
+      "conditions": "vLLM V1，LLaMA3.1-8B/Qwen3-8B、A100；LLaMA3.3-70B、A100/H20 TP4；greedy 与 T=1；三种子；默认 K7、cr0.08、β0.5。",
+      "limits": "全接受的 k+1 是启发式而非观测；批共享 K、成本一次标定（可替换逐长度表）；相对事后最佳固定 K，随机采样平均 −0.76%。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract",
-        "sourceUrl": "https://arxiv.org/abs/2612.05252",
-        "excerpt": "复用 verifier 返回的 accepted depth，估计不同 K 对应的吞吐曲线并选择峰值。；摘要报告在 vLLM 的 8B/70B 模型和混合 workload 中相对基线提高吞吐。",
+        "section": "§5.1–5.3 / App. E",
+        "excerpt": "全接受截尾用 k+1 启发式，逐请求 EWMA 后截断聚合；K0 周期探测。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.05252v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6 / Tables 2–4",
+        "excerpt": "B128 混合吞吐3360.04 vs AR3246.23；紧 SLO 10 req/s，与 BanditSpec 并列；移除延续估计平均损失约9%。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.05252v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "App. G / §6.4",
+        "excerpt": "支持逐长度成本表；oracle 比较是成本模型下的选择分数而非真实 serving 上界。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.05252v1",
         "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "vLLM、8B/70B、多种 workload（摘要口径）。",
-      "impact": "批内接受分布异质，单一平均接受率或 arm reward 难以描述不同位置的边际收益。",
+      "scenario": "vLLM V1，LLaMA3.1-8B/Qwen3-8B、A100；LLaMA3.3-70B、A100/H20 TP4；greedy 与 T=1；三种子；默认 K7、cr0.08、β0.5。",
+      "impact": "相同平均接受深度或首位置接受概率可能对应不同的最优 K，批内请求的前缀接受分布需要分别建模。",
       "designs": [
         {
-          "title": "逐位置接受",
-          "mechanism": "由 accepted depth 提取前缀接受信息。"
+          "title": "接受深度",
+          "mechanism": "维护请求级标量 EWMA，再用 min(k,μ_i) 聚合；避免先取批均值造成的 Jensen gap。"
         },
         {
-          "title": "曲线选择",
-          "mechanism": "估计各候选长度吞吐并选峰值。"
+          "title": "成本与决策",
+          "mechanism": "O(BK) 打分，支持 K0；使用固定 cr 或实测长度成本表，定期短草稿恢复反馈。"
         }
       ],
-      "engineering": "免额外训练与 verifier 修改；应与实际 graph tier 和 draft width 对照。"
+      "engineering": "可直接作为动态 K baseline；须区分调度逻辑长度、物理草稿/验证 shape 与成本曲线，在线更新成本并非本文机制。"
     },
     "sourceReview": {
       "date": "2026-12-08",
-      "level": "arXiv v1 摘要；正文与 artifact 待复核"
+      "level": "§§4–6, Tables 1–4, Apps. E/G/I"
     }
   },
   "paper:HeadStart": {
     "kind": "paper",
     "title": "HeadStart",
-    "href": "https://arxiv.org/abs/2612.06227",
-    "summary": "利用验证中间特征提前草拟下一轮。",
-    "problem": "并行块草稿仍须等待当前 verify 的拒绝位置与修正 token。",
-    "method": "轻量 probe 排序可能验证结果，冻结 drafter 在单次 packed pass 中生成条件化续写，复用与真实 verdict 匹配的候选。",
-    "outcome": "摘要报告单 H200 七组 benchmark，DFlash/DSpark 相对串行草稿的 AR-normalized speedup 最多增加54/44个百分点。；正确性证据限所评测 greedy；额外分支工作、资源争用及批服务收益待正文核验。",
-    "locator": "arXiv v1 · Abstract",
+    "href": "https://arxiv.org/abs/2612.06227v1",
+    "summary": "从 verifier 中间层预测验证结果并重叠下一轮草稿。",
+    "problem": "并行草稿内部虽无逐 token 前向，下一轮仍需等待当前验证的拒绝位置与修正 token。",
+    "method": "中间 tap 预测 correction/bonus outcome，以低秩残差近似缺失的后层特征，在第二 CUDA stream 打包多个续写；仅命中边界、anchor 与上下文的分支复用。",
+    "outcome": "单 H200 paired sequential drafter 对照提升1.03–1.11×（AR-normalized +12–54 pp）；平均 verifier 时间增加4.6%；固定8+4分支预算平均 AL 下降1.7%。；需训练 probe 与早期 context adapter；DSpark Markov head 在 verdict 后仅对命中分支运行；未命中需重新草稿，greedy 结果不能外推随机采样或高并发。",
+    "locator": "§§3.1–3.5, 4.1–4.5, Tables 2–5, Apps. C/F/G",
     "venue": "arXiv 2026",
     "authors": [
       "Disha Maheshwari",
       "Yong Liu",
-      "Yingyan Celine Lin"
+      "Yingyan (Celine) Lin"
     ],
     "fullTitle": "HeadStart: Verifier-Guided Parallel Drafting for Speculative Decoding",
-    "readDepth": "原文摘要核验",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "摘要报告单 H200 七组 benchmark，DFlash/DSpark 相对串行草稿的 AR-normalized speedup 最多增加54/44个百分点。",
-      "conditions": "同设备单 H200；DFlash/DSpark；greedy 对照。",
-      "limits": "正确性证据限所评测 greedy；额外分支工作、资源争用及批服务收益待正文核验。"
+      "result": "单 H200 paired sequential drafter 对照提升1.03–1.11×（AR-normalized +12–54 pp）；平均 verifier 时间增加4.6%；固定8+4分支预算平均 AL 下降1.7%。",
+      "conditions": "Qwen3-4B/8B/14B、DFlash/DSpark block8（另4B block16），BF16 batch1 greedy，CUDA Graph，2048 cap、三次重复；7套任务。",
+      "limits": "需训练 probe 与早期 context adapter；DSpark Markov head 在 verdict 后仅对命中分支运行；未命中需重新草稿，greedy 结果不能外推随机采样或高并发。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract",
-        "sourceUrl": "https://arxiv.org/abs/2612.06227",
-        "excerpt": "轻量 probe 排序可能验证结果，冻结 drafter 在单次 packed pass 中生成条件化续写，复用与真实 verdict 匹配的候选。；摘要报告单 H200 七组 benchmark，DFlash/DSpark 相对串行草稿的 AR-normalized speedup 最多增加54/44个百分点。",
+        "section": "§3.1–3.5 / Eq.7",
+        "excerpt": "使用 tap、低秩残差、packed branches 与匹配复用；DSpark 仅复用 backbone。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.06227v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.1–4.4 / Table 4 / App. G",
+        "excerpt": "batch1 greedy；相对 paired sequential 1.03–1.11×；相同输出，AL 平均 −1.7%。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.06227v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.5 / Table 5",
+        "excerpt": "JetSpec++ 引擎单 H100 Qwen3-8B，GSM8K/HumanEval 对照1.43–1.51×；不是通用 serving 并发结果。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.06227v1",
         "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "同设备单 H200；DFlash/DSpark；greedy 对照。",
-      "impact": "并行块草稿仍须等待当前 verify 的拒绝位置与修正 token。",
+      "scenario": "Qwen3-4B/8B/14B、DFlash/DSpark block8（另4B block16），BF16 batch1 greedy，CUDA Graph，2048 cap、三次重复；7套任务。",
+      "impact": "并行草稿内部虽无逐 token 前向，下一轮仍需等待当前验证的拒绝位置与修正 token。",
       "designs": [
         {
           "title": "Outcome probe",
-          "mechanism": "读取 verifier 中间表示预测拒绝位置与 correction token。"
+          "mechanism": "轻量 probe 联合预测 first rejection position 与 correction token；bonus selector 单独处理全接受。"
         },
         {
-          "title": "条件续写",
-          "mechanism": "一次 packed drafting 生成多个可能续写，按真实 verdict 选取。"
+          "title": "Early context",
+          "mechanism": "中间层近似 late tap 并加训练低秩残差；隔离各分支 KV 与状态。"
+        },
+        {
+          "title": "匹配复用",
+          "mechanism": "并发打包 backbone，命中才复用；miss 走顺序 draft，DSpark 顺序修正仍在 verdict 后。"
         }
       ],
-      "engineering": "改变跨轮依赖关系；与 Saguaro 的独立 draft GPU、MineDraft 的跨批流水分别对照。"
+      "engineering": "同设备 overlap 需同时衡量 verifier contention、命中率与草稿额外资源。"
     },
     "sourceReview": {
       "date": "2026-12-08",
-      "level": "arXiv v1 摘要；正文与 artifact 待复核"
+      "level": "§§3.1–3.5, 4.1–4.5, Tables 2–5, Apps. C/F/G"
     }
   },
   "paper:DStreamer": {
     "kind": "paper",
     "title": "DStreamer",
-    "href": "https://arxiv.org/abs/2612.04814",
-    "summary": "Target KV 复用与 acceptance-aligned 草稿训练。",
-    "problem": "高并发草稿状态与计算占用资源，RLVR 中 target policy 变化使静态草稿失配。",
-    "method": "单次 diffusion in-model adapter 复用 target KV；consistency distillation 后按前缀接受目标训练，DStreamer++ 适应更新的 policy。",
-    "outcome": "摘要报告并发64–1024下匹配每请求速率最高3.8× AR aggregate throughput；同步 RLVR 端到端1.93–2.15×。；匹配速率的 serving frontier 与训练时间为不同指标；训练成本及完整配置待正文核验。",
-    "locator": "arXiv v1 · Abstract",
+    "href": "https://arxiv.org/abs/2612.04814v1",
+    "summary": "共享目标 KV 的单步 diffusion adapter 与接受对齐训练。",
+    "problem": "高并发时独立 draft KV 和 proposal 开销影响吞吐；在线 RLVR 的 target policy 变化导致 speculative drift。",
+    "method": "rank256 八层 adapter 直接读取选定 target 层 KV；consistency distillation 初始化，再以路径级接受 reward 优化；DStreamer++ 在 policy 更新前用当前 verifier 评分。",
+    "outcome": "Qwen3-4B GSM8K 匹配单请求输出速率最高3.8× AR 系统吞吐；HumanEval/MBPP 约2.4–2.5×。同步 RLVR 1.93–2.15× AR，适配与接受评分约占一个已画像训练步3.8%。；训练 30K diffusion 初始化+10K acceptance RL；factorized proposal 仍缺少真实块内条件依赖；重点为高吞吐而非 batch1，RLVR 限同步流程。",
+    "locator": "§§3.1–3.4, 4.1–4.4, Fig.6, Apps. C/F/G/H.5",
     "venue": "arXiv 2026",
     "authors": [
       "Nikhil Bhendawade",
@@ -5229,49 +5257,65 @@ export const specDecEvidence = {
       "Irina Belousova"
     ],
     "fullTitle": "DStreamer: Acceptance-Aligned Diffusion Streaming for High-Throughput Serving and Online RLVR",
-    "readDepth": "原文摘要核验",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "摘要报告并发64–1024下匹配每请求速率最高3.8× AR aggregate throughput；同步 RLVR 端到端1.93–2.15×。",
-      "conditions": "Qwen/GPT-OSS serving；Qwen3-4B/8B/14B 同步 8×H100 RLVR。",
-      "limits": "匹配速率的 serving frontier 与训练时间为不同指标；训练成本及完整配置待正文核验。"
+      "result": "Qwen3-4B GSM8K 匹配单请求输出速率最高3.8× AR 系统吞吐；HumanEval/MBPP 约2.4–2.5×。同步 RLVR 1.93–2.15× AR，适配与接受评分约占一个已画像训练步3.8%。",
+      "conditions": "vLLM 单 H100 80GB、BF16 TP1 FA3、并发64–1024；Qwen3-4B/GPT-OSS-20B；同步 GRPO 8×H100、Qwen3-4B/8B/14B。",
+      "limits": "训练 30K diffusion 初始化+10K acceptance RL；factorized proposal 仍缺少真实块内条件依赖；重点为高吞吐而非 batch1，RLVR 限同步流程。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract",
-        "sourceUrl": "https://arxiv.org/abs/2612.04814",
-        "excerpt": "单次 diffusion in-model adapter 复用 target KV；consistency distillation 后按前缀接受目标训练，DStreamer++ 适应更新的 policy。；摘要报告并发64–1024下匹配每请求速率最高3.8× AR aggregate throughput；同步 RLVR 端到端1.93–2.15×。",
+        "section": "§3 / App. C / Table 3",
+        "excerpt": "八层 rank256 adapter、固定层映射；30K 初始化与10K acceptance RL。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.04814v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 / Fig.6",
+        "excerpt": "单 H100 vLLM 连续批；3.8× 是匹配 per-request rate 的系统吞吐而非固定并发加速。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.04814v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.4 / Apps. F/G/H.5",
+        "excerpt": "同步 GRPO 1.93–2.15×，适配约3.8%画像步；factorized proposal 有 joint–marginal gap。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.04814v1",
         "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "Qwen/GPT-OSS serving；Qwen3-4B/8B/14B 同步 8×H100 RLVR。",
-      "impact": "高并发草稿状态与计算占用资源，RLVR 中 target policy 变化使静态草稿失配。",
+      "scenario": "vLLM 单 H100 80GB、BF16 TP1 FA3、并发64–1024；Qwen3-4B/GPT-OSS-20B；同步 GRPO 8×H100、Qwen3-4B/8B/14B。",
+      "impact": "高并发时独立 draft KV 和 proposal 开销影响吞吐；在线 RLVR 的 target policy 变化导致 speculative drift。",
       "designs": [
         {
-          "title": "状态复用",
-          "mechanism": "单次 adapter 使用目标缓存，不单设 draft KV。"
+          "title": "共享 KV",
+          "mechanism": "八层 adapter 读取固定目标层的 KV；不需要独立 draft cache。"
         },
         {
-          "title": "接受对齐",
-          "mechanism": "以实际前缀接受为训练目标并适应策略更新。"
+          "title": "路径级 RL",
+          "mechanism": "consistency distillation 后用 prefix-sensitive path reward 训练并行 proposal。"
+        },
+        {
+          "title": "在线适配",
+          "mechanism": "当前 policy 完成 rollout 后留存 CPU replay 记录、复用 GPU target KV；目标与 adapter 梯度分离。"
         }
       ],
-      "engineering": "需要训练 adapter；可与独立草稿状态、在线 policy adaptation 分别比较。"
+      "engineering": "代码与模型由作者提供；吞吐 frontier、训练时间、独立缓存容量分别评价；附录 G 给出精确验证与 on-policy 合同。"
     },
     "sourceReview": {
       "date": "2026-12-08",
-      "level": "arXiv v1 摘要；正文与 artifact 待复核"
+      "level": "§§3.1–3.4, 4.1–4.4, Fig.6, Apps. C/F/G/H.5"
     }
   },
   "paper:FreeLong": {
     "kind": "paper",
     "title": "FreeLong",
-    "href": "https://arxiv.org/abs/2612.03576",
-    "summary": "重排草稿可访问的有效历史信息。",
-    "problem": "长输入的接受下降与所需信息距离、训练有效范围及注意力窗口有关。",
-    "method": "使用 target attention 选择所需句子，结合最近 token 形成约2K草稿工作集；目标保留完整上下文验证。",
-    "outcome": "摘要报告10个 released drafter、32K/128K：RULER 接受长度为原草稿1.8–2.6×，AgentLongBench 1.2–2.6×；SGLang 相对原草稿解码1.2–2.3×。；检索时延、位置重排与实际 serving 容量的关系待正文核验。",
-    "locator": "arXiv v1 · Abstract",
+    "href": "https://arxiv.org/abs/2612.03576v1",
+    "summary": "将相关历史信息移入草稿有效范围。",
+    "problem": "长输入同时增加注意力稀释与相关内容距离；后者在受测 drafter 的训练长度或 attention window 外更显著。",
+    "method": "目标单层4个 semantic retrieval heads 用最近8个输出 query 为输入句子打分；选句、重复前三句并保留近期512 token，重编号到约2048-token 工作集；目标仍验证完整历史。",
+    "outcome": "10个公开草稿在32K/128K 的 RULER/AgentLongBench AL 为原草稿1.8–2.6×/1.2–2.6×；单 H100 SGLang 6对模型解码1.2–2.3×原草稿；Qwen3-4B DFlash RULER 32K 由1.3× AR 到2.8×。；工作集构造需目标注意力打分及重排，受检索质量限制；单请求解码速度不代表高并发容量或端到端吞吐。",
+    "locator": "§§3–5, Fig.5–6, Tables 1–3, Apps. G/I",
     "venue": "arXiv 2026",
     "authors": [
       "Xiaolin Lin",
@@ -5282,49 +5326,61 @@ export const specDecEvidence = {
       "Grace Li Zhang"
     ],
     "fullTitle": "Far, Not Just Long: What Limits Long-Context Speculative Decoding",
-    "readDepth": "原文摘要核验",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "摘要报告10个 released drafter、32K/128K：RULER 接受长度为原草稿1.8–2.6×，AgentLongBench 1.2–2.6×；SGLang 相对原草稿解码1.2–2.3×。",
-      "conditions": "EAGLE-3/DFlash/DSpark、RULER/AgentLongBench、SGLang。",
-      "limits": "检索时延、位置重排与实际 serving 容量的关系待正文核验。"
+      "result": "10个公开草稿在32K/128K 的 RULER/AgentLongBench AL 为原草稿1.8–2.6×/1.2–2.6×；单 H100 SGLang 6对模型解码1.2–2.3×原草稿；Qwen3-4B DFlash RULER 32K 由1.3× AR 到2.8×。",
+      "conditions": "EAGLE-3/DFlash/DSpark，RULER greedy、AgentLongBench 官方采样；SGLang 单请求、首 token 后时间。",
+      "limits": "工作集构造需目标注意力打分及重排，受检索质量限制；单请求解码速度不代表高并发容量或端到端吞吐。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract",
-        "sourceUrl": "https://arxiv.org/abs/2612.03576",
-        "excerpt": "使用 target attention 选择所需句子，结合最近 token 形成约2K草稿工作集；目标保留完整上下文验证。；摘要报告10个 released drafter、32K/128K：RULER 接受长度为原草稿1.8–2.6×，AgentLongBench 1.2–2.6×；SGLang 相对原草稿解码1.2–2.3×。",
+        "section": "§3 / Fig.1,4",
+        "excerpt": "距离、有效训练/窗口范围与输入长度正交对照。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.03576v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4 / Fig.5 / App. I",
+        "excerpt": "四 retrieval heads、最近8 query、2K工作集及512近期 tokens，重排位置。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.03576v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5.1–5.4 / Table 1 / Fig.6",
+        "excerpt": "单 H100 SGLang 6对模型，1.2–2.3×原草稿；速度为首 token 后单请求。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.03576v1",
         "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "EAGLE-3/DFlash/DSpark、RULER/AgentLongBench、SGLang。",
-      "impact": "长输入的接受下降与所需信息距离、训练有效范围及注意力窗口有关。",
+      "scenario": "EAGLE-3/DFlash/DSpark，RULER greedy、AgentLongBench 官方采样；SGLang 单请求、首 token 后时间。",
+      "impact": "长输入同时增加注意力稀释与相关内容距离；后者在受测 drafter 的训练长度或 attention window 外更显著。",
       "designs": [
         {
-          "title": "有效范围",
-          "mechanism": "区分相关信息距离和总上下文长度。"
+          "title": "距离诊断",
+          "mechanism": "独立改变输入总长度及所需文本距离，区分 proximity law 与 attention dilution。"
         },
         {
-          "title": "工作集重组",
-          "mechanism": "目标注意力定位句子，草稿读取相关句子与近期 token。"
+          "title": "工作集",
+          "mechanism": "SRH 选句、近期 token 与重复高分句；重新编号位置，目标历史不裁剪。"
         }
       ],
-      "engineering": "免训练；与物理 KV 容量回收、仅尾部窗口及完整目标验证区别评价。"
+      "engineering": "免重训；适合对比 Windowed、SpecExtend、全历史草稿；额外检索和缓存 gather 成本应计入。"
     },
     "sourceReview": {
       "date": "2026-12-08",
-      "level": "arXiv v1 摘要；正文与 artifact 待复核"
+      "level": "§§3–5, Fig.5–6, Tables 1–3, Apps. G/I"
     }
   },
   "paper:LinearSpec": {
     "kind": "paper",
     "title": "LinearSpec",
-    "href": "https://arxiv.org/abs/2612.02985",
-    "summary": "复用 Hybrid VLM 的递推状态与 Attention KV。",
-    "problem": "独立草稿 KV 增加长文档 prefill 与显存，接受长度也可能下降。",
-    "method": "继承目标顶部四层，entry projection 估计输入，继续 GDN 状态并读取最后 attention 层 KV，顺序 GDN head 条件化候选。",
-    "outcome": "摘要报告 Qwen3.5-4B 的128K页图文档解码比 DFlash/DSpark 快17%/9%，短 prompt 接近 DFlash。；需要目标具有对应 hybrid 结构及适配训练；视频无字幕收益较小，不能外推普通文本服务。",
-    "locator": "arXiv v1 · Abstract",
+    "href": "https://arxiv.org/abs/2612.02985v1",
+    "summary": "从 Hybrid VLM 的目标递推状态与 Attention KV 直接草拟。",
+    "problem": "独立 drafter KV 增加长上下文 prefill 和显存；窗口化草稿可能失去远距离信息。",
+    "method": "继承并微调顶层三 GDN 加一 Attention，entry projection 估计输入，GDN/conv 使用 scratch copies，Attention 读取目标 KV；successor read/context pointer 与 fused sequential head 生成草稿。",
+    "outcome": "Qwen3.5-4B 128K page-image 文档 pooled 解码相对 DFlash/DSpark +17.1%/+8.6%；32K c32 文本 pool 962K vs555K、同时运行29 vs16、平均 TTFT 18.6 vs41.5s、总吞吐+7.7%（vs DSpark）。；短提示相对 DSpark 可慢10.1%；SGLang 基线全长存储5个窗口层，若采用紧凑窗口分配，32K pool 差距估计由73%降至19%。",
+    "locator": "§§4–6, Tables 2–5, Apps. B.3/C.3/E.2, Table 25",
     "venue": "arXiv 2026",
     "authors": [
       "Haiyu Wang",
@@ -5332,38 +5388,198 @@ export const specDecEvidence = {
       "Steven Li"
     ],
     "fullTitle": "LinearSpec: Drafting from the Target's Memory for Long-Context Speculative Decoding in Hybrid Vision-Language Models",
-    "readDepth": "原文摘要核验",
+    "readDepth": "论文机制与实验",
     "review": {
-      "result": "摘要报告 Qwen3.5-4B 的128K页图文档解码比 DFlash/DSpark 快17%/9%，短 prompt 接近 DFlash。",
-      "conditions": "SGLang、Qwen3.5-4B，长文档 VLM；摘要另报告 2B/9B。",
-      "limits": "需要目标具有对应 hybrid 结构及适配训练；视频无字幕收益较小，不能外推普通文本服务。"
+      "result": "Qwen3.5-4B 128K page-image 文档 pooled 解码相对 DFlash/DSpark +17.1%/+8.6%；32K c32 文本 pool 962K vs555K、同时运行29 vs16、平均 TTFT 18.6 vs41.5s、总吞吐+7.7%（vs DSpark）。",
+      "conditions": "SGLang Qwen3.5-4B（另2B/9B），相同数据训练；App. E.2 A100 80GB，文本 mem fraction0.85、32K c1–32。",
+      "limits": "短提示相对 DSpark 可慢10.1%；SGLang 基线全长存储5个窗口层，若采用紧凑窗口分配，32K pool 差距估计由73%降至19%。"
     },
     "evidenceRefs": [
       {
-        "section": "Abstract",
-        "sourceUrl": "https://arxiv.org/abs/2612.02985",
-        "excerpt": "继承目标顶部四层，entry projection 估计输入，继续 GDN 状态并读取最后 attention 层 KV，顺序 GDN head 条件化候选。；摘要报告 Qwen3.5-4B 的128K页图文档解码比 DFlash/DSpark 快17%/9%，短 prompt 接近 DFlash。",
+        "section": "§4 / App. B.3",
+        "excerpt": "顶层四层继承；scratch GDN/conv 状态不写目标缓存；目标验证后独立提交。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.02985v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§5 / Table 2",
+        "excerpt": "128K 文档 pooled +17.1%/+8.6%；短输入与 DFlash 接近但可低于 DSpark。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.02985v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "App. E.2 / Table 25",
+        "excerpt": "32K c32：29 vs16活跃请求、TTFT18.6 vs41.5s、总吞吐+7.7%；紧凑窗口反事实容量差约19%。",
+        "sourceUrl": "https://arxiv.org/pdf/2612.02985v1",
         "kind": "原文数据摘要"
       }
     ],
     "paperDetail": {
-      "scenario": "SGLang、Qwen3.5-4B，长文档 VLM；摘要另报告 2B/9B。",
-      "impact": "独立草稿 KV 增加长文档 prefill 与显存，接受长度也可能下降。",
+      "scenario": "SGLang Qwen3.5-4B（另2B/9B），相同数据训练；App. E.2 A100 80GB，文本 mem fraction0.85、32K c1–32。",
+      "impact": "独立 drafter KV 增加长上下文 prefill 和显存；窗口化草稿可能失去远距离信息。",
       "designs": [
         {
-          "title": "状态接口",
-          "mechanism": "读取 target GDN 状态与最后 attention KV，免独立 draft KV/prefill。"
+          "title": "Target memory",
+          "mechanism": "复制目标 GDN 状态及卷积历史，读取最后 Attention KV；草稿状态用后丢弃，目标独占提交。"
         },
         {
-          "title": "条件草稿",
-          "mechanism": "entry projection 和顺序 GDN head 连接已存在目标状态与候选。"
+          "title": "预测与读出",
+          "mechanism": "entry projection、successor read、context pointer 与顺序 GDN head；15步在一个 kernel 内执行。"
         }
       ],
-      "engineering": "需核实状态只读/暂存及提交边界；容量潜力不能替代并发实测。"
+      "engineering": "容量实验支持长上下文场景；需按实际 KV allocator、递推状态大小和 copy 成本比较。"
     },
     "sourceReview": {
       "date": "2026-12-08",
-      "level": "arXiv v1 摘要；正文与 artifact 待复核"
+      "level": "§§4–6, Tables 2–5, Apps. B.3/C.3/E.2, Table 25"
+    }
+  }
+,
+  "paper:PaPaSpec": {
+    "kind": "paper",
+    "title": "PaPaSpec",
+    "href": "https://arxiv.org/abs/2611.37439v1",
+    "summary": "前缀与深度因果条件化支持宏观并行草稿。",
+    "problem": "多层 target latent conditioning 通常须等待验证完成，限制跨轮重叠与草稿深度。",
+    "method": "按前缀及当前已完成 verifier 层提供 latent；SSD cache 预备可能 anchor 的草稿，重复中间层提高接受长度；并发版采用 anchor-free placeholder 与 Markov correction。",
+    "outcome": "双 H100 单请求 Qwen3-8B greedy 平均5.98× AR（D-PACE 5.08×）；vLLM Gemma4-26B-A4B 1K/2K 输入 c1–16 相对 D-PACE +1.7–11.1%，c32 −1.5%/−2.3%。；主实验额外 GPU；高并发 draft compute 无法稳定隐藏；CPU AMX 方案较 D-PACE +3.1%（Gemma4，B4）。",
+    "locator": "§§3.1–3.3, 4.1–4.4, Tables 1–4, Apps. A.3–A.4",
+    "venue": "arXiv 2026",
+    "authors": [
+      "Michael Hersche",
+      "Ilias Mc Auliffe",
+      "Nicolas Menet",
+      "Abbas Rahimi"
+    ],
+    "fullTitle": "Parallel-Parallel Speculative Decoding",
+    "readDepth": "论文机制与实验",
+    "review": {
+      "result": "双 H100 单请求 Qwen3-8B greedy 平均5.98× AR（D-PACE 5.08×）；vLLM Gemma4-26B-A4B 1K/2K 输入 c1–16 相对 D-PACE +1.7–11.1%，c32 −1.5%/−2.3%。",
+      "conditions": "主实验 target 与 drafter 各一 H100，DFlash/D-PACE 单 H100；HF compiled graphs、vLLM0.31；block16（并发 block8），greedy/T1。",
+      "limits": "主实验额外 GPU；高并发 draft compute 无法稳定隐藏；CPU AMX 方案较 D-PACE +3.1%（Gemma4，B4）。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3 / Fig.1",
+        "excerpt": "条件化只读已算 target 层与前缀，循环层精化草稿。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37439v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.1 / Table 1",
+        "excerpt": "双 H100 对单 H100 baseline，Qwen3-8B greedy 5.98 vs5.08× AR。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37439v1",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§4.3 / Tables 3–4",
+        "excerpt": "并发 c32 收益为负；CPU W8A8 AMX 方案 +3.1%。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37439v1",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "主实验 target 与 drafter 各一 H100，DFlash/D-PACE 单 H100；HF compiled graphs、vLLM0.31；block16（并发 block8），greedy/T1。",
+      "impact": "多层 target latent conditioning 通常须等待验证完成，限制跨轮重叠与草稿深度。",
+      "designs": [
+        {
+          "title": "Prefix/depth causal",
+          "mechanism": "每一草稿层只读已经可用的 target prefix/verify latents。"
+        },
+        {
+          "title": "Looping",
+          "mechanism": "复用中间层，在验证时间内增加草稿计算。"
+        },
+        {
+          "title": "并发策略",
+          "mechanism": "anchor-free 草稿避免单请求 miss 阻塞整批，再以轻量 correction head 接入真实 anchor。"
+        }
+      ],
+      "engineering": "需要训练新 drafter、异构执行与层间 latent 传递；与 HeadStart 同 GPU 的不同资源预算对照。"
+    },
+    "sourceReview": {
+      "date": "2026-12-08",
+      "level": "§§3.1–3.3, 4.1–4.4, Tables 1–4, Apps. A.3–A.4"
+    }
+  }
+,
+  "paper:DMTP": {
+    "kind": "paper",
+    "title": "DMTP",
+    "href": "https://arxiv.org/abs/2611.37561v2",
+    "summary": "以原生 MTP 初始化块草稿首 token。",
+    "problem": "并行草稿首位置拒绝会使整个后续块失效；原生 MTP 首 token 质量较高但多步串行。",
+    "method": "native MTP 预测 T1，DFlash 以 A/T1 双 anchor 续写 T2–TK；仅在 T1 embedding 加零初始化的 MTP hidden residual。",
+    "outcome": "SGLang Qwen3.6-35B-A3B TP4 B32 Code/Math/Agent 相对 DFlash 吞吐+17.10–23.75%；App. A.2 Code/SWE 每轮额外0.403/0.550ms；首 token matched 对照前缀位移 AL +5.97–9.90%。；依赖目标 native MTP 及训练适配；低并发 Agent 的 prefill/调度可抵消收益；主 serving 对照并非 DFlash2；vLLM #71185 的 MTP eager 结果不能与论文直接合并。",
+    "locator": "§§3–6.5, Fig.7, App. A.2 Table 3, §8",
+    "venue": "arXiv 2026",
+    "authors": [
+      "Yuhao Shen",
+      "Jianuo Huang",
+      "Yi Zhang",
+      "Yang Xu",
+      "Hao Yu",
+      "Xin Wang",
+      "Yucheng Li",
+      "Huiqiang Jiang",
+      "Xi Lin",
+      "Di Liu",
+      "Jun Zhang",
+      "Tianyu Liu",
+      "Bo Zheng",
+      "Dayiheng Liu",
+      "Jianwei Zhang",
+      "Cong Wang"
+    ],
+    "fullTitle": "DMTP: A Better First Token for Block Drafting via MTP",
+    "readDepth": "论文机制与实验",
+    "review": {
+      "result": "SGLang Qwen3.6-35B-A3B TP4 B32 Code/Math/Agent 相对 DFlash 吞吐+17.10–23.75%；App. A.2 Code/SWE 每轮额外0.403/0.550ms；首 token matched 对照前缀位移 AL +5.97–9.90%。",
+      "conditions": "SGLang TP4、K7、T=1 target-only sampling，B2–32；Code/Math/Agent；另有 exact rejection sampling 的适配/训练实验。",
+      "limits": "依赖目标 native MTP 及训练适配；低并发 Agent 的 prefill/调度可抵消收益；主 serving 对照并非 DFlash2；vLLM #71185 的 MTP eager 结果不能与论文直接合并。"
+    },
+    "evidenceRefs": [
+      {
+        "section": "§3 / Fig.1 / §4",
+        "excerpt": "首位置生存与双 anchor，T1-only residual 不改变 target-context KV 接口。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37561v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "§6.4 / Fig.7",
+        "excerpt": "TP4 B32 相对 DFlash +17.10–23.75%；target-only sampling，非 DFlash2 serving 对照。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37561v2",
+        "kind": "原文数据摘要"
+      },
+      {
+        "section": "App. A.2 Table 3 / §8",
+        "excerpt": "每轮+0.403/0.550ms，额外 T1 head/embedding/fusion约0.27–0.29ms；冻结 MTP 的领域依赖。",
+        "sourceUrl": "https://arxiv.org/pdf/2611.37561v2",
+        "kind": "原文数据摘要"
+      }
+    ],
+    "paperDetail": {
+      "scenario": "SGLang TP4、K7、T=1 target-only sampling，B2–32；Code/Math/Agent；另有 exact rejection sampling 的适配/训练实验。",
+      "impact": "并行草稿首位置拒绝会使整个后续块失效；原生 MTP 首 token 质量较高但多步串行。",
+      "designs": [
+        {
+          "title": "首 token",
+          "mechanism": "原生预训练 MTP 生成首候选，改善 OOD 与 prefix survival。"
+        },
+        {
+          "title": "Dual anchor",
+          "mechanism": "A/T1 条件化块续写，隐藏状态只注入 T1 embedding。"
+        },
+        {
+          "title": "运行时",
+          "mechanism": "MTP/DFlash 图重放、device metadata 与固定槽更新；全词表首 token head 占新增成本约一半。"
+        }
+      ],
+      "engineering": "适合联合研究模型适配与 MTP 执行成本；需保留原生 MTP、DFlash2 与实际 graph coverage 强基线。"
+    },
+    "sourceReview": {
+      "date": "2026-12-08",
+      "level": "§§3–6.5, Fig.7, App. A.2 Table 3, §8"
     }
   }
 } satisfies Record<string, SpecDecEvidence>;
