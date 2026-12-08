@@ -82,6 +82,8 @@ export interface AgentWorkspaceState {
   researchCards: ResearchCard[]; researchCardsLoading: boolean; researchCardsError: string;
   activeTurn: AgentLiveTurn | null; pendingFailures: Record<string, AgentFailureRecord>; localDraftResearchCard?: LocalResearchDraft | null;
   composer: { text: string; selectedSkill: AgentSkillName | null; references: StructuredReferenceChip[] };
+  composerPage: string;
+  parkedDrafts: { projectId: string | null; page: string; composer: AgentWorkspaceState["composer"] }[];
   localDraftComposer?: AgentWorkspaceState["composer"];
   researchComposerSources: Record<string, { sessionId: string; snapshot: AgentWorkspaceState["composer"] }>;
   reader: { open: boolean; fullscreen: boolean; mobilePane: "chat" | "reader"; jobId?: string; tab: ReportPanelTab;
@@ -94,7 +96,7 @@ export function createInitialAgentWorkspaceState(): AgentWorkspaceState {
     sessions: [], sessionsLoading: false, sessionsError: "", searchQuery: "", activeProjectId: null, activeSessionId: null,
     sessionDetail: null, sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", projectSettingsById: {}, settingsLoading: false, settingsSaving: false, settingsError: "",
     usage: null, usageError: "", researchCards: [], researchCardsLoading: false, researchCardsError: "", activeTurn: null,
-    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, researchComposerSources: {},
+    pendingFailures: {}, localDraftResearchCard: null, composer: { text: "", selectedSkill: null, references: [] }, composerPage: "project", parkedDrafts: [], researchComposerSources: {},
     reader: { open: false, fullscreen: false, mobilePane: "chat", tab: "original", loading: false, projectJobs: [], knownSections: [] },
     memoryDrawerOpen: false, drawerOpen: false,
   };
@@ -113,9 +115,11 @@ export type AgentWorkspaceAction =
   | { type: "RELEASE_RESEARCH_COMPOSER_SOURCE"; callId: string }
   | { type: "CLEAR_SUBMITTED_COMPOSER"; callId: string; sessionId: string }
   | { type: "READER"; patch: Partial<AgentWorkspaceState["reader"]> }
-  | { type: "SELECT_PROJECT"; projectId: string | null }
+  | { type: "SELECT_PROJECT"; projectId: string | null; legacyConversationId?: string }
   | { type: "SELECT_SESSION"; sessionId: string; projectId: string | null }
-  | { type: "START_NEW_SESSION"; projectId: string | null }
+  | { type: "MOVE_SESSION_DRAFT"; sessionId: string; projectId: string }
+  | { type: "FORGET_DRAFTS"; projectId: string }
+  | { type: "FORGET_DRAFTS"; sessionId: string }
   | { type: "TOGGLE_PROJECT"; projectId: string }
   | { type: "ADD_REFERENCE"; reference: StructuredReferenceChip }
   | { type: "TURN_START"; turn: Pick<AgentTurn, "turnId" | "sessionId" | "state"> & Partial<AgentTurn>; userMessage?: AgentMessage }
@@ -132,11 +136,19 @@ export type AgentWorkspaceAction =
   | { type: "UPSERT_RESEARCH_CARD"; card: ResearchCard }
   | { type: "MEMORY_CHANGED"; memory: AgentMemoryItem };
 
-function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null): AgentWorkspaceState {
-  // Clear before any network request starts. A standalone session is its own context.
+function selectContext(state: AgentWorkspaceState, projectId: string | null, sessionId: string | null, composerPage = "project"): AgentWorkspaceState {
+  // Only the active context's input is rendered. Park other drafts in this login's memory.
+  const departing = state.activeSessionId ? `session:${state.activeSessionId}` : state.composerPage;
+  const arriving = sessionId ? `session:${sessionId}` : composerPage;
+  const parkedDrafts = [...state.parkedDrafts];
+  if (state.composer.text || state.composer.selectedSkill || state.composer.references.length) {
+    parkedDrafts.push({ projectId: state.activeProjectId, page: departing, composer: state.composer });
+  }
+  const index = parkedDrafts.findIndex(draft => draft.projectId === projectId && draft.page === arriving);
+  const composer = index < 0 ? { text: "", references: [], selectedSkill: null } : parkedDrafts.splice(index, 1)[0].composer;
   return { ...state, activeProjectId: projectId, activeSessionId: sessionId, sessionDetail: null,
     sessionLoading: false, sessionError: "", turnsPageLoading: false, turnsPageError: "", sessionFailure: undefined, activeTurn: null, pendingFailures: {}, localDraftResearchCard: null,
-    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer: { text: "", references: [], selectedSkill: null },
+    researchCards: [], researchCardsLoading: false, researchCardsError: "", composer, composerPage, parkedDrafts,
     localDraftComposer: undefined, researchComposerSources: {},
     settingsLoading: false, settingsSaving: false, settingsError: "", memoryDrawerOpen: false, drawerOpen: false,
     reader: projectId !== state.activeProjectId ? createInitialAgentWorkspaceState().reader : state.reader };
@@ -283,9 +295,15 @@ export function agentWorkspaceReducer(state: AgentWorkspaceState, action: AgentW
         composer: state.composer === source.snapshot ? { text: "", selectedSkill: null, references: [] } : state.composer };
     }
     case "READER": return { ...state, reader: { ...state.reader, ...action.patch } };
-    case "SELECT_PROJECT": return selectContext(state, action.projectId, null);
+    case "SELECT_PROJECT": return selectContext(state, action.projectId, null, action.legacyConversationId ? `legacy:${action.legacyConversationId}` : "project");
     case "SELECT_SESSION": return selectContext(state, action.projectId, action.sessionId);
-    case "START_NEW_SESSION": return selectContext(state, action.projectId, null);
+    case "MOVE_SESSION_DRAFT": {
+      const page = `session:${action.sessionId}`;
+      return { ...state, parkedDrafts: state.parkedDrafts.map(draft =>
+        draft.page === page ? { ...draft, projectId: action.projectId } : draft) };
+    }
+    case "FORGET_DRAFTS": return { ...state, parkedDrafts: state.parkedDrafts.filter(draft => "sessionId" in action
+      ? draft.page !== `session:${action.sessionId}` : draft.projectId !== action.projectId) };
     case "TOGGLE_PROJECT": {
       const ids = new Set(state.collapsedProjectIds); if (ids.has(action.projectId)) ids.delete(action.projectId); else ids.add(action.projectId);
       return { ...state, collapsedProjectIds: ids };

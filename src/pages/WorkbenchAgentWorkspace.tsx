@@ -108,7 +108,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const dispatch = useCallback((action: AgentWorkspaceAction) => {
     if (cleared.current && action.type !== "RESET_ALL" && !(action.type === "PATCH" && action.patch.authClearedNotice)) return;
     let next = agentWorkspaceReducer(current.current, action);
-    if (["SELECT_SESSION", "SELECT_PROJECT", "START_NEW_SESSION"].includes(action.type) && next.activeSessionId) {
+    if (["SELECT_SESSION", "SELECT_PROJECT"].includes(action.type) && next.activeSessionId) {
       const pending = pendingTurnOpRef.current.get(next.activeSessionId);
       next = { ...next, pendingFailures: { ...(pending ? { [pending.failure.key]: pending.failure } : {}),
         ...unresolvedBySessionRef.current.get(next.activeSessionId) } };
@@ -308,7 +308,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       || (projectId && selected.activeProjectId !== projectId)) {
       contextChange();
       dispatch(sessionId ? { type: "SELECT_SESSION", sessionId, projectId: projectId || selected.sessions.find(item => item.sessionId === sessionId)?.studyId || null }
-        : { type: "SELECT_PROJECT", projectId });
+        : { type: "SELECT_PROJECT", projectId, legacyConversationId: params.legacyConversationId });
     }
     routeConversation.current = params.legacyConversationId;
     setLegacyContext(params.legacyConversationId ? `历史对话 ${params.legacyConversationId}` : params.legacyStudyId ? "历史项目研究" : "");
@@ -360,7 +360,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     void request(signal => api.conversation(params.legacyConversationId!, signal), controller.signal).then(conversation => {
       if (conversation.projectId !== current.current.activeProjectId) {
         const reader = current.current.reader;
-        dispatch({ type: "SELECT_PROJECT", projectId: conversation.projectId });
+        dispatch({ type: "SELECT_PROJECT", projectId: conversation.projectId, legacyConversationId: params.legacyConversationId });
         dispatch({ type: "READER", patch: { ...reader, projectJobs: [], projectJobsStatus: undefined } });
       }
       setLegacyContext(`历史对话：${conversation.name} · ${conversation.projectId ? "项目研究" : "独立研究"}`);
@@ -468,28 +468,30 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
   }
-  async function ensureSession(signal: AbortSignal, navigate = true) {
+  async function ensureSession(signal: AbortSignal, fresh?: { projectId: string | null }) {
     const selected = current.current;
-    if (selected.activeSessionId) {
+    if (!fresh && selected.activeSessionId) {
       if (selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId)
         throw new AgentApiError("请先重新读取并确认当前项目的对话。", "context_mismatch", 400, { dispatched: false });
       return selected.activeSessionId;
     }
-    const item = await request(next => agentApi.createSession({ studyId: selected.activeProjectId, title: "新对话", memoryMode: "confirm_first" }, next), signal);
+    const projectId = fresh ? fresh.projectId : selected.activeProjectId;
+    const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first" }, next), signal);
+    if (fresh) {
+      contextChange();
+      dispatch({ type: "SELECT_SESSION", projectId, sessionId: item.sessionId });
+    }
     dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessions: [...current.current.sessions, item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     void loadIndex();
-    if (navigate) {
-      const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
-      const reader = current.current.reader;
-      if (reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
-      propsRef.current.onNavigate(researchPath(query.toString()));
-    }
+    const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
+    const reader = current.current.reader;
+    if (!fresh && reader.open && reader.jobId) { query.set("job", reader.jobId); query.set("tab", reader.tab); if (reader.sectionId) query.set("section", reader.sectionId); }
+    propsRef.current.onNavigate(researchPath(query.toString()));
     return item.sessionId;
   }
   async function startNewSession(projectId: string | null) {
     if (!canWrite()) return;
-    contextChange(); dispatch({ type: "START_NEW_SESSION", projectId }); navigateContext(projectId);
-    await perform(async signal => { await ensureSession(signal); });
+    await perform(async signal => { await ensureSession(signal, { projectId }); });
   }
   async function updateSettings(patch: Partial<ProjectKnowledgeSettings>) {
     const id = current.current.activeProjectId;
@@ -764,7 +766,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       dispatch({ type: "CLEAR_FAILURE", key: `turn:${sessionId}` });
       dispatch({ type: "TURN_START", turn: { ...turn, requestedSkill: turn.requestedSkill ?? input.tool ?? null }, userMessage: { messageId: turn.userMessageId || `${turn.turnId}:user`, turnId: turn.turnId, sessionId,
         role: "user", body: input.message, references: input.references, sourceRefs: [], createdAt: new Date().toISOString() } });
-      dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
+      if (!retryInput && current.current.composer === selected.composer)
+        dispatch({ type: "COMPOSER", patch: { text: "", selectedSkill: null, references: [] } });
       connectTurn(turn);
       if (["completed", "failed", "cancelled"].includes(turn.state)) await refreshSessionMessages(sessionId);
     }, error => {
@@ -827,8 +830,14 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (!canWrite() || writeLock.current || turnUncertain() || isTurnStreaming(selected.activeTurn) || !turn
       || !["failed", "cancelled"].includes(turn.state) || turn.settlementState !== "settled") return;
     const message = selected.sessionDetail?.messages.find(item => item.messageId === turn.userMessageId && item.role === "user" && !item.sourceRedacted);
-    dispatch({ type: "COMPOSER", patch: { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
-      references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })) } });
+    const restored = { text: turn.retryInput?.message || message?.body || "", selectedSkill: turn.requestedSkill ?? turn.retryInput?.tool ?? null,
+      references: turn.referencesUnavailable ? [] : turn.references.map(item => ({ ...item })) };
+    const draft = selected.composer;
+    const replacesDraft = (draft.text !== "" && draft.text !== restored.text)
+      || (draft.selectedSkill !== null && draft.selectedSkill !== restored.selectedSkill)
+      || draft.references.some(ref => !restored.references.some(item => item.id === ref.id && item.reportVersion === ref.reportVersion));
+    if (replacesDraft && !window.confirm("用原请求替换当前草稿？取消可保留已写的文字、技能和引用。")) return;
+    dispatch({ type: "COMPOSER", patch: restored });
     setComposerNotice(turn.referencesUnavailable ? "部分引用已不可用，请重新选择资料后发送。" : "已填入原问题，请核对后发送。");
     focusComposer();
   }
@@ -1155,6 +1164,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "PATCH", patch: { projects: [...current.current.projects.filter(item => item.id !== project!.id), project] } });
       }
       const item = await request(signal => agentApi.moveSession(target.sessionId, project.id, signal));
+      dispatch({ type: "MOVE_SESSION_DRAFT", sessionId: item.sessionId, projectId: project.id });
       readVersions.current.index++;
       const detail = current.current.sessionDetail;
       dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.map(old => old.sessionId === item.sessionId ? item : old),
@@ -1190,10 +1200,22 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           dispatch({ type: "PATCH", patch: { projects: [...current.current.projects, project] } }); void loadIndex(); selectProject(project.id);
         }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameProject={(id, name) => perform(async signal => { const project = await request(() => api.renameStudy(id, name), signal); dispatch({ type: "PATCH", patch: { projects: current.current.projects.map(item => item.id === id ? project : item) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
-        onDeleteProject={id => perform(async signal => { await request(() => api.deleteStudy(id), signal); if (current.current.activeProjectId === id) selectProject(null); dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } }); void loadIndex(); }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
+        onDeleteProject={id => perform(async signal => {
+          await request(() => api.deleteStudy(id), signal);
+          if (current.current.activeProjectId === id) selectProject(null);
+          dispatch({ type: "FORGET_DRAFTS", projectId: id });
+          dispatch({ type: "PATCH", patch: { projects: current.current.projects.filter(item => item.id !== id), sessions: current.current.sessions.filter(item => item.studyId !== id) } });
+          void loadIndex();
+        }, error => dispatch({ type: "PATCH", patch: { projectsError: errorMessage(error) } }))}
         onRenameSession={renameSession}
         onMoveSession={item => { setSourcesOpen(false); setMovingSession(item); }}
-        onDeleteSession={id => perform(async signal => { await request(next => agentApi.deleteSession(id, next), signal); if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId); dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } }); void loadIndex(); })}
+        onDeleteSession={id => perform(async signal => {
+          await request(next => agentApi.deleteSession(id, next), signal);
+          if (current.current.activeSessionId === id) selectProject(current.current.activeProjectId);
+          dispatch({ type: "FORGET_DRAFTS", sessionId: id });
+          dispatch({ type: "PATCH", patch: { sessions: current.current.sessions.filter(item => item.sessionId !== id) } });
+          void loadIndex();
+        })}
         onProjectSettings={id => { if (id !== state.activeProjectId) selectProject(id); setSourcesOpen(true); }}
         onMemory={openMemoryDrawer} onCloseDrawer={() => dispatch({ type: "PATCH", patch: { drawerOpen: false } })} />
     </aside>
