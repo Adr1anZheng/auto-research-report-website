@@ -3171,6 +3171,22 @@ def test_report_origin_uses_exact_confirmed_job_and_owner(env):
         response = http.get(f"{collection}/{same_title['id']}/origin")
         assert response.status_code == 200, response.text
         assert response.json() == {"source": None}
+    # Moving a conversation must not change the original report's study/job key.
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            "UPDATE agent_sessions SET study_id=? WHERE session_id=?",
+            (other_study["id"], env.session),
+        )
+    with env.client() as http:
+        response = http.get(url)
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "source": {
+                "sessionId": env.session,
+                "projectId": other_study["id"],
+                "callId": draft["callId"],
+            }
+        }
     with env.kb.transaction(OWNER) as db:
         db.execute("UPDATE agent_sessions SET deleted_at=? WHERE session_id=?", (NOW, env.session))
     with env.client() as http:
