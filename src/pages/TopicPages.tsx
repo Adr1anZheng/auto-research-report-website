@@ -21,6 +21,7 @@ import EngineeringTopicWorkbench, { EngineeringTopicCard } from "./EngineeringTo
 import PdDisaggregationTopic, { PdDisaggregationTopicCard, pdStats } from "./PdDisaggregationTopic";
 import InferenceDiagnosisTopic, { InferenceDiagnosisTopicCard } from "./InferenceDiagnosisTopic";
 import DistributedParallelTopic, { DistributedParallelTopicCard } from "./DistributedParallelTopic";
+import RsiTopic, { RsiTopicCard } from "./RsiTopic";
 
 export type Entry = {
   workId: string;
@@ -82,7 +83,7 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
 
   return (
     <div className="topic-page">
-      {topic && <RelatedGroupMods topicId={topic.id} />}
+      {topic && <RelatedGroupMods topicId={topic.id} hideEmpty={topic.id === "rsi"} />}
       {topic ? (
         view === "analysis-source" ? (
           <PinnedAnalysis topic={topic.id} version={query.get("version") ?? ""} />
@@ -104,6 +105,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
           <KvQuantizationTopic topic={topic} />
         ) : topic.id === "pd-disaggregation" ? (
           <PdDisaggregationTopic topic={topic} />
+        ) : topic.id === "rsi" ? (
+          <RsiTopic topic={topic} />
         ) : topic.academicPaper && (view !== "report" || !topic.report) ? (
           <TopicAcademicPaper key={topic.academicPaper.version} topic={topic} paper={topic.academicPaper} reportAvailable={index?.schemaVersion === 2 && Boolean(topic.report)} />
         ) : index?.schemaVersion === 2 && topic.report ? (
@@ -151,6 +154,8 @@ export default function TopicPages({ index, error }: { index?: TopicIndex; error
                 <KvQuantizationTopicCard key={row.id} topic={row} />
               ) : row.id === "pd-disaggregation" ? (
                 <PdDisaggregationTopicCard key={row.id} topic={row} />
+              ) : row.id === "rsi" ? (
+                <RsiTopicCard key={row.id} topic={row} />
               ) : row.academicPaper ? (
                 <AcademicPaperCard key={row.id} topic={row} paper={row.academicPaper} />
               ) : row.report && index?.schemaVersion === 2 ? (
