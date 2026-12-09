@@ -20,7 +20,11 @@ class SpecDecLivingTopic(unittest.TestCase):
         for field in ("report", "survey", "academicPaper"):
             self.assertNotIn(field, self.topic)
         self.assertFalse((ARCHIVE / "topic-papers/speculative-decoding").exists())
-        self.assertFalse((ARCHIVE / "topic-reports/speculative-decoding").exists())
+        version = self.topic["archivedSurvey"]["reportVersion"]
+        frozen = ARCHIVE / "topic-reports/speculative-decoding" / version
+        self.assertTrue((frozen / "manifest.json").is_file())
+        self.assertTrue((frozen / "report.json").is_file())
+        self.assertEqual(json.loads((frozen / "report.json").read_text(encoding="utf-8"))["version"], version)
         self.assertFalse((ROOT / "topics/speculative-decoding/weekly").exists())
         self.assertFalse((ROOT / "topics/speculative-decoding/survey.json").exists())
         baseline = self.topic["candidateBaseline"]
@@ -45,6 +49,7 @@ class SpecDecLivingTopic(unittest.TestCase):
         self.assertEqual(topic["counts"]["total"], len(self.topic["entries"]) + 1)
         self.assertEqual(topic["coverage"]["lastDay"], day)
         self.assertEqual(topic["entries"][0]["version"], version)
+        self.assertEqual(topic["archivedSurvey"], self.topic["archivedSurvey"])
         for field in ("report", "survey", "academicPaper"):
             self.assertNotIn(field, topic)
         self.assertEqual([t for t in updated["topics"] if t["id"] != topic["id"]],

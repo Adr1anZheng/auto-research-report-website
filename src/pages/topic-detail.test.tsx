@@ -34,6 +34,8 @@ describe("technical topic details", () => {
 
   it.each([
     ["aclgraph?view=evidence", "专题剖析", 2],
+    ["pipeline-reordering", "导引", 2],
+    ["pipeline-reordering?view=analysis", "专题剖析", 2],
     ["speculative-decoding?view=evidence", "PR 与趋势", 3],
     ["speculative-decoding?view=analysis", "专题剖析", 3],
     ["distributed-inference-control-plane", "总览", 6],

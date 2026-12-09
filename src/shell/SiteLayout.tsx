@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
+  ChartColumn,
   ArrowUpRight,
   BookOpen,
   Boxes,
@@ -17,8 +18,9 @@ import {
 import { Link, NavLink, useLocation } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
 import { workbenchEntry } from "../pages/workbench-api";
-import CommandSearchModal from "./CommandSearchModal";
+import DeferredCommandSearch from "./DeferredCommandSearch";
 import ResearchAssistant from "./ResearchAssistant";
+import WorkbenchSelectionAssistant from "./WorkbenchSelectionAssistant";
 import "./shell.css";
 import WorkbenchAccount, { WorkbenchSessionNotice } from "./WorkbenchAccount";
 
@@ -60,6 +62,7 @@ export default function SiteLayout({
 
   useEffect(() => { document.documentElement.setAttribute("data-theme", theme); }, [theme]);
 
+  const legacyWorkbenchChat = import.meta.env.VITE_WORKBENCH_MODE === "enabled" && import.meta.env.VITE_CHAT_API_URL?.trim() === "/api/chat";
   const privateResearch = /^\/research(?:\/|$)/.test(pathname) && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const reading = pathname.startsWith("/reports/");
   const latestDay = days[0];
@@ -109,6 +112,7 @@ export default function SiteLayout({
   }
 
   return (
+    <WorkbenchSelectionAssistant hideLauncher={privateResearch} hidden={assistantHidden || pathname === "/login" || pathname === "/register"}>
     <div className="docx-preview site-shell-root">
       <a
         className="docx-skip"
@@ -156,6 +160,7 @@ export default function SiteLayout({
               <BookOpen size={15} aria-hidden />
               技术专题
             </NavLink>
+            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink to="/research">
               <Search size={15} aria-hidden />
@@ -220,6 +225,7 @@ export default function SiteLayout({
               <BookOpen size={16} aria-hidden />
               技术专题
             </NavLink>
+            <a href={import.meta.env.BASE_URL + "workloads/index.html"}><ChartColumn size={15} aria-hidden />负载分析</a>
             <NavLink to="/group-mods"><Boxes size={15} aria-hidden />组内 MOD</NavLink>
             <NavLink to="/research">
               <Search size={16} aria-hidden />
@@ -335,13 +341,14 @@ export default function SiteLayout({
         </div>
       </footer>
 
-      <CommandSearchModal
+      <DeferredCommandSearch
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         days={days}
         catalog={catalog}
       />
-      <ResearchAssistant hidden={assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
+      <ResearchAssistant raised={legacyWorkbenchChat} hidden={(import.meta.env.VITE_WORKBENCH_MODE === "enabled" && !legacyWorkbenchChat) || assistantHidden || privateResearch || pathname === "/login" || pathname === "/register"} />
     </div>
+    </WorkbenchSelectionAssistant>
   );
 }

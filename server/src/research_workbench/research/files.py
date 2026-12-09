@@ -15,13 +15,13 @@ from pathlib import Path
 from uuid import UUID
 
 from ..archive_contract import (
-    MAX_QUALITY_BYTES,
     MAX_QUALITY_ISSUE_CHARS,
     MAX_QUALITY_ISSUES,
     artifact_operation_lock,
 )
 from ..engine_protocol import MAX_ARTIFACT_BYTES
 from .engine_client import MIMES, _content_type
+from .quality import bound_quality, report_quality, short_title
 
 FORMATS = frozenset(MIMES)
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -93,15 +93,15 @@ def content_metadata(stream):
         truncated |= len(value) > MAX_QUALITY_ISSUE_CHARS
         issues.append(value[:MAX_QUALITY_ISSUE_CHARS])
     quality = dict(
+        **report_quality(report.get("quality")),
+        title=short_title(report.get("title"), report.get("query")),
         synthesisStatus=status(report.get("synthesisStatus")),
         reviewStatus=status(review.get("status")),
         issues=issues,
         issuesTruncated=truncated,
     )
     try:
-        while len(json.dumps(quality, ensure_ascii=False).encode()) > MAX_QUALITY_BYTES:
-            quality["issues"].pop()
-            quality["issuesTruncated"] = True
+        bound_quality(quality)
     except UnicodeError:
         raise ArtifactFileError("artifact_integrity_failed") from None
     original = report.get("coverage")
@@ -129,6 +129,19 @@ def content_metadata(stream):
     return dict(report_version=report["version"], quality=quality, coverage=coverage)
 
 
+def _fsync_dir(fd):
+    if hasattr(os, "O_PATH"):
+        sync_fd = os.open(
+            ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd
+        )
+        try:
+            os.fsync(sync_fd)
+        finally:
+            os.close(sync_fd)
+    else:
+        os.fsync(fd)
+
+
 class ReportFiles:
     """POSIX private storage; unsupported secure filesystem operations fail closed."""
 
@@ -147,18 +160,27 @@ class ReportFiles:
     def _root(self, *, create=False):
         if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
             raise ValueError("Secure directory-relative file operations are required")
-        descriptor = os.open(self.root.anchor, os.O_RDONLY | os.O_DIRECTORY)
+        ancestor_flags = (
+            getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        descriptor = os.open(self.root.anchor, ancestor_flags)
         try:
             for index, part in enumerate(self.root.parts[1:]):
-                if create and index == len(self.root.parts) - 2:
+                last = index == len(self.root.parts) - 2
+                flags = leaf_flags if last else ancestor_flags
+                try:
+                    child = os.open(part, flags, dir_fd=descriptor)
+                except FileNotFoundError:
+                    if not create or not last:
+                        raise
                     try:
                         os.mkdir(part, mode=0o700, dir_fd=descriptor)
-                        os.fsync(descriptor)
                     except FileExistsError:
                         pass
-                child = os.open(
-                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
-                )
+                    else:
+                        _fsync_dir(descriptor)
+                    child = os.open(part, flags, dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = child
             if stat.S_IMODE(os.fstat(descriptor).st_mode) & 0o077:
@@ -169,9 +191,13 @@ class ReportFiles:
 
     @contextmanager
     def _walk(self, descriptor, parts, *, create=False):
+        ancestor_flags = (
+            getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        )
+        leaf_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         current = os.dup(descriptor)
         try:
-            for part in parts:
+            for index, part in enumerate(parts):
                 if (
                     not isinstance(part, str)
                     or part in {"", ".", ".."}
@@ -179,13 +205,19 @@ class ReportFiles:
                     or "\\" in part
                 ):
                     raise ArtifactFileError("artifact_reference_invalid")
-                if create:
+                flags = leaf_flags if index == len(parts) - 1 else ancestor_flags
+                try:
+                    child = os.open(part, flags, dir_fd=current)
+                except FileNotFoundError:
+                    if not create:
+                        raise
                     try:
                         os.mkdir(part, mode=0o700, dir_fd=current)
-                        os.fsync(current)
                     except FileExistsError:
                         pass
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+                    else:
+                        _fsync_dir(current)
+                    child = os.open(part, flags, dir_fd=current)
                 os.close(current)
                 current = child
                 if stat.S_IMODE(os.fstat(current).st_mode) & 0o077:

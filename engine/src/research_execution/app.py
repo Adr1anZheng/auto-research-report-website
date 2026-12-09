@@ -7,15 +7,18 @@ import os
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from time import time
+from time import monotonic, time
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException
 
+from .budget_recovery import BudgetClient, BudgetJournal
 from .producer import producer_classes
-from .storage import EngineError, EngineStore
+from .protocol import GENERATION_CONFIG
+from .research_policy import STAGES, ResearchExecutionConfig
+from .storage import EngineError, EngineStore, ExecutionCancelled
 
 LOG = logging.getLogger(__name__)
 
@@ -111,15 +114,66 @@ class ServerBoundary:
                 await error(503, "engine_unavailable")
 
 
-def _query(text, *, days, progress):
+def _query(
+    text,
+    *,
+    days,
+    progress,
+    journal,
+    execution_id,
+    budget_origin,
+    budget_token,
+    execution_config=None,
+):
+    from dataclasses import replace
+
+    from sage_vllm_daily.agents.harness import LLMClient
+    from sage_vllm_daily.config import ModelConfig
     from sage_vllm_daily.topics.query import run_query
 
-    return run_query(
-        text,
-        days=days,
-        backend=os.getenv("RESEARCH_MODEL_BACKEND") or None,
-        progress=progress,
+    from .site_budget import BudgetTransport
+
+    limits = ResearchExecutionConfig.from_env() if execution_config is None else execution_config
+    if not isinstance(limits, ResearchExecutionConfig):
+        raise ValueError("invalid research execution configuration")
+    policy = limits.upstream_policy(LLMClient)
+    expires = monotonic() + limits.max_seconds
+
+    def checkpoint(stage):
+        if monotonic() >= expires:
+            raise TimeoutError("research deadline exceeded")
+        if progress:
+            progress(stage)
+
+    config = replace(
+        ModelConfig.for_report(os.getenv("RESEARCH_MODEL_BACKEND") or None),
+        timeout_seconds=limits.timeout_seconds,
+        max_tokens=limits.max_tokens,
     )
+    transport = BudgetTransport(
+        config,
+        origin=budget_origin,
+        token=budget_token,
+        progress=checkpoint,
+        journal=journal,
+        execution_id=execution_id,
+        deadline=expires,
+        allowed_models={getattr(limits, stage).model for stage in STAGES} | {config.model}
+        if policy is not None
+        else None,
+    )
+    try:
+        options = {"research_stage_policy": policy} if policy is not None else {}
+        checkpoint("processing")
+        with LLMClient(config, transport=transport, **options) as model:
+            result = run_query(
+                text, days=days, model=model, progress=checkpoint, max_seconds=limits.max_seconds
+            )
+            checkpoint("processing")
+            return result
+    finally:
+        if transport.exhausted:
+            checkpoint("site_budget_exhausted")
 
 
 def _pdf(report, output):
@@ -132,13 +186,22 @@ def create_app(
     *,
     data_dir,
     token,
-    generation_config="default",
+    generation_config=GENERATION_CONFIG,
     query=None,
     pdf_renderer=None,
     clock=time,
     max_active=10,
     minimum_free_bytes=256 * 1024 * 1024,
+    execution_config=None,
 ):
+    if execution_config is None:
+        execution_config = ResearchExecutionConfig.from_env()
+    if not isinstance(execution_config, ResearchExecutionConfig):
+        raise ValueError("invalid research execution configuration")
+    if execution_config.stage_policy:
+        from sage_vllm_daily.agents.harness import LLMClient
+
+        execution_config.upstream_policy(LLMClient)
     if (
         not isinstance(token, str)
         or len(token) < 32
@@ -166,20 +229,60 @@ def create_app(
                 clock=clock,
             )
             store.recover_interrupted()
+            journal = BudgetJournal(store)
+            journal.recover_interrupted()
+            budget_origin = os.environ.get("ENGINE_SITE_BUDGET_ORIGIN", "http://127.0.0.1:8767")
+            callbacks = BudgetClient(budget_origin, token)
+            stopping = asyncio.Event()
+
+            def budgeted_query(text, *, days, progress):
+                def checkpoint(stage):
+                    if worker.stopping.is_set():
+                        raise ExecutionCancelled()
+                    progress(stage)
+
+                return _query(
+                    text,
+                    days=days,
+                    progress=checkpoint,
+                    journal=journal,
+                    execution_id=store.execution_context.identity,
+                    budget_origin=budget_origin,
+                    budget_token=token,
+                    execution_config=execution_config,
+                )
+
+            async def reconcile_budget():
+                while True:
+                    try:
+                        await asyncio.to_thread(callbacks.replay, journal)
+                    except Exception as exc:
+                        LOG.error("Budget reconciliation deferred (%s)", type(exc).__name__)
+                    if stopping.is_set():
+                        return
+                    try:
+                        await asyncio.wait_for(stopping.wait(), timeout=5)
+                    except TimeoutError:
+                        continue
+
             worker = ResearchWorker(
                 store,
-                query or _query,
+                query or budgeted_query,
                 pdf_renderer or _pdf,
                 model_identity=lambda: {"generationConfig": generation_config},
             )
             application.state.engine_store = store
             application.state.engine_worker = worker
+            recovery = asyncio.create_task(reconcile_budget())
             worker.start()
             try:
                 yield
             finally:
                 await asyncio.to_thread(worker.stop)
                 application.state.engine_worker = None
+                stopping.set()
+                await recovery
+                callbacks.close()
 
     app = FastAPI(
         title="Internal research engine",

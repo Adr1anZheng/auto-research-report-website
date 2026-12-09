@@ -37,6 +37,9 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const validViews=["overview","compare","questions","history"];
  const invalidObject=Boolean(segment&&!global&&!mod)||Boolean(mod&&!validViews.includes(view))||Boolean(badRelation)||Boolean(badQuestion);
  const row=index.snapshots.find(s=>s.snapshotId===bundle.payloadSha256);
+ const requestedSnapshot=query.get("snapshot");
+ const verifiedSnapshot=row&&!row.withdrawn&&(!requestedSnapshot||requestedSnapshot===row.snapshotId||row.aliases?.includes(requestedSnapshot))
+  ? requestedSnapshot||row.snapshotId : undefined;
  const priority=(id:string)=>p.relations.some(r=>r.modId===id&&r.reviewStatus==="supported")?0:p.relations.some(r=>r.modId===id&&r.reviewStatus==="candidate")?1:2;
  const selectedStage=query.get("stage")||"";
  const stageExamples=isInferenceStage(selectedStage)?p.mods.filter(m=>modStageView(bundle,m).stages.includes(selectedStage)):[];
@@ -46,7 +49,7 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
  const linkQuery=new URLSearchParams();if(query.has("snapshot"))linkQuery.set("snapshot",query.get("snapshot")!);
  const directoryHref=groupHref(null,query,{view:null,relation:null,question:null,mod:null,status:null,review:null,kind:Object.hasOwn(kindLabels,query.get("kind")||"")?query.get("kind"):null});
  function globalHref(path:string){return "/group-mods"+path+(linkQuery.size?"?"+linkQuery.toString():"");}
- return <div className="gm-page">
+ return <div className="gm-page" data-public-reader-kind="group" data-public-reader-id={location.pathname} data-public-reader-version={invalidObject ? undefined : verifiedSnapshot}>
   <header className="gm-hero"><div><span className="gm-eyebrow"><Boxes size={16} aria-hidden/>GROUP RESEARCH</span><h1>{mod?mod.displayName:segment==="questions"?"后续研究问题":["changes","sources"].includes(segment)?"来源与纳入口径":"MOD 与社区 PR 对照"}</h1>
    <p>{mod?(mod.facts.problem||mod.facts.summary):"从组内 MOD 出发，比较具体社区 PR 的问题、方法和适用条件，并查看后续研究问题。"}</p>
    <div className="gm-hero-meta"><span>取材截至 {p.asOf}</span><span>资料版本 {bundle.payloadSha256.slice(0,8)}</span><Link to={globalHref("/sources")}>来源与版本</Link></div></div>
@@ -57,6 +60,14 @@ export function GroupModContent({bundle,index}:{bundle:Bundle;index:GroupIndex})
   {invalidObject?<Empty>未找到所指定的 MOD、视图、关系或问题。请核对链接；这里不会改为显示另一条记录。</Empty>:mod?<div>
    <Link className="gm-back" to={directoryHref}>返回 MOD 目录与筛选</Link>
    <div className="gm-card-top"><Badge>{kindLabels[mod.kind]}</Badge><Badge tone={mod.lifecycle==="implemented_restricted"?"warn":""}>{mod.lifecycle==="implemented_restricted"?"已实现，条件受限":"已实现并登记"}</Badge></div>
+   {mod.componentId === "pyramidkv-ascend-migration" && <section className="gm-mod-questions">
+    <h2>MMLU-Pro · 短输入未触发 PyramidKV 压缩</h2>
+    <p>Qwen3.5-35B-A3B BF16、910B2、TP2。12,032 条提示长度为 898–2,910 token，低于该配置超过 4,096 token 的准入条件。固定 70 题上，关闭与开启压缩分别答对 56 题和 55 题，两组压缩提交均为 0。</p>
+    <p>该配对用于核对未触发条件。单题答案变化的原因尚未确定。</p>
+    <a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/blob/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201/contract.json">负载版本与运行契约</a>
+    {" · "}<a className="gm-back" href="https://github.com/vLLM-HUST/llm-workloads-and-benchmarks/tree/a9598f74a4dad857e9cce6a55821bce2ef1347db/reports/pyramidkv-rc2-mmlu-20261201">公开配对实测</a>
+    {" · "}<a className="gm-back" href="https://github.com/intellistream/llm-workload-mod-evidence/blob/0542b5783dc53e765e655606d65ce9302795b707/docs/evidence/pyramidkv-mmlu-pro-rc2.md">研究记录（需仓库权限）</a>
+   </section>}
    <nav className="gm-tabs" aria-label="MOD 详情"><Link aria-current={view==="compare"?"page":undefined} to={groupHref(mod.componentId,query,{view:"compare",question:null})}>社区对照</Link><Link aria-current={view==="questions"?"page":undefined} to={groupHref(mod.componentId,query,{view:"questions",relation:null})}>后续研究问题</Link><Link aria-current={["overview","history"].includes(view)?"page":undefined} to={groupHref(mod.componentId,query,{view:"overview",relation:null,question:null})}>MOD 概况与来源</Link></nav>
    {view==="overview"?<Profile mod={mod} bundle={bundle}/>:view==="compare"?<>
     <p className="gm-muted">“有依据”针对所述方法或边界关系；迁移收益仍需单独验证。</p>

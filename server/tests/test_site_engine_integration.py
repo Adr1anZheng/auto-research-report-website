@@ -24,7 +24,7 @@ from test_research import env as source_env
 from research_workbench.app import create_app
 from research_workbench.auth import AuthConfig, GitHubIdentity, GitHubUnavailable
 from research_workbench.config import WorkbenchConfig
-from research_workbench.engine_protocol import EngineConfig
+from research_workbench.engine_protocol import GENERATION_CONFIG, EngineConfig
 
 STUDIES = "/api/research/studies"
 
@@ -115,7 +115,7 @@ def wait_job(client, study, identity, status="complete"):
 
 
 class Engine:
-    def __init__(self, root, *, original_query=False):
+    def __init__(self, root, *, original_query=False, budget_origin=None):
         interpreter = os.getenv("RESEARCH_ENGINE_PYTHON")
         if not interpreter or not Path(interpreter).is_file():
             pytest.fail("RESEARCH_ENGINE_PYTHON must name the separately installed engine Python")
@@ -124,6 +124,7 @@ class Engine:
         self.script = self.repo / "engine/tests/serve_internal_engine_acceptance.py"
         assert self.script.is_file()
         self.original_query = original_query
+        self.budget_origin = budget_origin
         self.root = root
         self.state = root / "execution-state"
         self.token = secrets.token_urlsafe(48)
@@ -153,6 +154,8 @@ class Engine:
             command.append("--resume-isolated")
         if self.original_query:
             command.append("--original-query")
+        if self.budget_origin:
+            command.extend(["--budget-origin", self.budget_origin])
         self.proc = subprocess.Popen(
             command,
             cwd=self.repo,
@@ -375,9 +378,9 @@ class WireFaults:
 @pytest.fixture
 def pair(tmp_path, request):
     assert importlib.util.find_spec("sage_vllm_daily") is None
-    engine = Engine(tmp_path, **getattr(request, "param", {}))
     website_port = free_port()
     origin = "http://127.0.0.1:" + str(website_port)
+    engine = Engine(tmp_path, budget_origin=origin, **getattr(request, "param", {}))
     wire = WireFaults(engine)
     provider = Provider()
     offset = [0]
@@ -691,10 +694,12 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     row = wait_job(a, study, identity)
     assert set(row["report"]) == {"html", "json", "pdf"}
     report = a.get(row["report"]["json"]).json()
-    assert report["generation"]["evidenceVersion"] == "topic-query-pr-batched-review-v6"
+    assert report["generation"]["evidenceVersion"] == "topic-query-research-rendering-v8"
+    assert report["quality"]["status"] == "sufficient"
     assert report["synthesisStatus"] == "generated"
     assert report["prCoverage"]["direct"] == 1
-    assert report["papers"][0]["id"] == "arxiv-2611.12345"
+    assert {paper["id"] for paper in report["papers"]} == {"arxiv-2611.00001", "arxiv-1706.00001"}
+    assert report["title"] == "Decode reuses KV cache" and len(report["title"]) <= 32
     assert report["pullRequests"][0]["workId"] == "github:vllm-project/vllm#701"
     for fmt, path in row["report"].items():
         response = a.get(path)
@@ -704,7 +709,8 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
             assert response.content.startswith(b"%PDF-") and b"%%EOF" in response.content
             assert len(response.content) > 1000
         if fmt == "html":
-            assert b"701" in response.content and b"2611.12345" in response.content
+            assert b"701" in response.content and b"2611.00001" in response.content
+            assert report["abstract"] in response.text
     assert a.get("/api/research/usage").json()["charged"] == 1
     assert submit(a, study, "KV cache", key="controlled-original-query") == identity
     # The actual producer recorded both source retrieval and model HTTP calls.
@@ -716,7 +722,13 @@ def test_installed_runner_uses_unmodified_query_html_pdf_and_website_archive(pai
     ]
     assert {event["provider"] for event in events} == {"arxiv", "github", "model"}
     assert all(event["testOnly"] for event in events)
-    assert len([event for event in events if event["provider"] == "arxiv"]) == 1
+    assert len([event for event in events if event["provider"] == "arxiv"]) >= 2
+    paid_calls = len([event for event in events if event["provider"] == "model"])
+    assert paid_calls == report["researchProcess"]["model_attempts"] == 6
+    budget = m.get("/api/admin/site-budget").json()
+    assert budget["used"] == {"tokens": paid_calls * 30, "cost_nusd": paid_calls * 10000}
+    assert budget["reserved"] == {"tokens": 0, "cost_nusd": 0}
+    assert a.get("/api/admin/site-budget").status_code == 403
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline and pair["engine"].get(identity)["status"] != "cleared":
         time.sleep(0.05)
@@ -806,3 +818,25 @@ print(json.dumps({'accepted':True,'expiredNewIdsRejected':2,'executionCount':cou
         "started": False,
     }
     assert env.store.usage("A")["accepted"] == env.store.usage("A")["charged"] == 1
+
+
+def test_site_and_installed_engine_share_new_default_configuration_identity():
+    config = EngineConfig.from_env(
+        {"WORKBENCH_ENGINE_ORIGIN": "http://127.0.0.1:8768", "WORKBENCH_ENGINE_TOKEN": "x" * 32}
+    )
+    assert config.generation_config == GENERATION_CONFIG == "research-v1-bounded-82f280ce"
+    proof = subprocess.check_output(
+        [
+            os.environ["RESEARCH_ENGINE_PYTHON"],
+            "-I",
+            "-c",
+            "from research_execution.protocol import GENERATION_CONFIG; print(GENERATION_CONFIG)",
+        ],
+        text=True,
+        timeout=10,
+    ).strip()
+    assert proof == config.generation_config
+    assert (
+        EngineConfig("http://127.0.0.1:8768", "x" * 32, "legacy-preserved").generation_config
+        == "legacy-preserved"
+    )

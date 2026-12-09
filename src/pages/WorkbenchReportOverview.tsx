@@ -4,12 +4,14 @@ import { errorMessage, type WorkbenchApi, type OwnerReport } from "./workbench-a
 import { Notice, listDateText } from "./workbench-ui";
 import { qualityLabels } from "./workbench-quality";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
+import { contentFailure, type ContentFailure } from "./WorkbenchContentState";
+import { reportJobTitle } from "./workbench-report-presentation";
 export default function WorkbenchReportOverview({ api, available, conversationId, jobId, revision, deletedReports, onOpen, onClose, onSource, onArchives }: {
   api: WorkbenchApi; available: boolean; conversationId?: string; jobId?: string; revision: number; deletedReports: ReadonlySet<string>;
   onOpen: (conversation: string, job: string) => void; onClose: () => void; onSource: (conversation: string, job?: string) => void; onArchives: () => void;
 }) {
   const [rows, setRows] = useState<OwnerReport[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState(""), [tick, setTick] = useState(0);
-  const [cursor, setCursor] = useState<string>(), [selected, setSelected] = useState<OwnerReport>(), [readError, setReadError] = useState("");
+  const [cursor, setCursor] = useState<string>(), [selected, setSelected] = useState<OwnerReport>(), [readError, setReadError] = useState<ContentFailure>();
   const loadedCount = useRef(20);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError("");
@@ -32,11 +34,11 @@ export default function WorkbenchReportOverview({ api, available, conversationId
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", schedule); };
   }, [loading, tick]);
   useEffect(() => {
-    setSelected(old => old?.id === jobId ? old : undefined); setReadError(""); if (!jobId) return;
+    setSelected(old => old?.id === jobId ? old : undefined); setReadError(undefined); if (!jobId) return;
     const controller = new AbortController();
     api.ownerReport(jobId, controller.signal).then(job => { if (!controller.signal.aborted) {
-      if (conversationId && job.conversationId !== conversationId) { setSelected(undefined); setReadError("报告与来源对话不匹配。"); } else setSelected(job);
-    } }).catch(failure => { if (!controller.signal.aborted) { setSelected(undefined); setReadError(errorMessage(failure)); } });
+      if (conversationId && job.conversationId !== conversationId) { setSelected(undefined); setReadError(contentFailure({ status: 404 })); } else setSelected(job);
+    } }).catch(failure => { if (!controller.signal.aborted) { setSelected(undefined); setReadError(contentFailure(failure)); } });
     return () => controller.abort();
   }, [api, conversationId, jobId, revision, tick]);
   const moreController = useRef<AbortController | undefined>(undefined), alive = useRef(true);
@@ -55,7 +57,7 @@ export default function WorkbenchReportOverview({ api, available, conversationId
         {!loading && !error && !visible.length && <div className="wb-conversation-empty"><FileText size={26} aria-hidden="true" /><h3>暂无在线报告</h3><p>报告生成后会出现在这里。</p></div>}
         <ul className="wb-report-overview-list">{visible.map(job => {
           const labels = qualityLabels({ ...job, reviewOutcome: job.quality?.reviewOutcome ?? job.reviewOutcome, synthesisOutcome: job.quality?.synthesisOutcome ?? job.synthesisOutcome });
-          return <li key={job.id}><button className="wb-overview-report" aria-pressed={job.id === jobId} onClick={() => onOpen(job.conversationId || "", job.id)}><FileText size={19} aria-hidden="true" /><span className="wb-overview-report-text"><strong>{job.query}</strong><span>{job.projectName || "不加入项目"} · {job.conversationName || "来源对话历史已清理"}</span><span>报告 #{job.number} · 文件已生成{labels.length > 0 && " · " + labels.join(" · ")}</span></span><time dateTime={job.completedAt ?? job.createdAt}>{listDateText(job.completedAt ?? job.createdAt)}</time></button>{job.conversationId && <button className="wb-overview-source" aria-label={"来源对话：" + job.conversationName + " · 报告 #" + job.number} onClick={() => onSource(job.conversationId!, job.id)}>来源对话</button>}</li>;
+          return <li key={job.id}><button className="wb-overview-report" aria-pressed={job.id === jobId} title={job.query} onClick={() => onOpen(job.conversationId || "", job.id)}><FileText size={19} aria-hidden="true" /><span className="wb-overview-report-text"><strong>{reportJobTitle(job)}</strong><span>{job.projectName || "不加入项目"} · {job.conversationName || "来源对话历史已清理"}</span><span>报告 #{job.number} · 文件已生成{labels.length > 0 && " · " + labels.join(" · ")}</span></span><time dateTime={job.completedAt ?? job.createdAt}>{listDateText(job.completedAt ?? job.createdAt)}</time></button>{job.conversationId && <button className="wb-overview-source" aria-label={"来源对话：" + job.conversationName + " · 报告 #" + job.number} onClick={() => onSource(job.conversationId!, job.id)}>来源对话</button>}</li>;
         })}</ul>
         {cursor && <button disabled={loading} onClick={() => void more()}>加载更多报告</button>}
         <p className="wb-meta">本人可在线阅读30天。到期报告仍可在<button className="wb-text-button" onClick={onArchives}>已归档报告</button>中管理。</p>

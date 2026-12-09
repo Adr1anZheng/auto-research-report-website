@@ -1,18 +1,43 @@
 import problems12 from "./aclgraph-data/problems-1-2.json";
 import problems34 from "./aclgraph-data/problems-3-4.json";
 import problems56 from "./aclgraph-data/problems-5-6.json";
+import { DEFINITION_LABELS } from "./analysis-text";
 
 export type AclGraphBadgeTone = "green" | "blue" | "orange" | "indigo" | "gold" | "teal" | "gray";
 export type AclGraphBadgeSpec = { label: string; tone: AclGraphBadgeTone };
 export type AclGraphVenueTier = "ccf_a" | "top_venue" | "peer_reviewed" | "preprint" | "unknown";
 export type AclGraphPublicationStatus = "accepted" | "preprint";
-export type AclGraphReadDepth = "fulltext" | "abstract_only";
+export type AclGraphReadDepth = "fulltext" | "sections" | "abstract_only";
 export type AclGraphVllmStatus = "merged_core" | "merged_recent" | "open_pr" | "rfc_or_draft" | "paper_prototype" | "not_verified_in_vllm";
 export type AclGraphAscendApplicability = "ascend_native" | "ascend_pr_available" | "portable_framework" | "cuda_specific_needs_port" | "unverified";
 export type AclGraphPrState = "open" | "merged" | "closed";
-export type AclGraphEvidenceRef = { refId: string; section: string; quoteExcerpt: string; metrics: string[]; sourceUrl?: string };
+export type AclGraphEvidenceRef = {
+  refId: string; section: string; quoteExcerpt: string; metrics: string[]; sourceUrl?: string;
+  level?: "A" | "B" | "C";
+  checkedAt?: string;
+  sourceRevision?: string;
+  applicability?: string;
+};
+export const EVIDENCE_LEVEL_LABELS = { A: "A · 来源事实 / 作者报告", B: "B · 编辑综合推理", C: "C · 待真机验证" } as const;
+export const ASSESSMENT_BADGES = {
+  existing_solution: { label: "已有方案", tone: "green" },
+  needs_validation: { label: "待验证", tone: "blue" },
+  no_candidate: { label: "暂无明确候选", tone: "gray" },
+} as const;
+export type AclGraphProblemDefinition = Record<keyof typeof DEFINITION_LABELS, string>;
+export type AclGraphAssessment = {
+  status: keyof typeof ASSESSMENT_BADGES;
+  reason: string;
+  observations: string[];
+  inference: string;
+  validation: string;
+  stopCondition: string;
+  sourceRefs?: AclGraphEvidenceRef[];
+};
 export type AclGraphPaperDesignPoint = { title: string; challengeAddressed: string; mechanism: string };
-export type AclGraphPaperProblem = { scenario: string; existingGap: string; impact: string };
+export type AclGraphPaperProblem =
+  | { scenario: string; existingGap: string; impact: string }
+  | { question: string; inputs: string; output: string; constraints: string };
 export type AclGraphPaperMethod = { keyIdea: string; designPoints: AclGraphPaperDesignPoint[] };
 export type AclGraphPaperEffectsAndLimits = {
   performanceSummary: string;
@@ -72,6 +97,8 @@ export type AclGraphProblem = {
   shortTitle: string;
   priorityBadge: string;
   gap: AclGraphProblemGap;
+  definition?: AclGraphProblemDefinition;
+  assessment?: AclGraphAssessment;
   papers: AclGraphPaperCard[];
   prs: AclGraphPrCard[];
 };
@@ -93,6 +120,7 @@ export const ASCEND_APPLICABILITY_BADGES: Readonly<Record<AclGraphAscendApplicab
 };
 export const READ_DEPTH_BADGES: Readonly<Record<AclGraphReadDepth, AclGraphBadgeSpec>> = {
   fulltext: { label: "全文精读", tone: "green" },
+  sections: { label: "正文重点核读", tone: "blue" },
   abstract_only: { label: "基于摘要", tone: "gray" },
 };
 export const VENUE_TIER_LABELS: Readonly<Record<AclGraphVenueTier, string | null>> = {
@@ -138,6 +166,7 @@ export function formatPrStateBadge(state: AclGraphPrState, mergedAt?: string): A
 export function formatRepositoryLabel(repository: string): string {
   if (repository === "vllm-project/vllm-ascend") return "vLLM-Ascend";
   if (repository === "vllm-project/vllm") return "vLLM 上游";
+  if (repository === "sgl-project/sglang") return "SGLang";
   return repository;
 }
 
@@ -150,7 +179,7 @@ export function safeAnalysisUrl(url?: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** Validate untrusted JSON. Empty chunks are legal during Phase 1; final 6×(4+4) counts belong in acceptance tests. */
+/** Validate identities, evidence and boundaries; topic and card counts follow the content. */
 export function validateAclGraphProblems(problems: unknown): string[] {
   const errors: string[] = [];
   const problemIds = new Set<string>();
@@ -202,6 +231,13 @@ export function validateAclGraphProblems(problems: unknown): string[] {
       strings(ref, ["section", "quoteExcerpt"], at);
       array(ref.metrics, `${at}.metrics`).forEach((metric, j) => string(metric, `${at}.metrics[${j}]`));
       url(ref.sourceUrl, `${at}.sourceUrl`, true);
+      if (["level", "checkedAt", "sourceRevision", "applicability"].some(field => ref[field] !== undefined)) {
+        strings(ref, ["level", "checkedAt", "sourceRevision", "applicability"], at);
+        url(ref.sourceUrl, `${at}.sourceUrl`);
+      }
+      if (ref.level !== undefined) oneOf(ref.level, Object.keys(EVIDENCE_LEVEL_LABELS), `${at}.level`);
+      if (ref.checkedAt !== undefined && (typeof ref.checkedAt !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(ref.checkedAt) || !beijingDay(ref.checkedAt))) fail(`${at}.checkedAt`, "expected a valid calendar date");
+      for (const field of ["sourceRevision", "applicability"]) if (ref[field] !== undefined) string(ref[field], `${at}.${field}`);
     });
   }
   function card(value: unknown, kind: "paper" | "pr", path: string) {
@@ -229,7 +265,11 @@ export function validateAclGraphProblems(problems: unknown): string[] {
       if (["ccf_a", "top_venue", "peer_reviewed"].includes(String(row.venueTier)) && row.publicationStatus !== "accepted") fail(`${path}.publicationStatus`, "published venue requires accepted status");
       if (row.citationCount !== undefined && (!Number.isSafeInteger(row.citationCount) || Number(row.citationCount) < 0)) fail(`${path}.citationCount`, "expected a non-negative safe integer");
       array(row.authors, `${path}.authors`, true).forEach((author, i) => string(author, `${path}.authors[${i}]`));
-      strings(object(row.problem, `${path}.problem`), ["scenario", "existingGap", "impact"], `${path}.problem`);
+      const problem = object(row.problem, `${path}.problem`);
+      const problemFields = "question" in problem
+        ? ["question", "inputs", "output", "constraints"]
+        : ["scenario", "existingGap", "impact"];
+      strings(problem, problemFields, `${path}.problem`);
       const method = object(row.method, `${path}.method`);
       string(method.keyIdea, `${path}.method.keyIdea`);
       array(method.designPoints, `${path}.method.designPoints`, true).forEach((point, i) => {
@@ -264,19 +304,28 @@ export function validateAclGraphProblems(problems: unknown): string[] {
     else unique(String(row.index), indices, `${path}.index`);
     strings(row, ["title", "shortTitle", "priorityBadge"], path);
     const gap = object(row.gap, `${path}.gap`);
-    strings(gap, ["background", "existingLimitations", "researchOpportunity"], `${path}.gap`);
+    strings(gap, ["background", "existingLimitations"], `${path}.gap`);
+    if (typeof gap.researchOpportunity !== "string") fail(`${path}.gap.researchOpportunity`, "expected a string (may be empty)");
     if (gap.keyTakeaway !== undefined) string(gap.keyTakeaway, `${path}.gap.keyTakeaway`);
+    if (row.definition !== undefined) strings(object(row.definition, `${path}.definition`), Object.keys(DEFINITION_LABELS), `${path}.definition`);
+    if (row.assessment !== undefined) {
+      const assessment = object(row.assessment, `${path}.assessment`);
+      oneOf(assessment.status, Object.keys(ASSESSMENT_BADGES), `${path}.assessment.status`);
+      strings(assessment, ["reason", "inference", "validation", "stopCondition"], `${path}.assessment`);
+      array(assessment.observations, `${path}.assessment.observations`, true).forEach((observation, j) => string(observation, `${path}.assessment.observations[${j}]`));
+      if (assessment.sourceRefs !== undefined) evidence(assessment.sourceRefs, `${path}.assessment.sourceRefs`);
+    }
     array(row.papers, `${path}.papers`).forEach((value, j) => card(value, "paper", `${path}.papers[${j}]`));
     array(row.prs, `${path}.prs`).forEach((value, j) => card(value, "pr", `${path}.prs[${j}]`));
   });
   return errors;
 }
 
-function loadProblems(chunks: readonly unknown[]): readonly AclGraphProblem[] {
-  if (!chunks.every(Array.isArray)) throw new Error("ACL Graph analysis chunks must be arrays");
+export function loadProblems(chunks: readonly unknown[]): readonly AclGraphProblem[] {
+  if (!chunks.every(Array.isArray)) throw new Error("Topic analysis chunks must be arrays");
   const problems: unknown[] = chunks.flat();
   const errors = validateAclGraphProblems(problems);
-  if (errors.length) throw new Error(`Invalid ACL Graph analysis data:\n${errors.join("\n")}`);
+  if (errors.length) throw new Error(`Invalid topic analysis data:\n${errors.join("\n")}`);
   // This is the sole JSON-to-domain cast, after complete structural validation.
   return Object.freeze((problems as AclGraphProblem[]).sort((a, b) => a.index - b.index));
 }
@@ -319,6 +368,12 @@ export function getAdjacentAclGraphCards(cardId: string, problems: readonly AclG
       next: current && next?.problem.id === current.problem.id ? next : undefined,
     },
   };
+}
+
+export function getAclGraphRepositoryCounts(problems: readonly AclGraphProblem[]) {
+  const counts: Record<string, number> = {};
+  for (const problem of problems) for (const card of problem.prs) counts[card.repository] = (counts[card.repository] ?? 0) + 1;
+  return counts;
 }
 
 export function getAclGraphAnalysisStats(problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {

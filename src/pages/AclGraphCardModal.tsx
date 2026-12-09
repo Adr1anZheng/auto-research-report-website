@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { ArrowLeft, ArrowRight, ExternalLink } from "lucide-react";
 import {
   ASCEND_APPLICABILITY_BADGES,
+  EVIDENCE_LEVEL_LABELS,
   READ_DEPTH_BADGES,
   VLLM_STATUS_BADGES,
   formatPrStateBadge,
@@ -12,12 +13,16 @@ import {
   type AclGraphModalEntry,
 } from "./aclgraph-analysis";
 import "./aclgraph-analysis.css";
+import type { LifecycleBrief } from "./aclgraph-lifecycle-brief";
 
 export type AclGraphModalNavScope = "problem" | "global";
 export type AclGraphCardModalProps = {
   entry: AclGraphModalEntry;
+  brief?: LifecycleBrief;
+  generalTopic?: boolean;
   problemCardTotal: number;
   globalCardTotal: number;
+  globalScopeLabel?: string;
   navScope: AclGraphModalNavScope;
   onNavScopeChange: (scope: AclGraphModalNavScope) => void;
   previous?: AclGraphModalEntry;
@@ -62,16 +67,17 @@ function FieldGrid({ fields }: { fields: readonly (readonly [string, string])[] 
 }
 
 export default function AclGraphCardModal({
-  entry, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
-  previous, next, onSelectEntry, onClose,
+  entry, brief, problemCardTotal, globalCardTotal, navScope, onNavScopeChange,
+  previous, next, onSelectEntry, onClose, globalScopeLabel = "全专题", generalTopic = false,
 }: AclGraphCardModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const dismissFromBackdrop = useRef(false);
   const { card, problem } = entry;
   const problemNumber = String(problem.index).padStart(2, "0");
   const position = navScope === "problem"
     ? `问题 ${problemNumber} · 第 ${entry.problemCardIndex + 1} / ${problemCardTotal} 张`
-    : `全专题 · 第 ${entry.globalIndex + 1} / ${globalCardTotal} 张`;
+    : `${globalScopeLabel} · 第 ${entry.globalIndex + 1} / ${globalCardTotal} 张`;
   const venueBadge = card.kind === "paper" ? getVenueBadge(card.venueTier, card.venueName) : null;
   const arxivUrl = card.kind === "paper" && card.arxivId ? safeAnalysisUrl(`https://arxiv.org/abs/${card.arxivId}`) : undefined;
   const sourceUrl = safeAnalysisUrl(card.url) ?? arxivUrl;
@@ -133,7 +139,12 @@ export default function AclGraphCardModal({
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [entry.card.id]);
 
-  return <div className="acl-modal-backdrop" onClick={onClose}>
+  return <div className="acl-modal-backdrop"
+    onPointerDown={event => { dismissFromBackdrop.current = event.target === event.currentTarget; }}
+    onClick={event => {
+      if (dismissFromBackdrop.current && event.target === event.currentTarget) onClose();
+      dismissFromBackdrop.current = false;
+    }}>
     <div
       className={`acl-card-modal acl-modal-${card.kind}`}
       ref={dialogRef}
@@ -164,8 +175,8 @@ export default function AclGraphCardModal({
               <AclGraphBadge badge={READ_DEPTH_BADGES[card.readDepth]} />
               {arxivUrl && <a className="acl-badge acl-tone-blue" href={arxivUrl} target="_blank" rel="noopener noreferrer">arXiv {card.arxivId}</a>}
             </> : <>
-              <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />
-              <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />
+              {!generalTopic && card.state !== "closed" && <AclGraphBadge badge={VLLM_STATUS_BADGES[card.vllmStatus]} />}
+              {!generalTopic && <AclGraphBadge badge={ASCEND_APPLICABILITY_BADGES[card.ascendApplicability]} />}
               <span className="acl-badge acl-tone-gray">{card.hardwareDependency}</span>
               <AclGraphBadge badge={formatPrStateBadge(card.state, card.mergedAt)} />
             </>}
@@ -177,10 +188,20 @@ export default function AclGraphCardModal({
       </header>
 
       <div className="acl-modal-body" ref={bodyRef}>
+        {brief && <section className="acl-evidence-brief" aria-label="材料证据摘要">
+          <h3>{brief.label}</h3><p>{brief.claim}</p>
+          <FieldGrid fields={[["作者报告的结果", brief.result], ["测量条件", brief.conditions], ["证据边界", brief.boundary]]} />
+        </section>}
         {card.kind === "paper" ? <>
           <section className="acl-v2-section" aria-labelledby="acl-v2-problem">
-            <h3 id="acl-v2-problem">1. 研究问题</h3>
-            <FieldGrid fields={[["场景", card.problem.scenario], ["已有 Gap", card.problem.existingGap], ["影响", card.problem.impact]]} />
+            {"question" in card.problem ? <>
+              <h3 id="acl-v2-problem">1. 问题定义</h3>
+              <Prose text={card.problem.question} />
+              <FieldGrid fields={[["输入", card.problem.inputs], ["输出", card.problem.output], ["约束", card.problem.constraints]]} />
+            </> : <>
+              <h3 id="acl-v2-problem">1. 研究问题</h3>
+              <FieldGrid fields={[["场景", card.problem.scenario], ["已有 Gap", card.problem.existingGap], ["影响", card.problem.impact]]} />
+            </>}
           </section>
           <section className="acl-v2-section" aria-labelledby="acl-v2-method">
             <h3 id="acl-v2-method">2. 优化方法</h3>
@@ -200,7 +221,7 @@ export default function AclGraphCardModal({
               ["性能结果", card.effectsAndLimits.performanceSummary],
               ["实验条件", card.effectsAndLimits.experimentalConditions],
               ["适用限制", card.effectsAndLimits.limitations],
-              ["vLLM / Ascend 适用性", card.effectsAndLimits.engineeringApplicability],
+              ["工程适用性", card.effectsAndLimits.engineeringApplicability],
             ]} />
           </section>
         </> : <>
@@ -234,6 +255,12 @@ export default function AclGraphCardModal({
                     <code>[{ref.refId}]</code><strong>{ref.section}</strong>
                     {href && <a href={href} target="_blank" rel="noopener noreferrer">核查原文 ↗</a>}
                   </div>
+                  {(problem.assessment || ref.level || ref.sourceRevision || ref.checkedAt || ref.applicability) && <dl className="acl-evidence-version">
+                    {ref.level && <div><dt>主张类别</dt><dd>{EVIDENCE_LEVEL_LABELS[ref.level]}</dd></div>}
+                    <div><dt>证据版本</dt><dd>{ref.sourceRevision ?? "既有来源未固定版本，不能据此判断最新实现"}</dd></div>
+                    <div><dt>核验日期</dt><dd>{ref.checkedAt ?? "既有卡片未登记本轮复核"}</dd></div>
+                    {ref.applicability && <div><dt>适用条件</dt><dd>{ref.applicability}</dd></div>}
+                  </dl>}
                   <blockquote><Prose text={ref.quoteExcerpt} /></blockquote>
                   {ref.metrics.length > 0 && <ul className="acl-evidence-metrics" aria-label="证据指标">
                     {ref.metrics.map((metric, index) => <li key={index}>{metric}</li>)}
@@ -252,7 +279,7 @@ export default function AclGraphCardModal({
         <div className="acl-modal-controls">
           <div className="acl-scope-toggle" role="group" aria-label="卡片切换范围">
             <button type="button" aria-pressed={navScope === "problem"} onClick={() => onNavScopeChange("problem")}>本问题内</button>
-            <button type="button" aria-pressed={navScope === "global"} onClick={() => onNavScopeChange("global")}>全专题</button>
+            <button type="button" aria-pressed={navScope === "global"} onClick={() => onNavScopeChange("global")}>{globalScopeLabel}</button>
           </div>
           <span className="acl-modal-readout" aria-live="polite">{position}</span>
           <small className="acl-modal-keyboard-hint">← / → 切换 · Esc 关闭</small>
