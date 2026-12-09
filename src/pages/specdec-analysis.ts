@@ -311,6 +311,7 @@ export const specDecBaselineSources: Record<string, SpecDecBaselineSource[]> = {
 // Context-specific contributions for materials reused across several problems.
 export const specDecRelevance: Record<string, Record<string, string>> = {
   "physical-budget": {
+    "paper:CurveK": "基于实际接受进度估计不同 K 的边际收益，以实测成本曲线选择批共享宽度。",
     "paper:D-cut": "跨请求前缀预算和实测成本选择。",
     "paper:ECHO": "批内候选深度与宽度竞争下的预算分配。",
     "paper:D3Tree": "条件生存率估计与 GEMM tile 对齐预算。",
@@ -326,6 +327,7 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "sglang#34043": "缓存命中后恢复的卷积状态必须对应有效前缀。"
   },
   "history": {
+    "paper:DStreamer": "共享目标层 KV 降低独立草稿历史的驻留与访问成本；仍需计入 adapter 计算。",
     "sglang#34043": "相同文本前缀不保证物理缓存恢复的状态正确。"
   },
   "distributed": {
@@ -333,12 +335,17 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "paper:HybridSpec": "路由感知验证与多客户端统一长度的实验边界。"
   },
   "critical-path": {
+    "vllm#71185": "DMTP 的原生 MTP 首步仍在图外，接受长度改善不必然转化为整轮加速。",
+    "paper:DMTP": "原生 MTP 首步与并行块草稿的串并行组合；计入首步额外耗时及图覆盖条件。",
     "paper:DSpark": "并行主干之后仍有顺序 Markov 精化开销。",
     "paper:EAGLE-3": "目标特征辅助候选仍有逐步草稿依赖。",
     "paper:DFlash": "并行块生成改变草稿关键路径。",
     "vllm-ascend#23657": "紧凑词表缩减每步 Markov 采样的实际工作量。",
     "paper:NanoSpec": "动态词表选择与访存改变 draft time。",
     "paper:Wavefront": "低秩投影和固定轮次并行因果精化改变依赖。"
+  },
+  "profitability": {
+    "paper:CurveK": "接受曲线在线更新与批共享 K 的吞吐/SLO 对照；成本标定和启发式外推限定适用范围。"
   },
   "sampling-correctness": {
     "paper:Leviathan et al.": "线性精确推测采样的接受和残差纠正规则。",
@@ -360,6 +367,9 @@ export const specDecRelevance: Record<string, Record<string, string>> = {
     "vllm#70590": "候选验证行还可能携带跨位置的采样约束；该文档及测试说明其具体语义。"
   },
   "draft-alignment": {
+    "paper:DStreamer": "接受对齐训练针对有效前缀进度优化共享 KV 的 diffusion adapter。",
+    "vllm#71185": "原生 MTP 首 token 改善接受长度，但实际 Serving 仍受图外执行成本影响。",
+    "paper:DMTP": "双 anchor 与 MTP hidden residual 联合改善块草稿首位置及后续前缀的接受进度。",
     "paper:DSpark": "Markov 条件化改善块内后续候选。",
     "paper:EAGLE-3": "多层目标特征与 training-time test 的训练对齐。",
     "paper:DFlash": "并行块草稿结构及目标特征注入。",
