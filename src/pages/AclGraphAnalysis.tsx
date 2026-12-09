@@ -45,11 +45,16 @@ export function filterAclGraphProblems(problems: readonly AclGraphProblem[], kin
     const context = materialsOnly ? "" : searchText({ id: problem.id, slug: problem.slug, title: problem.title, shortTitle: problem.shortTitle, priorityBadge: problem.priorityBadge, gap: problem.gap, definition: problem.definition, assessment: problem.assessment });
     const matches = (card: AclGraphCard) => {
       if (prNumber !== undefined) return card.kind === "pr" && card.number === prNumber;
-      const metadata = card.kind === "pr"
-        ? `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${generalTopic ? formatPrStateBadge(card.state, card.mergedAt).label : `${VLLM_STATUS_BADGES[card.vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[card.ascendApplicability].label}`}`
-        : `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
-      const { vllmStatus: _vllmStatus, ascendApplicability: _ascendApplicability, ...details } = card.kind === "pr" ? card : {};
-      const haystack = `${context} ${metadata} ${searchText(generalTopic && card.kind === "pr" ? details : card)}`.toLowerCase();
+      if (card.kind === "paper") {
+        const metadata = `${getVenueBadge(card.venueTier, card.venueName)?.label ?? ""} ${READ_DEPTH_BADGES[card.readDepth].label}`;
+        const haystack = `${context} ${metadata} ${searchText(card)}`.toLowerCase();
+        return terms.every(term => haystack.includes(term));
+      }
+      const { vllmStatus, ascendApplicability, ...details } = card;
+      const status = generalTopic ? formatPrStateBadge(card.state, card.mergedAt).label
+        : `${VLLM_STATUS_BADGES[vllmStatus].label} ${ASCEND_APPLICABILITY_BADGES[ascendApplicability].label}`;
+      const metadata = `${formatRepositoryLabel(card.repository)} #${card.number} PR ${card.number} ${status}`;
+      const haystack = `${context} ${metadata} ${searchText(generalTopic ? details : card)}`.toLowerCase();
       return terms.every(term => haystack.includes(term));
     };
     const papers = kindFilter === "pr" ? [] : problem.papers.filter(matches);

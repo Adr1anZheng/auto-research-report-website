@@ -61,9 +61,9 @@ describe("RSI technical topic", () => {
   });
 
   it("filters across the topic using its actual PR status and method keywords", () => {
-    const prs = filterAclGraphProblems(rsiProblems, "pr", "已合入 Mooncake", true).flatMap(row => row.prs);
+    const prs = filterAclGraphProblems(rsiProblems, "pr", "已合入 Mooncake", false, true).flatMap(row => row.prs);
     expect(prs.map(card => card.id)).toEqual(["rsinfer-5"]);
-    const papers = filterAclGraphProblems(rsiProblems, "paper", "prompt lookup", true).flatMap(row => row.papers);
+    const papers = filterAclGraphProblems(rsiProblems, "paper", "prompt lookup", false, true).flatMap(row => row.papers);
     expect(papers.map(card => card.id)).toEqual(["seis"]);
   });
 
