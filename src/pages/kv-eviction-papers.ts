@@ -17,6 +17,14 @@ const bidaw = "https://www.usenix.org/conference/fast26/presentation/hu-shipeng"
 const bidawText = "https://www.usenix.org/system/files/fast26-hu-shipeng.pdf";
 const strata = "https://www.usenix.org/conference/osdi26/presentation/xie-zhiqiang";
 const strataText = "https://www.usenix.org/system/files/osdi26-xie-zhiqiang.pdf";
+const kvFlow = "https://proceedings.neurips.cc/paper_files/paper/2025/hash/b7971d31a7d5eb0f1eed2f8f6f368195-Abstract-Conference.html";
+const kvFlowText = "https://arxiv.org/html/2507.07400";
+const fancyEviction = "https://arxiv.org/abs/2609.28870v3";
+const fancyEvictionText = "https://arxiv.org/html/2609.28870v3";
+const concur = "https://proceedings.mlr.press/v306/chen26fs.html";
+const concurText = "https://arxiv.org/html/2601.22705v1";
+const continuum = "https://arxiv.org/abs/2511.02230v7";
+const continuumText = "https://arxiv.org/html/2511.02230v7";
 
 export const KV_PREFIX_PAPERS: AclGraphPaperCard[] = [
   {
@@ -51,6 +59,40 @@ export const KV_PREFIX_PAPERS: AclGraphPaperCard[] = [
     evidenceRefs: [
       { refId: "lpc-eviction", section: "§3.4 前缀缓存管理", quoteExcerpt: "作者用续聊概率和访问时间维护最小堆，取出优先级最低的可回收块。", metrics: [], sourceUrl: `${lpcText}#page=5` },
       { refId: "lpc-capacity", section: "§4.3 与图 4", quoteExcerpt: "三组对话数据在多档容量下与 LRU 做命中率对照。", metrics: ["相同命中率下所需容量减少 18% 至 47%"], sourceUrl: `${lpcText}#page=8` },
+    ],
+  },
+  {
+    id: "paper-kvflow", kind: "paper", paperId: "arxiv:2507.07400", arxivId: "2507.07400",
+    title: "KVFlow: Efficient Prefix Caching for Accelerating LLM-Based Multi-Agent Workflows", url: kvFlow,
+    authors: ["Zaifeng Pan", "Ajjkumar Dahyalal Patel", "Yipeng Shen", "Zhengding Hu", "Yue Guan", "Wan-Lu Li", "Lianhui Qin", "Yida Wang", "Yufei Ding"],
+    venueOrYear: "2025", venueName: "NeurIPS", venueTier: "top_venue", publicationStatus: "accepted", readDepth: "sections",
+    summaryLine: "用工作流的依赖关系估计哪个智能体会先运行，据此给共享前缀排序，并提前从 CPU 读回即将使用的 KV。",
+    problem: { scenario: "多个智能体按工作流反复调用模型，同一智能体的固定提示词可以复用。", existingGap: "按最近使用时间驱逐时，一个较久未运行但即将被调用的智能体可能先丢失前缀。", impact: "后续调用承担额外的 Prefill 或从主机加载的等待。" },
+    method: { keyIdea: "从智能体步骤图估计最早会在哪一步再次调用，再把复用距离传到前缀树节点。", designPoints: [
+      { title: "给共享节点排序", challengeAddressed: "同一个树节点可能服务多个智能体。", mechanism: "先驱逐变化的后缀。对共享前缀节点，按最早需要它的智能体决定其驱逐优先级。" },
+      { title: "在调用前预取", challengeAddressed: "即便 CPU 中有备份，等调用到达才传输也会增加等待。", mechanism: "根据步骤图提前发起 CPU 到 GPU 的传输，与当前智能体的模型计算重叠。" },
+    ] },
+    effectsAndLimits: { performanceSummary: "图 5 的 A10G 对照中，KVFlow 用时约为 SGLang + HiCache 的 1/1.83，为仅使用 GPU 缓存的 SGLang 的 1/2.91。", experimentalConditions: "Llama-3.1-8B，10 个智能体顺序执行，每个固定提示词 8,192 token，动态输入和输出各 32 token，先预热前缀再重复执行工作流。", limitations: "排序与预取都依赖可获取的工作流依赖和固定提示段，普通对话的下一轮往往缺少这些信号。", engineeringApplicability: "适合用来对照基于 LRU 的前缀驱逐。改驱逐顺序和提前读回各自对总耗时的影响可分别测量。" },
+    evidenceRefs: [
+      { refId: "kvflow-tree-priority", section: "§3.1 工作流感知驱逐", quoteExcerpt: "让可被较早调用的智能体复用的共享节点在树中保留更久。", metrics: [], sourceUrl: `${kvFlowText}#S3.SS1` },
+      { refId: "kvflow-single-workflow", section: "§4.1 与图 5", quoteExcerpt: "按固定提示、动态输入和输出长度分组，对比仅 GPU 缓存与开启 HiCache 的 SGLang。", metrics: ["单个工作流执行时间"], sourceUrl: `${kvFlowText}#S4.SS1` },
+    ],
+  },
+  {
+    id: "paper-fancy-eviction", kind: "paper", paperId: "arxiv:2609.28870", arxivId: "2609.28870",
+    title: "When Fancy Eviction Fails: Rethinking Cache Replacement For LLM Prefix Reuse", url: fancyEviction,
+    authors: ["Yiyu Liu", "Minlan Yu", "Juncheng Yang"],
+    venueOrYear: "2026", venueName: "arXiv", venueTier: "preprint", publicationStatus: "preprint", readDepth: "sections",
+    summaryLine: "用生产轨迹比较前缀替换策略，指出 LRU 往往有竞争力，并找出容量紧、一次性请求多时的例外。",
+    problem: { scenario: "服务同时缓存多轮会话和一次性请求的前缀，缓存容量随部署形态变化。", existingGap: "访问频次可能更多反映会话已经执行了多少轮，难以判断前缀下一次会何时使用。", impact: "更复杂的淘汰顺序可能增加维护开销，命中率收益仍取决于负载和容量。" },
+    method: { keyIdea: "在多档容量下回放轨迹，对照 LRU 和其他替换策略，并分析会话内的复用距离。", designPoints: [
+      { title: "以 LRU 为基线", challengeAddressed: "会话内部相邻轮次贡献了大量复用。", mechanism: "用轨迹比较近期性、访问频次等信号，并在一次性请求多的负载中检验快速降级。" },
+      { title: "测量未命中的计算代价", challengeAddressed: "即使需要重算同样多的 token，位于不同上下文深度的开销也可能不同。", mechanism: "用执行回放观察首 token 延迟，并对比按重算代价和不同粒度驱逐的效果。" },
+    ] },
+    effectsAndLimits: { performanceSummary: "在 Qwen To-B 轨迹的 24 GiB 缓存模拟中，S3-FIFO 的命中率为 49.1%，LRU 为 40.3%。论文在多档容量下观察到，容量增大后 LRU 与表现最好的在线策略之间的差距往往会缩小。", experimentalConditions: "预印本回放生产轨迹，分别考察受限的 GPU 缓存和大容量缓存池。上面的命中率对照来自同一模拟配置。", limitations: "命中率与端到端延迟分别测量，容量转折点随轨迹和并发变化。", engineeringApplicability: "评估新策略时保留相同的 LRU 基线，固定容量并分别报告前缀命中、重算位置与延迟。" },
+    evidenceRefs: [
+      { refId: "fancy-eviction-recency", section: "§4.2 与 §4.4", quoteExcerpt: "作者分析相邻轮次的复用，并用回放测量重算 token 所在位置和首 token 延迟。", metrics: [], sourceUrl: `${fancyEvictionText}#S4` },
+      { refId: "fancy-eviction-demotion", section: "§5.1 与图 11", quoteExcerpt: "Qwen To-B 的小容量配置中，作者比较了快速降级和 LRU。", metrics: ["24 GiB 时 S3-FIFO 49.1%，LRU 40.3%"], sourceUrl: `${fancyEvictionText}#S5.SS1` },
     ],
   },
 ];
@@ -108,9 +150,43 @@ export const KV_PREEMPTION_PAPERS: AclGraphPaperCard[] = [
       { refId: "conserve-eval", section: "§6.3 表 2 · Mixed 行", quoteExcerpt: "在同一混合负载下，表 2 分别列出 Sarathi-P 和 ConServe 的离线吞吐与在线 P99 延迟。", metrics: ["离线吞吐 895 → 1,553 token/s", "在线 P99 首 token 延迟 2.91 → 1.14 s", "在线 P99 输出 token 间隔 441 → 201 ms"], sourceUrl: `${conServeText}#S6.SS3` },
     ],
   },
+  {
+    id: "paper-concur", kind: "paper", paperId: "arxiv:2601.22705", arxivId: "2601.22705",
+    title: "CONCUR: High-Throughput Agentic Batch Inference of LLM via Congestion-Based Concurrency Control", url: concur,
+    authors: ["Qiaoling Chen", "Zhisheng Ye", "Tian Tang", "Peng Sun", "Boyu Tian", "Guoteng Wang", "Shenggui Li", "Yonggang Wen", "Zhenhua Han", "Tianwei Zhang"],
+    venueOrYear: "2026", venueName: "ICML", venueTier: "top_venue", publicationStatus: "accepted", readDepth: "sections",
+    summaryLine: "在引擎外按 KV 占用率和命中率调整同时放行的智能体数量，减少持续驱逐和重算。",
+    problem: { scenario: "离线批量执行长周期智能体任务，每个智能体在多轮调用中逐渐积累历史。", existingGap: "固定请求并发上限难以约束跨多轮保留的 KV 总量。", impact: "执行到中段时，多个智能体的历史互相挤出缓存，反复补算降低批次吞吐。" },
+    method: { keyIdea: "把可同时活跃的智能体数作为准入窗口，根据引擎反馈调节。", designPoints: [
+      { title: "使用占用率和命中率", challengeAddressed: "高占用率有时仍伴随高命中，仅凭占用率收紧并发会损失吞吐。", mechanism: "占用率低时逐步增加窗口，高占用且低命中时按比例缩小窗口。" },
+      { title: "在轮次边界调节", challengeAddressed: "直接中断正在执行的生成会丢失本轮进度。", mechanism: "在生成与工具调用之间暂停或恢复智能体发起后续请求的资格。" },
+    ] },
+    effectsAndLimits: { performanceSummary: "表 1 在 Qwen3-32B 的同批对照中，CONCUR 在 362 s 内完成，基础 SGLang 用时 1,480 s。", experimentalConditions: "离线智能体批量推理，批量 256、TP8、8 张 NVIDIA H100。对照使用相同模型、提示词和任务，基础 SGLang 采用请求级批处理和 LRU。", limitations: "批次完成时间无法直接反映在线服务的排队分布或 P99 首 token 延迟。", engineeringApplicability: "可作为容量紧张前主动控制负载的对照。评估时分别计入新轮次等待和已有请求的重算开销。" },
+    evidenceRefs: [
+      { refId: "concur-controller", section: "§4.3 KV 感知准入算法", quoteExcerpt: "控制器以占用率和命中率为反馈，并在生成与工具执行的边界暂停智能体。", metrics: [], sourceUrl: `${concurText}#S4.SS3` },
+      { refId: "concur-eval", section: "§5.1 与表 1", quoteExcerpt: "按模型、批量和 GPU 配置对比分组，报告完成同批任务的总耗时。", metrics: ["Qwen3-32B，TP8，SGLang 1,480 s，CONCUR 362 s"], sourceUrl: `${concurText}#S5` },
+    ],
+  },
 ];
 
 export const KV_RECOVERY_PAPERS: AclGraphPaperCard[] = [
+  {
+    id: "paper-continuum", kind: "paper", paperId: "arxiv:2511.02230", arxivId: "2511.02230",
+    title: "Continuum: Efficient and Robust Multi-Turn LLM Agent Scheduling with KV Cache Time-to-Live", url: continuum,
+    authors: ["Hanchen Li", "Runyuan He", "Qiuyang Mang", "Qizheng Zhang", "Huanzhi Mao", "Xiaokun Chen", "Hangrui Zhou", "Huanchen Zhang", "Alvin Cheung", "Joseph Gonzalez", "Ion Stoica"],
+    venueOrYear: "2026", venueName: "arXiv", venueTier: "preprint", publicationStatus: "preprint", readDepth: "sections",
+    summaryLine: "给工具调用期间留在 GPU 的 KV 设置保留期限，让短暂停顿后的下一轮更可能直接复用缓存。",
+    problem: { scenario: "智能体输出工具调用后暂停生成，工具返回时带着同一段历史发起下一轮。", existingGap: "工具尚未返回时前缀可能被别的请求覆盖。工具耗时波动大时，一直保留也会挤占并发。", impact: "提前释放会增加重新排队和重建 KV 的等待，保留过久会延迟其他请求。" },
+    method: { keyIdea: "用历史工具耗时、缓存占用和恢复代价估算保留期限（TTL）。", designPoints: [
+      { title: "按工具调用决定保留期限", challengeAddressed: "固定期限难以适应同一工作流里不同工具的耗时。", mechanism: "结合工具历史耗时，估算保留所占空间与避免重算、读回和排队的收益。" },
+      { title: "按期限和容量解除保护", challengeAddressed: "多个请求同时保留 KV 可能阻塞新一轮分配。", mechanism: "到期且后续请求未进入等待队列时解除保护。保留项阻塞分配时，调度器可以提前释放一部分。" },
+    ] },
+    effectsAndLimits: { performanceSummary: "论文在 SWE-bench 与 BFCL 上报告，相比 vLLM 和 Autellix，完成整条任务的时间在所测配置中缩短。", experimentalConditions: "§6 使用真实工具调用轨迹，涵盖 A100、B200 等 GPU 配置，以任务完成时间为主要指标。", limitations: "设计依赖可识别的工具调用与其历史耗时。人工回访间隔更长且波动更大时，保留期限和容量代价需要重新评估。", engineeringApplicability: "可以对照 GPU 保留、主机读回与重算，并同时观察等待中的请求被占用显存拖慢多少。" },
+    evidenceRefs: [
+      { refId: "continuum-ttl", section: "§4.2 与 §5.2", quoteExcerpt: "按工具耗时确定 TTL，在到期或容量无法推进时解除保留。", metrics: [], sourceUrl: `${continuumText}#S4.SS2` },
+      { refId: "continuum-eval", section: "§6.2 与图 8", quoteExcerpt: "SWE-bench 和 BFCL 上比较 Continuum、vLLM 与 Autellix 的任务完成时间。", metrics: ["任务完成时间"], sourceUrl: `${continuumText}#S6.SS2` },
+    ],
+  },
   {
     id: "paper-infercept", kind: "paper", paperId: "pmlr:v235/abhyankar24a", arxivId: "2402.01869",
     title: "InferCept: Efficient Intercept Support for Augmented Large Language Model Inference", url: inferCept,

@@ -171,7 +171,7 @@ function EvictionFlow() {
         </figure>
       </div>
     </div>
-    <p className="kv-demo-note">带粗边框的格子在当前步骤发生了变化。图中优先使用空闲槽位，假定 B 暂停后可立即释放其占用的槽位。</p>
+    <p className="kv-demo-note">粗边框标出本步变化。图中 B 独占两格，暂停后两格都能用于本轮分配。如果其中一格仍被 A 引用，暂停 B 只能腾出一格。共享格要等最后一个引用解除后才可回收，在被重新分配前仍可能命中。</p>
   </section>;
 }
 

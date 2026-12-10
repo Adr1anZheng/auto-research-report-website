@@ -41,8 +41,8 @@ export const KV_EVICTION_PROBLEMS: AclGraphProblem[] = [
     title: "同一块 KV 何时还能命中，何时会被重新分配？", priorityBadge: "前缀复用",
     gap: {
       background: "多轮对话结束后，已计算前缀可暂留在 GPU 池。给定当前空闲槽位、可回收前缀和下轮需求，调度器要决定是否回收无引用的前缀、要回收哪些。回收能腾出本轮空间，也可能增加未来 prefill 的计算量和首 token 等待。",
-      existingLimitations: "vLLM 将无引用的缓存块纳入空闲块队列，被取走重分配时移除旧哈希。SGLang 将可驱逐的树节点纳入预算，分配或容量检查可按缺口驱逐。现有研究还从请求类别的重用时间分布、对话是否可能续写两方面改进淘汰顺序，收益取决于负载结构和容量。",
-      researchOpportunity: "保持请求流、KV 容量和输出长度分布一致，只改变共享前缀的重用间隔。对齐每轮的未缓存空闲量、前缀驱逐量和实际命中 token，再比较增量 prefill 计算与 P99 TTFT。以相同预算比较替换策略时，记录驱逐循环自身的 CPU 开销。",
+      existingLimitations: "vLLM 将无引用的缓存块纳入空闲块队列，在重分配时移除旧哈希。SGLang 将可驱逐的树节点纳入预算，按缺口驱逐。研究可使用请求类别、会话续聊概率或工作流中的下一次调用来给前缀排序。轨迹研究表明，LRU 的表现也随复用间隔和可用容量而变。",
+      researchOpportunity: "固定请求流、KV 容量和输出长度，按重用间隔划分同类前缀，以 LRU 为基线比较替换策略。每轮一起记录前缀命中 token、重算 token、P99 TTFT 和驱逐循环的 CPU 开销。容量相同时，命中相同数量的 token 仍可能省下不同的计算时间。",
     },
     papers: [{
       id: "paper-radixattention", kind: "paper", paperId: "arxiv:2312.07104", arxivId: "2312.07104",
@@ -81,8 +81,8 @@ export const KV_EVICTION_PROBLEMS: AclGraphProblem[] = [
     title: "运行请求下一轮扩容失败时，如何继续推进？", priorityBadge: "调度与恢复",
     gap: {
       background: "当前已接纳一批生成请求。即使没有新请求进入，多个序列也可能同时需要新页；给定下一步需求和可回收空间，调度器要决定哪些请求继续、哪些等待或让出 KV。结果影响生成中断、重算开销以及长输出请求的尾延迟。",
-      existingLimitations: "vLLM 的运行分支逐请求尝试分配，可抢占运行请求并重置其计算进度。SGLang 先评估 Decode 批次，仍不足时回撤并复查。BidKV 在已有容量缺口时按释放收益和预估扰动选择暂停对象，FastServe 与 ConServe 则研究如何调整抢占时机。共享块要等最后一个引用解除才可回收，异步执行也可能推迟槽位归还。",
-      researchOpportunity: "固定模型、KV 预算和到达序列，逐档提高输出长度与并发。记录各调度步的分配失败、暂停或回撤、重新准入和重算 token，比较静态余量下的 P99 TTFT、P99 token 间隔与完成吞吐，识别准入等待和重算开销的转折点。",
+      existingLimitations: "vLLM 的运行分支逐请求尝试分配，SGLang 则先检查 Decode 批次容量。BidKV 在出现容量缺口后选择让出 KV 的请求，FastServe 与 ConServe 调整抢占时机，CONCUR 通过智能体级准入降低压力。暂停请求时，共享块仍有引用就无法回收，异步执行也可能推迟槽位归还。",
+      researchOpportunity: "固定模型、KV 预算和到达序列，逐档提高输出长度与并发。按调度步分别记录新分配的容量缺口、被暂停请求占用的总块数及当步实际回收量，并记录恢复时的重算 token。再比较准入等待、P99 token 间隔和完成吞吐，判断保留容量与减少重算各自的代价。",
     },
     papers: [{
       id: "paper-pagedattention", kind: "paper", paperId: "arxiv:2309.06180", arxivId: "2309.06180",
@@ -121,8 +121,8 @@ export const KV_EVICTION_PROBLEMS: AclGraphProblem[] = [
     title: "GPU 槽位归还后，恢复请求需要付出多少代价？", priorityBadge: "KV 恢复",
     gap: {
       background: "运行请求暂停或对话结束一轮后，调度器可以保留部分 KV、把它移到主机或 SSD，或在恢复时重算。已知剩余空间、预计复用间隔和各层带宽时，需要决定保留多少、从哪一层取回，以及让恢复请求何时进入批次。",
-      existingLimitations: "InferCept 研究等待工具期间在 GPU 保留、换出和重算之间如何选。Bidaw 研究把哪些历史 KV 留在主机内存，以及怎样减轻 SSD 读回造成的阻塞。Strata 用 GPU 汇聚传输并按加载成本组织批次，缓解长前缀读回与重复计算。三者的暂停场景、硬件和延迟指标各有条件。",
-      researchOpportunity: "固定前缀长度、模型与并发，只改变恢复间隔和主机带宽。对照 GPU 保留、主机卸载和重算，分别记录复用 token、恢复耗时、对同批 Decode 流的尾延迟影响，以及每节省一次重算所占用的缓存空间。",
+      existingLimitations: "InferCept 在 GPU 保留、换出和重算之间选择。Continuum 给工具等待期间驻留的 KV 设置期限，期限越长，越可能赶上回访，也越占用其他请求的 GPU 空间。Bidaw 和 Strata 分别优化主机与 SSD 之间的保留选择，以及分层命中后的读回与调度。",
+      researchOpportunity: "固定模型、前缀长度和容量预算，分别比较短工具间隙与较长回访间隔。以普通前缀缓存为基线，对照限时 GPU 保留、主机卸载和重算，分别测保住的复用 token、恢复耗时、其他请求的排队延迟，以及期限或预算变化带来的影响。",
     },
     papers: KV_RECOVERY_PAPERS,
     prs: [],
