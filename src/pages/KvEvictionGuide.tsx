@@ -179,10 +179,12 @@ export default function KvEvictionGuide() {
   return <div className="kv-guide">
     <section className="kv-answer" aria-labelledby="kv-when">
       <h2 id="kv-when">KV 驱逐发生在什么时候？</h2>
+      <p>模型每处理一个 token，都会算出注意力所需的键（K）和值（V）。KV 缓存保存这些中间结果，让后续生成能读取已处理的历史，省去重算。Prefill 先处理输入并建立缓存。Decode 逐轮生成，每处理一个新 token 就追加相应的 KV。</p>
+      <p>例如，两个请求都附上同一份报告，只在末尾提出不同问题。开头相同的内容叫共享前缀，命中缓存后，两个请求可以共用这段 KV。只要还有运行请求在使用，缓存块就需要保留。图中每一格代表一份可分配的 KV 容量，实际引擎按块或页管理这些空间。</p>
       <p className="kv-answer-lead">准备 Prefill 或下一轮 Decode 时，都可能驱逐闲置前缀。</p>
-      <p>新请求到达后先入队。调度器选中它执行 Prefill 时，才会尝试分配 KV 空间。正在生成的请求跨过页边界时，也可能为下一轮 Decode 申请新槽位。</p>
+      <p>新请求到达后先入队。调度器选中它执行 Prefill 时，才会尝试分配 KV 空间。正在生成的请求用完当前页的空间时，也可能为下一轮 Decode 申请新页。</p>
       <div className="kv-answer-grid">
-        <div><h3>驱逐前缀缓存</h3><p>回收当前没有运行请求引用的缓存。已有请求可以继续执行，未来命中该前缀的机会会减少。</p></div>
+        <div><h3>驱逐前缀缓存</h3><p>回收当前没有运行请求在用的缓存。后续请求再次用到这段前缀时，如果找不到可复用的副本，就需要重算缺失的 KV。</p></div>
         <div><h3>抢占或回撤请求</h3><p>空间仍不足时，调度器可能暂停运行请求并释放它的 KV 引用。普通请求恢复时重新匹配可用前缀，并补算缺失的历史。</p></div>
       </div>
     </section>

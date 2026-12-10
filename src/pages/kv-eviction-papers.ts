@@ -102,10 +102,10 @@ export const KV_PREEMPTION_PAPERS: AclGraphPaperCard[] = [
       { title: "按层暂停离线计算", challengeAddressed: "完整迭代可能过长，无法及时应对在线到达。", mechanism: "在一次迭代内部提供更细的停止边界，限制在线任务等待离线计算的时间。" },
       { title: "按 token 增量备份与预取", challengeAddressed: "一次性换出整个请求会在抢占时集中搬运。", mechanism: "后台只复制新增的 KV。抢占时按需回收已有备份的 GPU 槽位，恢复前提前读回。" },
     ] },
-    effectsAndLimits: { performanceSummary: "ICML 论文摘要报告平均吞吐为基线的 2.2 倍，在线尾延迟降至约 1/2.9。", experimentalConditions: "论文评估 Llama-3.1 与 Qwen-2.5 的在线、离线混合负载，§6.1 使用配备 H100 的 DGX 主机。", limitations: "结果来自调度、中断与增量 KV 管理的组合，适用于有可中断离线工作的场景。", engineeringApplicability: "增量备份将部分回收成本提前到执行期间，实施时需要为主机容量和传输带宽计费。" },
+    effectsAndLimits: { performanceSummary: "表 2 的混合离线负载下，从 Sarathi-P 换为 ConServe 后，离线吞吐从 895 升至 1,553 token/s。在线 P99 首 token 延迟从 2.91 s 降至 1.14 s，P99 输出 token 间隔从 441 ms 降至 201 ms。", experimentalConditions: "Llama-3.1 70B 在配有 H100 的 DGX 主机上回放 10 分钟的 BurstGPT 在线请求，并混跑三种离线任务。Sarathi-P 是作者在 vLLM 0.8.4 上实现的 Sarathi 抢占配置，在线请求优先，离线任务使用剩余 token 预算。", limitations: "结果来自调度、中断与增量 KV 管理的组合，适用于有可中断离线工作的场景。", engineeringApplicability: "增量备份将部分回收成本提前到执行期间，实施时需要为主机容量和传输带宽计费。" },
     evidenceRefs: [
       { refId: "conserve-checkpoint", section: "§4.4 与图 5", quoteExcerpt: "分步备份新 token 的 KV，使回收时可先归还已备份的 GPU 槽位。", metrics: [], sourceUrl: `${conServeText}#S4.SS4` },
-      { refId: "conserve-eval", section: "ICML 论文摘要与正文 §6", quoteExcerpt: "摘要汇合了真实在线与离线任务混布的吞吐和在线尾延迟结果。", metrics: ["平均吞吐 2.2 倍", "在线尾延迟降至约 1/2.9"], sourceUrl: conServe },
+      { refId: "conserve-eval", section: "§6.3 表 2 · Mixed 行", quoteExcerpt: "在同一混合负载下，表 2 分别列出 Sarathi-P 和 ConServe 的离线吞吐与在线 P99 延迟。", metrics: ["离线吞吐 895 → 1,553 token/s", "在线 P99 首 token 延迟 2.91 → 1.14 s", "在线 P99 输出 token 间隔 441 → 201 ms"], sourceUrl: `${conServeText}#S6.SS3` },
     ],
   },
 ];
@@ -139,10 +139,10 @@ export const KV_RECOVERY_PAPERS: AclGraphPaperCard[] = [
       { title: "用回复估计重用距离", challengeAddressed: "用户阅读回复所需时间因回复长短而变化。", mechanism: "用近期生成回复的长度估计下次访问，在 DRAM 紧张时优先把低命中概率的缓存降到 SSD。" },
       { title: "按读回成本组织请求", challengeAddressed: "不同存储层和不同体积的 KV 恢复成本差异较大。", mechanism: "根据底层数据所在层和大小组织次序，让快层命中的请求更早执行。" },
     ] },
-    effectsAndLimits: { performanceSummary: "论文报告整体响应延迟最高降至基线约 1/3.58，吞吐最高为基线的 1.83 倍。", experimentalConditions: "评估交互对话与公开多轮负载，响应延迟最高降幅出现在 OPT-13B 对照中。", limitations: "指标来自请求重排、存储淘汰和历史张量选择的组合。主机与 SSD 的比重会影响收益。", engineeringApplicability: "这里的驱逐发生在主机层，候选 KV 可经 SSD 恢复，适合与 GPU 槽位回收的时序分别观察。" },
+    effectsAndLimits: { performanceSummary: "在 ShareGPT 负载下，Bidaw 相对 FlashGen 的平均响应延迟最高降低 56.9%（图 17）。在论文自有的交互对话负载下，平均响应延迟相近时，FlashGen 每分钟可接纳 15.18 名新用户，Bidaw 可接纳 27.81 名，为 FlashGen 的 1.83 倍（图 15(c)）。", experimentalConditions: "两项对照均使用 OPT-13B。图 17 用泊松过程模拟 ShareGPT 用户的到达时间，图 15(c) 的吞吐数据来自 SSD 带宽为 1.5 GB/s 的实验。", limitations: "结果来自请求重排、存储淘汰和历史张量选择的组合。ShareGPT 缺少原始时间戳，论文报告按回复长度决策的淘汰策略在模拟的到达时间下未能降低未命中率。", engineeringApplicability: "这里的驱逐发生在主机层，候选 KV 可经 SSD 恢复，适合与 GPU 槽位回收的时序分别观察。" },
     evidenceRefs: [
       { refId: "bidaw-tiering", section: "§3.3 存储端淘汰策略", quoteExcerpt: "从模型回复估计带权重用距离，并据此比较不同缓存项在 DRAM 中的价值。", metrics: [], sourceUrl: `${bidawText}#page=8` },
-      { refId: "bidaw-eval", section: "§4 交互负载评估", quoteExcerpt: "论文分别报告不同到达率和模型下的响应延迟与吞吐。", metrics: ["响应延迟最高降至约 1/3.58", "吞吐最高 1.83 倍"], sourceUrl: `${bidawText}#page=11` },
+      { refId: "bidaw-eval", section: "§5.1 图 15(c) 与 §5.3 图 17", quoteExcerpt: "交互对话负载对比相近延迟下的用户到达率，ShareGPT 负载对比平均响应延迟，两项对照均以 FlashGen 为基线。", metrics: ["ShareGPT 平均响应延迟最高降低 56.9%", "交互对话负载每分钟新用户数 15.18 → 27.81"], sourceUrl: `${bidawText}#page=12` },
     ],
   },
   {
