@@ -20,12 +20,15 @@ describe("technical topic directory", () => {
   it("appends new topics without reordering existing published topics", () => {
     const cards = renderDirectory(index.topics);
     const ids = index.topics.map(topic => topic.id);
-    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "kv-eviction"]);
+    expect(ids).toEqual(["aclgraph", "speculative-decoding", "distributed-inference-control-plane", "inference-diagnosis", "slo-inference-execution", "kv-quantization", "distributed-parallel-optimization", "pd-disaggregation", "rsi", "sparse-kv", "kv-eviction"]);
     ids.forEach((id, position) => expect(cards[position]).toContain(`href="/topics/${id}"`));
     const parallelCard = cards.find(card => card.includes('href="/topics/distributed-parallel-optimization"'));
     expect(parallelCard).toContain("SGLang <strong>1</strong>");
     expect(parallelCard).toContain("vLLM <strong>1</strong>");
     expect(parallelCard).toContain("vLLM Ascend <strong>2</strong>");
+    const sparseCard = cards.find(card => card.includes('href="/topics/sparse-kv"'));
+    expect(sparseCard).toContain("SGLang <strong>3</strong>");
+    expect(sparseCard).toContain("vLLM Ascend <strong>1</strong>");
   });
   it("renders every published topic with the same evidence and section slots", () => {
     const cards = renderDirectory(index.topics);
@@ -38,6 +41,8 @@ describe("technical topic directory", () => {
       "/topics/distributed-inference-control-plane?view=instances",
       "/topics/kv-quantization?view=analysis",
       "/topics/pd-disaggregation?view=analysis",
+      "/topics/rsi?view=analysis",
+      "/topics/sparse-kv?view=analysis",
       "/topics/kv-eviction?view=analysis",
       "/topics/pipeline-reordering?view=analysis",
     ];

@@ -1,4 +1,4 @@
-"""Verify the unchanged producer before starting any execution or listener."""
+"""Verify the reviewed producer before starting any execution or listener."""
 
 import hashlib
 import importlib.util
@@ -6,7 +6,7 @@ import json
 from importlib.resources import files
 from pathlib import Path
 
-PRODUCER_COMMIT = "0fdf0d94b6e70a2d672dd883ca0b0ee8c83a5936"
+PRODUCER_COMMIT = "892e176b25c982b5ae1be6c6778bd7eb2afe35c9"
 
 
 def verify_producer():
