@@ -40,10 +40,7 @@
       "path": "src/pages/distributed-parallel-data/problems.json",
       "adapter": "aclgraph_analysis",
       "topicId": "distributed-parallel-optimization",
-      "include": [
-        "problems[*].prs with problem/gap context",
-        "PR problem/optimization/effectsAndLimits/evidenceRefs"
-      ],
+      "include": ["problems[*].prs with problem/gap context", "PR problem/optimization/effectsAndLimits/evidenceRefs"],
       "boundary": "Only assembled runtime problems are indexed. Authored questions/papers/prs fragments are maintenance sources, not additional observations. Paper and documentation links never become PR identities."
     },
     {
