@@ -40,7 +40,12 @@ SAFE_ERROR_MESSAGES = {
     "quota_exceeded": "The configured quota has been reached.",
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
+    "answer_timeout": "The answer generation timed out.",
+    "answer_stream_interrupted": "The answer stream was interrupted.",
+    "answer_invalid_response": "The answer service returned an invalid response.",
+    "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
+    "local_file_context_too_large": "本轮引用内容过长，请减少选中的文件后重试",
     "internal_error": "The operation could not be completed.",
     "cancelled": "The turn was cancelled.",
 }
@@ -60,7 +65,12 @@ ERROR_STATUS = dict(
     quota_exceeded=429,
     rate_limited=429,
     provider_unavailable=502,
+    answer_timeout=504,
+    answer_stream_interrupted=502,
+    answer_invalid_response=502,
+    answer_empty=502,
     tool_failed=502,
+    local_file_context_too_large=413,
     internal_error=500,
 )
 SSE_HEADERS = {
@@ -242,7 +252,8 @@ def safe_error_payload(code):
     return dict(
         code=code,
         message=SAFE_ERROR_MESSAGES[code],
-        retryable=code in {"rate_limited", "provider_unavailable", "tool_failed"},
+        retryable=code
+        in {"rate_limited", "provider_unavailable", "tool_failed", "local_file_context_too_large"},
         traceId=str(uuid4()),
     )
 
@@ -285,6 +296,10 @@ def validate_event(event_type, payload):
     if event_type == "error" and (
         payload.get("code") not in SAFE_ERROR_MESSAGES
         or payload.get("message") != SAFE_ERROR_MESSAGES[payload["code"]]
+    ):
+        raise fail("invalid_request")
+    if "paragraphIndex" in payload and (
+        type(payload["paragraphIndex"]) is not int or not 0 <= payload["paragraphIndex"] < 4096
     ):
         raise fail("invalid_request")
     if event_type == "message.delta" and not isinstance(payload.get("text"), str):
@@ -335,11 +350,22 @@ def split_message_delta_chunks(
 
 
 class EventJournal:
-    def __init__(self, kb_store, *, clock=time, page_size=50, control_store=None):
+    def __init__(
+        self,
+        kb_store,
+        *,
+        clock=time,
+        page_size=50,
+        control_store=None,
+        public_source_validator=None,
+        feedback_source_validator=None,
+    ):
         if type(page_size) is not int or not 1 <= page_size <= 50:
             raise ValueError("page_size must be between 1 and 50")
         self.kb_store, self.clock, self.page_size = kb_store, clock, page_size
         self.control_store = control_store
+        self.public_source_validator = public_source_validator
+        self.feedback_source_validator = feedback_source_validator
 
     @staticmethod
     def metadata(db, turn_id):
@@ -543,6 +569,21 @@ class EventJournal:
                     if source is None:
                         raise ValueError("missing source")
                     kind, identity = source["source_type"], source["source_id"]
+                if kind == "feedback" or key.startswith("feedback-query:"):
+                    if (
+                        kind != "feedback"
+                        or source is None
+                        or self.feedback_source_validator is None
+                        or not self.feedback_source_validator(owner, source)
+                    ):
+                        raise ValueError("unavailable feedback")
+                if key.startswith("sealed-public:"):
+                    if (
+                        kind != "public_daily"
+                        or self.public_source_validator is None
+                        or not self.public_source_validator(source)
+                    ):
+                        raise ValueError("unavailable sealed publication")
                 if db.execute(
                     "SELECT 1 FROM kb_tombstones WHERE permanently_blocked=1 AND (source_id=? OR (source_type=? AND source_id=?))",
                     (key, kind, identity),
@@ -573,6 +614,13 @@ class EventJournal:
                         and source["study_id"] not in {None, session["study_id"]}
                     ):
                         raise ValueError("foreign study")
+                if kind == "local_file":
+                    from ..local_files.policy import allowed
+
+                    if session_id is None or not allowed(
+                        db, identity, session_id, control=control, owner=owner
+                    ):
+                        raise ValueError("local file outside current scope")
                 archived = False
                 if source is not None:
                     cutoff = source["readable_until"]
@@ -753,7 +801,9 @@ class EventJournal:
                 **({"completionPending": False} if event_type == "turn.completed" else {}),
             )
             db.execute(
-                "DELETE FROM agent_turn_events WHERE turn_id=? AND (created_at<? OR seq<=?)",
+                # Citation cards are durable history, not just the short SSE replay
+                # window. Existing source erasure and archive handlers still scrub them.
+                "DELETE FROM agent_turn_events WHERE turn_id=? AND event_type!='citation.attached' AND (created_at<? OR seq<=?)",
                 (turn_id, now - REPLAY_SECONDS, seq - REPLAY_EVENTS),
             )
             return actual
@@ -893,6 +943,7 @@ class TurnRuntimeState:
     excerpt_source_ids: set[str] = field(default_factory=set)
     retained_source_ids: set[str] = field(default_factory=set)
     references: list[dict] = field(default_factory=list)
+    public_sources: dict[str, dict] = field(default_factory=dict)
 
 
 class StreamHandle(NamedTuple):
