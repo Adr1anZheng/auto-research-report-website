@@ -1324,9 +1324,9 @@
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324605&problem=state-commit": "07a6caaba0d4954b0465cc4181c92ed365b3461b90ad1a7b5944ec8e6ee9a711",
   "/topics/speculative-decoding?view=analysis&card=vllm-ascend%2324719&problem=sampling-correctness": "121247b51b68e7bf295bac558fecd994fffabed016b840bf36cf995fd1c791f5",
   "/topics/speculative-decoding?view=analysis": "15a414ca6861ac05be323dba55950514dccec8b6118cbf2cc73ed484dc4ad753",
-  "/topics/speculative-decoding?view=evidence": "4527ce66e70cd99787ad6c1092f6bd3dc82b3b1bec38c7459a7f2134088dfc47",
-  "/topics/speculative-decoding?view=report&edition=2026-11-18": "45c9821933dad61c49ae6e4181ef0775cca903e00d092ddd8d325d057e0e4136",
+  "/topics/speculative-decoding?view=evidence": "798cca6699ffa641f738a0e9ba68975720544e423fed9682948a43f6cbecc57f",
+  "/topics/speculative-decoding?view=report&edition=2026-11-18": "7c8044fcb5b7c18e9a8bef09de566d19e62e08fda8504f5ce360793dc42f40aa",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d&edition=2026-11-18": "306f8e37ec5d8aef56800209909587c6356a9001305adeb9bcd3b1dff1c286ef",
   "/topics/speculative-decoding?view=report&version=e5a303f8d4534cc4d0ff3ed17051e44bf26c9dc952df51e9a3a8ace7dcee399d": "b0bf3daa2d12f7f3477be6ac04024d5103a38dc88a672b380c80e3a7b6a235c6",
-  "/topics/speculative-decoding?view=report": "0b2648a6d5ac3538679a71cdeced83446795309052c5294eec6c4386eb0cd710"
+  "/topics/speculative-decoding?view=report": "ee5b0a12e7fa893961ac811d967bfbc7738a68f38b6eb8cb04f0062ccdb85549"
 }
