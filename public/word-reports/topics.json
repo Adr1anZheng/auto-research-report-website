@@ -5809,6 +5809,23 @@
         "byRepository": {}
       },
       "entries": []
+    },
+    {
+      "id": "kv-eviction",
+      "title": "KV 缓存驱逐",
+      "description": "从请求准入到下一轮 Decode，追踪 vLLM 与 SGLang 如何分配 KV、回收闲置前缀，以及何时暂停运行请求。",
+      "labels": {},
+      "coverage": {
+        "firstDay": "2026-12-06",
+        "lastDay": "2026-12-06",
+        "days": 0,
+        "prs": 0
+      },
+      "counts": {
+        "total": 0,
+        "byRepository": {}
+      },
+      "entries": []
     }
   ]
 }
