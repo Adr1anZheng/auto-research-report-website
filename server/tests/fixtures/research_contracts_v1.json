@@ -4050,6 +4050,536 @@
           "metric": "p99 latency"
         }
       }
+    },
+    {
+      "name": "WriteJudgment valid",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": "Pinned buffers may allow graph replay",
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": []
+      },
+      "valid": true
+    },
+    {
+      "name": "WriteJudgment extra",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": "Pinned buffers may allow graph replay",
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": [],
+        "ownerId": "forged"
+      },
+      "valid": false
+    },
+    {
+      "name": "WriteJudgment weak type",
+      "model": "WriteJudgment",
+      "value": {
+        "mechanismKey": "offload-graphs",
+        "claim": false,
+        "conditions": {
+          "hardware": "A100",
+          "model": "MoE",
+          "precision": "bf16",
+          "parallelism": "tp=2",
+          "workload": "batch=8",
+          "memoryBudget": "40GiB",
+          "baselineTuning": "independently tuned",
+          "metric": "p99 latency",
+          "unknownFields": []
+        },
+        "epistemicStatus": "hypothesis",
+        "lifecycle": "active",
+        "route": {
+          "nearestWorkGap": "Untested under a fixed memory budget",
+          "sourceEvidence": "e1, page 3",
+          "brokenAssumption": "Expert transfers overlap computation",
+          "coreBarrier": "Graph capture fixes the address layout",
+          "criticalConditions": "Measure under the same memory budget",
+          "withdrawalCriterion": "Withdraw if the tuned baseline removes the gain"
+        },
+        "experiment": {
+          "baseline": "Independently tuned eager execution",
+          "intervention": "Pinned offload buffers",
+          "metric": "p99 latency at fixed throughput",
+          "decisionRule": "Withdraw if the baseline removes the gain",
+          "executionEvidenceIds": []
+        },
+        "supportingEvidenceIds": [
+          "e1"
+        ],
+        "counterEvidenceIds": []
+      },
+      "valid": false
+    },
+    {
+      "name": "JudgmentEvidenceRelation valid",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": "e1",
+        "relation": "unknown",
+        "unknownReason": "No experiment yet"
+      },
+      "valid": true
+    },
+    {
+      "name": "JudgmentEvidenceRelation extra",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": "e1",
+        "relation": "unknown",
+        "unknownReason": "No experiment yet",
+        "ownerId": "forged"
+      },
+      "valid": false
+    },
+    {
+      "name": "JudgmentEvidenceRelation weak type",
+      "model": "JudgmentEvidenceRelation",
+      "value": {
+        "evidenceId": 1,
+        "relation": "unknown",
+        "unknownReason": "No experiment yet"
+      },
+      "valid": false
+    },
+    {
+      "name": "ManifestSelectionInput valid",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": "e1",
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup"
+      },
+      "valid": true
+    },
+    {
+      "name": "ManifestSelectionInput extra",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": "e1",
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "ManifestSelectionInput weak type",
+      "model": "ManifestSelectionInput",
+      "value": {
+        "evidenceId": 1,
+        "pinnedRevision": "v1",
+        "expectedUse": "public_lookup"
+      },
+      "valid": false
+    },
+    {
+      "name": "CreateMaterialManifest valid",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": 7,
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research"
+      },
+      "valid": true
+    },
+    {
+      "name": "CreateMaterialManifest extra",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": 7,
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "CreateMaterialManifest weak type",
+      "model": "CreateMaterialManifest",
+      "value": {
+        "projectId": "p1",
+        "query": "research",
+        "days": "1",
+        "selections": [
+          {
+            "evidenceId": "e1",
+            "pinnedRevision": "v1",
+            "expectedUse": "public_lookup"
+          }
+        ],
+        "mode": "deep_research"
+      },
+      "valid": false
+    },
+    {
+      "name": "MaterialManifestView valid",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": 1,
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable"
+      },
+      "valid": true
+    },
+    {
+      "name": "MaterialManifestView extra",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": 1,
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable",
+        "extra": "forbidden"
+      },
+      "valid": false
+    },
+    {
+      "name": "MaterialManifestView weak type",
+      "model": "MaterialManifestView",
+      "value": {
+        "id": "m1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "revision": "1",
+        "state": "revoked",
+        "manifest": null,
+        "receipts": [],
+        "unsupported": [],
+        "canConfirm": false,
+        "invalidationReason": "source_unavailable"
+      },
+      "valid": false
+    },
+    {
+      "name": "CreateSkillRun valid",
+      "model": "CreateSkillRun",
+      "valid": true,
+      "value": {
+        "skillKey": "paper_reading",
+        "workflowVersion": "v1",
+        "manifestId": "m1",
+        "requestKey": "once"
+      }
+    },
+    {
+      "name": "CreateSkillRun extra",
+      "model": "CreateSkillRun",
+      "valid": false,
+      "value": {
+        "skillKey": "paper_reading",
+        "workflowVersion": "v1",
+        "manifestId": "m1",
+        "requestKey": "once",
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "CreateSkillRun weak type",
+      "model": "CreateSkillRun",
+      "valid": false,
+      "value": {
+        "skillKey": "paper_reading",
+        "workflowVersion": 1,
+        "manifestId": "m1",
+        "requestKey": "once"
+      }
+    },
+    {
+      "name": "ResumeSkillRun valid",
+      "model": "ResumeSkillRun",
+      "valid": true,
+      "value": {
+        "expectedRevision": 1,
+        "requestKey": "resume-once"
+      }
+    },
+    {
+      "name": "ResumeSkillRun extra",
+      "model": "ResumeSkillRun",
+      "valid": false,
+      "value": {
+        "expectedRevision": 1,
+        "requestKey": "resume-once",
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "ResumeSkillRun weak type",
+      "model": "ResumeSkillRun",
+      "valid": false,
+      "value": {
+        "expectedRevision": "1",
+        "requestKey": "resume-once"
+      }
+    },
+    {
+      "name": "CancelSkillRun valid",
+      "model": "CancelSkillRun",
+      "valid": true,
+      "value": {
+        "expectedRevision": 1
+      }
+    },
+    {
+      "name": "CancelSkillRun extra",
+      "model": "CancelSkillRun",
+      "valid": false,
+      "value": {
+        "expectedRevision": 1,
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "CancelSkillRun weak type",
+      "model": "CancelSkillRun",
+      "valid": false,
+      "value": {
+        "expectedRevision": true
+      }
+    },
+    {
+      "name": "SkillArtifactIndex valid",
+      "model": "SkillArtifactIndex",
+      "valid": true,
+      "value": {
+        "id": "a1",
+        "revision": 1,
+        "kind": "reading_note",
+        "state": "partial"
+      }
+    },
+    {
+      "name": "SkillArtifactIndex extra",
+      "model": "SkillArtifactIndex",
+      "valid": false,
+      "value": {
+        "id": "a1",
+        "revision": 1,
+        "kind": "reading_note",
+        "state": "partial",
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "SkillArtifactIndex weak type",
+      "model": "SkillArtifactIndex",
+      "valid": false,
+      "value": {
+        "id": "a1",
+        "revision": "1",
+        "kind": "reading_note",
+        "state": "partial"
+      }
+    },
+    {
+      "name": "SkillRunView valid",
+      "model": "SkillRunView",
+      "valid": true,
+      "value": {
+        "id": "r1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "manifestId": "m1",
+        "skillKey": "paper_reading",
+        "workflowVersion": "reading/1",
+        "revision": 1,
+        "state": "running",
+        "phase": "read",
+        "heartbeatAt": "2026-12-10T12:00:00Z",
+        "completedStages": [
+          "identify"
+        ],
+        "nextStage": "synthesize",
+        "errorCode": null,
+        "artifacts": [],
+        "receipts": [],
+        "sourceRedacted": false
+      }
+    },
+    {
+      "name": "SkillRunView extra",
+      "model": "SkillRunView",
+      "valid": false,
+      "value": {
+        "id": "r1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "manifestId": "m1",
+        "skillKey": "paper_reading",
+        "workflowVersion": "reading/1",
+        "revision": 1,
+        "state": "running",
+        "phase": "read",
+        "heartbeatAt": "2026-12-10T12:00:00Z",
+        "completedStages": [
+          "identify"
+        ],
+        "nextStage": "synthesize",
+        "errorCode": null,
+        "artifacts": [],
+        "receipts": [],
+        "sourceRedacted": false,
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "SkillRunView weak type",
+      "model": "SkillRunView",
+      "valid": false,
+      "value": {
+        "id": "r1",
+        "projectId": "p1",
+        "sessionId": "s1",
+        "manifestId": "m1",
+        "skillKey": "paper_reading",
+        "workflowVersion": "reading/1",
+        "revision": 1,
+        "state": "running",
+        "phase": "read",
+        "heartbeatAt": "2026-12-10T12:00:00Z",
+        "completedStages": [
+          "identify"
+        ],
+        "nextStage": "synthesize",
+        "errorCode": null,
+        "artifacts": [],
+        "receipts": [],
+        "sourceRedacted": 0
+      }
+    },
+    {
+      "name": "SnapshotRequiredData valid",
+      "model": "SnapshotRequiredData",
+      "valid": true,
+      "value": {
+        "snapshotPath": "/api/agent/skill-runs/r1"
+      }
+    },
+    {
+      "name": "SnapshotRequiredData extra",
+      "model": "SnapshotRequiredData",
+      "valid": false,
+      "value": {
+        "snapshotPath": "/api/agent/skill-runs/r1",
+        "extra": "forbidden"
+      }
+    },
+    {
+      "name": "SnapshotRequiredData weak type",
+      "model": "SnapshotRequiredData",
+      "valid": false,
+      "value": {
+        "snapshotPath": 1
+      }
+    },
+    {
+      "name": "snapshot required event",
+      "model": "SkillSseEnvelope",
+      "valid": true,
+      "value": {
+        "schemaVersion": 1,
+        "runId": "r1",
+        "seq": 7,
+        "type": "snapshot_required",
+        "revision": 2,
+        "data": {
+          "snapshotPath": "/api/agent/skill-runs/r1"
+        }
+      }
     }
   ],
   "arxivCases": [
@@ -4118,5 +4648,5 @@
       "error": true
     }
   ],
-  "manifestDigest": "84cef67d44cb49e8913c55a91028ca4abc3f95ff84611dd0955a712c89122955"
+  "manifestDigest": "134dcc4f812fd3d7f571ca143fa0ebe13338fe3969128a4aeb0e07ce02e754ae"
 }

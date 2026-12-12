@@ -31,6 +31,13 @@ Timestamp = Annotated[
 IdList = Annotated[list[Id], Field(max_length=1000)]
 TextList = Annotated[list[ShortText], Field(max_length=1000)]
 RunState = Literal["queued", "running", "partial", "completed", "failed", "cancelled", "revoked"]
+SkillKey = Literal[
+    "deep_research", "paper_reading", "review_diagnosis", "problem_definition", "method_design"
+]
+ArtifactKind = Literal[
+    "reading_note", "ppt_outline", "review", "route_card", "experiment_plan", "research_report"
+]
+ArtifactState = Literal["partial", "ready", "revoked"]
 RetentionClass = Literal["metadata", "source_excerpt", "user_summary", "user_note"]
 
 # Canonical wire identities deliberately exclude prefixes, URLs and versions.
@@ -195,10 +202,39 @@ class ResearchRunMaterialManifest(StrictContract):
     authzVersion: Revision
     query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
     days: Annotated[int, Field(ge=1, le=3650)]
-    mode: Literal["public_only", "local_context", "private_materials"]
+    mode: Literal[
+        "public_only", "local_context", "private_materials", "deep_research", "local_skill"
+    ]
     digest: Digest
     materials: Annotated[list[MaterialSelection], Field(max_length=1000)]
     receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+
+
+class ManifestSelectionInput(StrictContract):
+    evidenceId: Id
+    pinnedRevision: Id
+    expectedUse: Literal["public_lookup", "private_context"]
+
+
+class CreateMaterialManifest(StrictContract):
+    projectId: Id
+    query: Annotated[str, Field(min_length=1, max_length=20_000, pattern=r"\S")]
+    days: Annotated[int, Field(ge=1, le=3650)]
+    selections: Annotated[list[ManifestSelectionInput], Field(max_length=1000)]
+    mode: Literal["deep_research", "local_skill"]
+
+
+class MaterialManifestView(StrictContract):
+    id: Id
+    projectId: Id
+    sessionId: Id
+    revision: Revision
+    state: Literal["draft", "confirmed", "revoked"]
+    manifest: ResearchRunMaterialManifest | None
+    receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+    unsupported: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+    canConfirm: bool
+    invalidationReason: ShortText | None
 
 
 def _canonical_json(value: Any) -> str:
@@ -219,7 +255,9 @@ def compute_manifest_digest(manifest: ResearchRunMaterialManifest | Mapping[str,
         manifest = ResearchRunMaterialManifest.model_validate(
             dict(manifest) | {"digest": "0" * 64, "receipts": []}
         )
-    payload = manifest.model_dump(mode="json", exclude={"digest", "receipts", "materials"})
+    # A server-generated row ID is not execution scope. Equivalent drafts have
+    # the same digest even when their storage IDs differ.
+    payload = manifest.model_dump(mode="json", exclude={"id", "digest", "receipts", "materials"})
     payload["materials"] = sorted(
         [item.model_dump(mode="json") for item in manifest.materials if item.selected],
         key=_canonical_json,
@@ -244,22 +282,56 @@ class ExperimentPlan(StrictContract):
     executionEvidenceIds: IdList
 
 
-class FalsifiableJudgmentCard(StrictContract):
-    id: Id
-    projectId: Id
-    revision: Revision
+class JudgmentContent(StrictContract):
     mechanismKey: Id
     claim: Text
     conditions: Conditions
     epistemicStatus: Literal["hypothesis", "supported_in_scope", "refuted", "inconclusive"]
     lifecycle: Literal["active", "superseded", "retracted"]
-    supersedesRevision: Revision | None
     route: RouteFields
     experiment: ExperimentPlan | None
     supportingEvidenceIds: IdList
     counterEvidenceIds: IdList
+    readiness: Literal["draft", "ready"] = "draft"
+
+
+class JudgmentEvidenceRelation(StrictContract):
+    evidenceId: Id
+    relation: Literal["supports", "refutes", "unknown"]
+    unknownReason: ShortText | None = None
+
+    @model_validator(mode="after")
+    def unknown_requires_reason(self):
+        if self.relation == "unknown" and self.unknownReason is None:
+            raise ValueError("unknown requires an explicit reason")
+        return self
+
+
+class WriteJudgment(JudgmentContent):
+    mechanismEntries: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
+    confirmed: bool = False
+    memoryId: Id | None = None
+    expectedRevision: Revision | None = None
+
+
+class FalsifiableJudgmentCard(JudgmentContent):
+    id: Id
+    projectId: Id
+    revision: Revision
+    supersedesRevision: Revision | None
     memoryId: Id | None
     noteId: Id | None
+    needsReview: bool = False
+    dependencyIssues: TextList = Field(default_factory=list)
+    # Locator-only provenance survives project unlink; never contains source text.
+    unlinkedEvidence: Annotated[list[ProjectEvidenceItem], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
+    unlinkedRelations: Annotated[list[JudgmentEvidenceRelation], Field(max_length=1000)] = Field(
+        default_factory=list
+    )
 
 
 class JudgmentValidationError(StrictContract):
@@ -289,7 +361,7 @@ def validate_ready_judgment(
             required(f"route.{field}")
     if not card.claim.strip():
         required("claim")
-    for field in ("baseline", "metric", "decisionRule"):
+    for field in ("baseline", "intervention", "metric", "decisionRule"):
         if card.experiment is None or not getattr(card.experiment, field).strip():
             required(f"experiment.{field}")
     if not any(
@@ -344,6 +416,12 @@ class MechanismMatrixEntry(StrictContract):
     conditionMismatch: TextList
     conditions: Conditions
     evidenceConditions: Conditions
+    mechanismKey: Id | None = None
+    judgmentLifecycle: Literal["active", "superseded", "retracted"] = "active"
+    epistemicStatus: Literal["hypothesis", "supported_in_scope", "refuted", "inconclusive"] = (
+        "hypothesis"
+    )
+    needsReview: bool = False
 
     @model_validator(mode="after")
     def check_comparable(self) -> "MechanismMatrixEntry":
@@ -361,9 +439,7 @@ class SkillRun(StrictContract):
     projectId: Id
     sessionId: Id
     manifestId: Id
-    skillKey: Literal[
-        "deep_research", "paper_reading", "review_diagnosis", "problem_definition", "method_design"
-    ]
+    skillKey: SkillKey
     workflowVersion: Id
     revision: Revision
     state: RunState
@@ -379,16 +455,47 @@ class SkillArtifact(StrictContract):
     runId: Id
     revision: Revision
     schemaVersion: SchemaVersion
-    kind: Literal[
-        "reading_note", "ppt_outline", "review", "route_card", "experiment_plan", "research_report"
-    ]
+    kind: ArtifactKind
     markdown: Annotated[str, Field(max_length=200_000)]
     evidenceIds: IdList
     judgmentIds: IdList
-    state: Literal["partial", "ready", "revoked"]
+    state: ArtifactState
     readLimitations: TextList
     retentionClass: RetentionClass
     readableUntil: Timestamp | None
+
+
+class CreateSkillRun(StrictContract):
+    skillKey: SkillKey
+    workflowVersion: Id
+    manifestId: Id
+    requestKey: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
+
+
+class ResumeSkillRun(StrictContract):
+    expectedRevision: Revision
+    requestKey: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
+
+
+class CancelSkillRun(StrictContract):
+    expectedRevision: Revision
+
+
+class SkillArtifactIndex(StrictContract):
+    id: Id
+    revision: Revision
+    kind: ArtifactKind
+    state: ArtifactState
+
+
+class SkillRunView(SkillRun):
+    artifacts: Annotated[list[SkillArtifactIndex], Field(max_length=1000)]
+    receipts: Annotated[list[MaterialReceipt], Field(max_length=1000)]
+    sourceRedacted: bool
+
+
+class SnapshotRequiredData(StrictContract):
+    snapshotPath: Annotated[str, Field(min_length=1, max_length=500)]
 
 
 class RunPhaseData(StrictContract):
@@ -422,6 +529,7 @@ EVENT_DATA_MODELS = {
     "artifact.updated": ArtifactUpdatedData,
     "run.terminal": RunTerminalData,
     "source.revoked": SourceRevokedData,
+    "snapshot_required": SnapshotRequiredData,
 }
 
 
@@ -443,11 +551,21 @@ class SkillSseEnvelope(StrictContract):
     runId: Id
     seq: Annotated[int, Field(ge=1, le=9_007_199_254_740_991)]
     type: Literal[
-        "run.phase", "run.heartbeat", "artifact.updated", "run.terminal", "source.revoked"
+        "run.phase",
+        "run.heartbeat",
+        "artifact.updated",
+        "run.terminal",
+        "source.revoked",
+        "snapshot_required",
     ]
     revision: Revision
     data: (
-        RunPhaseData | RunHeartbeatData | ArtifactUpdatedData | RunTerminalData | SourceRevokedData
+        RunPhaseData
+        | RunHeartbeatData
+        | ArtifactUpdatedData
+        | RunTerminalData
+        | SourceRevokedData
+        | SnapshotRequiredData
     )
 
     @field_validator("data", mode="before")
@@ -465,13 +583,24 @@ CONTRACT_MODELS = (
     MaterialSelection,
     MaterialReceipt,
     ResearchRunMaterialManifest,
+    ManifestSelectionInput,
+    CreateMaterialManifest,
+    MaterialManifestView,
     RouteFields,
     ExperimentPlan,
+    JudgmentEvidenceRelation,
+    WriteJudgment,
     FalsifiableJudgmentCard,
     JudgmentValidationError,
     MechanismMatrixEntry,
     SkillRun,
     SkillArtifact,
+    CreateSkillRun,
+    ResumeSkillRun,
+    CancelSkillRun,
+    SkillArtifactIndex,
+    SkillRunView,
+    SnapshotRequiredData,
     RunPhaseData,
     RunHeartbeatData,
     ArtifactUpdatedData,
