@@ -274,7 +274,7 @@ jobs:
         if: steps.request.outputs.publish_report == 'true'
         run: |
           if ! node scripts/check-public-pages.mjs; then
-            npm run prepare:feedback
+            npm run prepare:feedback:linux
           fi
       - run: npm run build
 
