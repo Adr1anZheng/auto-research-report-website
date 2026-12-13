@@ -8,6 +8,7 @@ They neither charge usage nor assert that a material was consumed.
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -149,6 +150,174 @@ def _revoke(db, identity, reason, *, excluded_evidence_ids=(), now=None):
         reason=reason,
         now=now,
     )
+
+
+def _size(parts):
+    return sum(len(x["text"].encode()) for x in parts)
+
+
+def _whole_file(material):
+    return (
+        material.sourceKey.startswith("local_file:")
+        and material.locator.locationId is None
+        and material.locator.page is None
+    )
+
+
+_SECTION = re.compile(
+    r"^(?:§?\d+(?:\.\d+)*\s+)?(?:abstract|introduction|goodput|design|algorithm|"
+    r"evaluation|experiment\w*|results|ablation|discussion|limitations?|conclusion|table\s+\d+)\b"
+    r"|^(?:摘要|引言|算法|实验|消融|讨论|局限|结论|表\s*\d+)",
+    re.I,
+)
+
+
+_METADATA = re.compile(
+    r"^(?:copyright|proceedings of|isbn|issn|doi|open access|this paper is included|"
+    r"department of|university of|published by|all rights reserved|authors?|affiliations?|"
+    r"usenix|acm|ieee|presented at|submitted to|conference|workshop|title)\b"
+    r"|^(?:©|标题|作者|单位|机构|会议|日期|出版|版权)",
+    re.I,
+)
+# A bare B is ambiguous in model titles (Llama 7B, OPT-175B). Accept an
+# explicit byte unit or a prefixed unit instead. Match only, never rewrite text.
+_MEASUREMENT = re.compile(
+    r"\d\s*(?:%|％|×|毫秒|微秒|纳秒|秒|百分比|[千兆吉太]?字节|"
+    r"(?:x|ms|μs|us|ns|sec|s|[kmgt]b|[kmgt]?bps|hz|qps|tps|"
+    r"(?:milli|micro|nano)?seconds?|percent|(?:kilo|mega|giga|tera)?bytes?|"
+    r"(?:tokens?|requests?)(?:\s+per\s+|\s*/\s*)(?:seconds?|s))\b)",
+    re.I,
+)
+# Unitless readings need a metric label, so dates and bibliographic numbers
+# such as "Year: 2024" cannot establish body evidence.
+_METRIC_VALUE = re.compile(
+    r"(?:\b(?:latency|throughput|goodput|accuracy|loss|runtime|speedup|p\d{1,3}|"
+    r"ttft|tpot|qps|tps)|延迟|时延|吞吐量?|百分比|准确率|耗时)"
+    r"\s*[:：=]\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?![\d.]|b\b)",
+    re.I,
+)
+_TECHNICAL = re.compile(
+    r"[\w)]\s*(?:[=≈≤≥∝]|->)\s*\S"
+    r"|\b(?:observed|measured|compared|reduced|increased|decreased|outperformed|"
+    r"we (?:use|test|find|show|propose|evaluate|measure|compare|train|sample|run)|"
+    r"(?:results?|experiments?) (?:show|confirm|indicate)|"
+    r"(?:latency|throughput|accuracy|loss|runtime) (?:fell|rose|dropped|improved|increased))\b"
+    r"|^(?:methods?|experiments?|results?|evaluation|abstract)\s*[:：—]\s*\S"
+    r"|(?:实验表明|实测|测得|我们|采用|使用|降低|提高|提升|下降|增加|减少|结果显示|验证了|翻倍|减半|优于|小于|大于|显著|保持不变)",
+    re.I,
+)
+
+
+def _has_body(text):
+    """Recognize evidence independently of page length or section headings."""
+    clean = re.sub(r"https?://\S+|(?<!\S)\S+@\S+", "", text, flags=re.I)
+    for line in map(str.strip, clean.splitlines()):
+        if not line or _METADATA.match(line):
+            continue
+        if _MEASUREMENT.search(line) or _METRIC_VALUE.search(line) or _TECHNICAL.search(line):
+            return True
+        if re.search(r"university|institute of|conference on|大学|研究院|学院", line, re.I):
+            continue
+        if re.search(r"[\u4e00-\u9fff]", line) and re.search(r"[。！？；]", line):
+            return True
+        # A title (even one beginning with "Goodput") or a list of names
+        # does not establish prose. Look for a sentence or connected text.
+        words = re.findall(r"[a-zA-Z]+", line)
+        lowercase = sum(w.islower() for w in words)
+        if len(line) >= 160 and (len(words) < 4 or lowercase > len(words) // 2):
+            return True
+        if (
+            len(words) >= 4
+            and lowercase >= max(3, len(words) / 2)
+            and (re.search(r"[.!?](?:\s|$)", line) or len(words) >= 12)
+        ):
+            return True
+    return False
+
+
+def _page_blocks(material, rows, budget, slots, page_count):
+    """One contiguous window per sampled page, with inclusive source anchors."""
+    pages = {}
+    for location, page, text in rows:
+        if page is not None and isinstance(text, str) and text.strip():
+            pages.setdefault(page, []).append((location, text))
+    numbers = sorted(pages)
+    if not numbers or slots <= 0:
+        return []
+    if len(numbers) > slots:
+        # Include both ends of the document even for long proceedings.
+        numbers = (
+            [numbers[round(i * (len(numbers) - 1) / (slots - 1))] for i in range(slots)]
+            if slots > 1
+            else [numbers[len(numbers) // 2]]
+        )
+    body_pages = {}
+    for page, lines in pages.items():
+        for index, (_, line) in enumerate(lines):
+            if _has_body(line):
+                body_pages[page] = index
+                break
+    if not body_pages:
+        return []
+    if body_pages.keys().isdisjoint(numbers):
+        numbers[-1] = min(body_pages)
+    blocks = []
+    # Give short pages their actual size first and redistribute unused space.
+    limits = {}
+    for page in numbers:
+        text = "\n".join(t for _, t in pages[page])
+        cap = EXCERPT_BYTES if page in body_pages else 256
+        limits[page] = min(cap, len(text.encode()))
+    for i, page in enumerate(sorted(numbers, key=limits.get)):
+        limit = min(limits[page], budget // (len(numbers) - i))
+        lines = pages[page]
+        start = 0
+        if limits[page] > limit or limits[page] == EXCERPT_BYTES:
+            # Prefer a section or table over the tail of the previous section.
+            start = next((j for j, (_, t) in enumerate(lines) if _SECTION.match(t.strip())), 0)
+            size = len("\n".join(t for _, t in lines[start:]).encode())
+            while start and size < limit:
+                previous = len(lines[start - 1][1].encode()) + 1
+                if size + previous > limit:
+                    break
+                size += previous
+                start -= 1
+        pieces = []
+        used = 0
+        for _, line in lines[start:]:
+            size = len(line.encode()) + int(bool(pieces))
+            if used + size > limit:
+                break
+            pieces.append(line)
+            used += size
+        end = start + max(0, len(pieces) - 1)
+        text = "\n".join(pieces) if pieces else clip_utf8(lines[start][1], limit)
+        if page in body_pages and not _has_body(text):
+            # A heading can fit while the first substantive paragraph does not.
+            start = end = body_pages[page]
+            text = clip_utf8(lines[start][1], limit)
+        if not text.strip():
+            continue
+        budget -= len(text.encode())
+        blocks.append(
+            dict(
+                evidenceId=material.evidenceId,
+                page=page,
+                locationId=lines[start][0],
+                endLocationId=lines[end][0],
+                parseVersion=material.locator.parseVersion,
+                truncated=bool(
+                    start
+                    or end < len(lines) - 1
+                    or (start == end and text != lines[start][1])
+                    or page_count > len(numbers)
+                ),
+                text=text,
+            )
+        )
+    if not any(_has_body(x["text"]) for x in blocks):
+        return []
+    return sorted(blocks, key=lambda x: x["page"])
 
 
 class MaterialManifestStore(ProjectEvidenceStore):
@@ -441,6 +610,24 @@ class MaterialManifestStore(ProjectEvidenceStore):
                 materials=sorted(materials, key=lambda m: m.evidenceId),
                 receipts=sorted(receipts, key=lambda r: r.evidenceId),
             )
+            if manifest.mode == "local_skill" and any(_whole_file(m) for m in materials):
+                preview = self._excerpts(db, manifest)
+                by_id = {r.evidenceId: r for r in manifest.receipts}
+                for material in manifest.materials:
+                    if not _whole_file(material):
+                        continue
+                    parts = [x for x in preview if x["evidenceId"] == material.evidenceId]
+                    receipt = by_id[material.evidenceId]
+                    if not parts:
+                        receipt.reason = (
+                            "未选入正文，可能只有封面、元数据或超出预算，请指定正文选段。"
+                        )
+                        continue
+                    size = _size(parts)
+                    pages = len({x["page"] for x in parts if x["page"] is not None})
+                    scope = f"覆盖 {pages} 页，" if pages else ""
+                    clipping = "有截断" if any(x["truncated"] for x in parts) else "仅限所列摘录"
+                    receipt.reason = f"仅限当前账号本项目。每阶段预计抽样，{scope}摘录 {size} UTF-8 字节，{clipping}，尚未发送。"
             manifest.digest = compute_manifest_digest(manifest)
             db.execute(
                 "INSERT INTO agent_material_manifests VALUES(?,?,?,?,?,?,?,'draft',?)",
@@ -530,24 +717,33 @@ class MaterialManifestStore(ProjectEvidenceStore):
             )
         return ()
 
-    def _excerpts(self, db, manifest):
-        """Same selection at confirmation, stage read and final HTTP admission."""
-        remaining = MATERIAL_BYTES
-        excerpts = []
-        counts = {}
-        selected = [m for m in manifest.materials if m.selected and m.exclusionReason is None]
-        for m in sorted(selected, key=lambda m: m.locator.locationId is None):
-            for location, page, original in self._segments(db, m, manifest.projectId):
-                if not remaining or len(excerpts) >= 24:
-                    return excerpts
-                if counts.get(m.sourceKey, 0) >= 8:
+    def _pack_source(self, db, project, materials, budget, slots):
+        """Pack a single source within its share, preserving each pin's scope."""
+        parts = []
+        for m in sorted(materials, key=_whole_file):
+            if not budget or not slots:
+                break
+            if _whole_file(m):
+                count = db.execute(
+                    "SELECT count(*) FROM local_file_pages p JOIN local_files f ON f.file_id=p.file_id "
+                    "WHERE p.file_id=? AND p.parse_version=? AND f.format='pdf'",
+                    (m.sourceKey[11:], m.pinnedRevision),
+                ).fetchone()[0]
+                if count:
+                    blocks = _page_blocks(m, self._segments(db, m, project), budget, slots, count)
+                    parts.extend(blocks)
+                    slots -= len(blocks)
+                    budget -= _size(blocks)
+                    continue
+            for location, page, original in self._segments(db, m, project):
+                if not budget or not slots or len(parts) >= 8:
                     break
                 if not isinstance(original, str):
                     continue
-                text = clip_utf8(original, min(EXCERPT_BYTES, remaining))
+                text = clip_utf8(original, min(EXCERPT_BYTES, budget))
                 if not text.strip():
                     continue
-                excerpts.append(
+                parts.append(
                     dict(
                         evidenceId=m.evidenceId,
                         locationId=location,
@@ -557,8 +753,54 @@ class MaterialManifestStore(ProjectEvidenceStore):
                         text=text,
                     )
                 )
-                counts[m.sourceKey] = counts.get(m.sourceKey, 0) + 1
-                remaining -= len(text.encode())
+                slots -= 1
+                budget -= len(text.encode())
+        return parts
+
+    def _excerpts(self, db, manifest):
+        """Use identical deterministic allocation at preview, confirmation and admission."""
+        remaining, slots = MATERIAL_BYTES, 24
+        excerpts, groups = [], {}
+        for m in manifest.materials:
+            if not m.selected or m.exclusionReason is not None:
+                continue
+            if m.locator.locationId is not None:
+                exact = self._pack_source(db, manifest.projectId, [m], remaining, slots)
+                excerpts.extend(exact)
+                remaining -= _size(exact)
+                slots -= len(exact)
+            elif m.sourceKey.startswith(("local_file:", "report:")):
+                groups.setdefault(m.sourceKey, []).append(m)
+
+        # Reserve both dimensions before allowing any one source to grow.
+        shares = {}
+        for key, materials in groups.items():
+            if not slots or not remaining:
+                break
+            left = min(slots, len(groups) - len(shares))
+            parts = self._pack_source(
+                db, manifest.projectId, materials, remaining // left, slots // left
+            )
+            shares[key] = parts
+            remaining -= _size(parts)
+            slots -= len(parts)
+        # A short source can leave bytes unused even when all slots are taken.
+        # Repack earlier sources without borrowing another source's reservation.
+        if len(shares) > 1:
+            for key, parts in shares.items():
+                if not remaining and not slots:
+                    break
+                available = remaining + _size(parts)
+                capacity = slots + len(parts)
+                expanded = self._pack_source(
+                    db, manifest.projectId, groups[key], available, capacity
+                )
+                if expanded:
+                    remaining = available - _size(expanded)
+                    slots = capacity - len(expanded)
+                    shares[key] = expanded
+        for parts in shares.values():
+            excerpts.extend(parts)
         return excerpts
 
     def _gate(
