@@ -4173,6 +4173,87 @@ describe("separate upload and management routes", () => {
   });
 });
 
+describe("answer outcome display and reload (#238)", () => {
+  const warning = "未生成综合回答，以下仅为检索材料。";
+  it.each(["synthesized", "retrieval_only"] as const)("renders %s during streaming and after a fresh mount", async answerKind => {
+    const first = show();
+    const channel = await send();
+    const body = "资料中提到 CitationError。";
+    const message = { role: "assistant" as const, messageId: "a1", turnId: "t1", sessionId: "s1", body, sourceRefs: [], createdAt: stamp, answerKind };
+    await emit(channel, "message.delta", { messageId: "a1", text: body,
+      ...(answerKind === "retrieval_only" ? { answerKind } : {}) }, 1);
+    const assertOutcome = () => {
+      expect(screen.getByText(body)).toBeTruthy();
+      expect(!!screen.queryByText(warning)).toBe(answerKind === "retrieval_only");
+      expect(!!screen.queryByText(/核对本次用量后/)).toBe(answerKind === "retrieval_only");
+    };
+    assertOutcome();
+    if (answerKind === "synthesized") await emit(channel, "message.delta", { messageId: "a1", text: "", answerKind }, 2);
+    details.s1.messages.push(message);
+    Object.assign(turns.t1, { state: "completed", settlementState: "settled" });
+    await emit(channel, "turn.completed", { status: "completed", settlementState: "settled" }, answerKind === "synthesized" ? 3 : 2);
+    assertOutcome();
+    first.unmount();
+    const reads = calls("/api/agent/sessions/s1", "GET").length;
+    show(); await ready(); await screen.findByText(body);
+    assertOutcome();
+    expect(calls("/api/agent/sessions/s1", "GET").length).toBeGreaterThan(reads);
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
+  });
+  it.each(["synthesized", "retrieval_only"] as const)("keeps %s in indexed answers without resending or exposing revoked content", async answerKind => {
+    const first = show();
+    const channel = await send();
+    const body = "分段材料";
+    const message = {role:"assistant" as const, messageId:"a1", turnId:"t1",sessionId:"s1",body,sourceRefs:[],createdAt:stamp,
+      paragraphs:[{text:body,citations:[]}], answerKind};
+    await emit(channel, "message.delta", {messageId:"a1", text:body, paragraphIndex:0}, 1);
+    await emit(channel, "message.delta", {messageId:"a1", text:"",answerKind}, 2);
+    const check = () => {
+      expect(screen.getByText(body).closest("[data-paragraph-index]")).toBeTruthy();
+      expect(screen.queryAllByText(warning)).toHaveLength(answerKind === "retrieval_only" ? 1 : 0);
+    };
+    check();
+    details.s1.messages.push(message);
+    Object.assign(turns.t1,{state:"completed",settlementState:"settled"});
+    await emit(channel,"turn.completed",{status:"completed",settlementState:"settled"},3);
+    check();
+    first.unmount();
+    const reopened = show(); await ready(); check(); reopened.unmount();
+    Object.assign(message,{sourceRedacted:true,body:"",paragraphs:[]});
+    show(); await ready();
+    expect(screen.queryByText(body)).toBeNull();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
+  });
+  it("does not infer a downgrade for a legacy answer or a plain failure", async () => {
+    details.s1.messages = ["历史检索材料", "暂时无法生成回答。"].map((body,i) => ({
+      role:"assistant" as const, messageId:"legacy"+i, turnId:"older"+i,sessionId:"s1",body,sourceRefs:[],createdAt:stamp,
+    }));
+    show(); await ready();
+    expect(screen.getByText("历史检索材料")).toBeTruthy();
+    expect(screen.getByText("暂时无法生成回答。")).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(0);
+  });
+  it("keeps an interrupted partial answer failed and never retries it on reopen", async () => {
+    const first = show();
+    const channel = await send();
+    await emit(channel, "message.delta", { messageId: "a1", text: "部分比较" }, 1);
+    Object.assign(turns.t1, { state: "failed", errorCode: "provider_unavailable", settlementState: "pending" });
+    await emit(channel, "turn.completed", { status: "failed", settlementState: "pending" }, 2);
+    expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    first.unmount();
+    show(); await ready();
+    expect(await screen.findByRole("heading", { name: "失败" })).toBeTruthy();
+    expect(screen.queryByText(warning)).toBeNull();
+    expect(turnPosts()).toHaveLength(1);
+    expect(channels).toHaveLength(1);
+  });
+});
+
 describe("issue 242 project report synchronization", () => {
   it.each([false, true])("publishes a materials-only report after polling and shares the pending read on return (existing=%s)", async existing => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

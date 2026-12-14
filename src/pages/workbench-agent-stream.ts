@@ -1,7 +1,7 @@
 import type { WorkbenchApi } from "./workbench-api";
 import { normalizeRequestedSkill } from "./workbench-agent-skills";
 import {
-  AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
+  isAnswerKind, AGENT_SSE_EVENT_TYPES, AgentApiError, isAgentAbortError,
   type AgentClientAuthProvider, type AgentSSEEvent, type AgentTurn,
 } from "./workbench-agent-contracts";
 import {
@@ -85,7 +85,8 @@ export function parseAgentSSEFrame(frame: string, turnId: string): AgentSSEEvent
   if (event === "turn.completed" && (Object.keys(payload).length !== 2
     || !["completed", "cancelled", "failed"].includes(String(payload.status))
     || !["pending", "settled"].includes(String(payload.settlementState)))) throw invalidFrame();
-  if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string")) throw invalidFrame();
+  if (event === "message.delta" && (typeof payload.messageId !== "string" || typeof payload.text !== "string"
+    || (payload.answerKind !== undefined && !isAnswerKind(payload.answerKind)))) throw invalidFrame();
   if ((event === "message.delta" || event === "citation.attached") && payload.paragraphIndex !== undefined
     && (!Number.isSafeInteger(payload.paragraphIndex) || Number(payload.paragraphIndex) < 0)) throw invalidFrame();
   if (event === "error" && (typeof payload.code !== "string" || typeof payload.message !== "string")) throw invalidFrame();
