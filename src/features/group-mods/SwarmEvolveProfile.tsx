@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { Badge, External } from "./components";
-import { groupHref, kindLabels } from "./selectors";
+import { groupHref, kindLabels, searchMods } from "./selectors";
 import { inferenceStageNames } from "./stages";
 import { swarmEvolve } from "./swarmevolve";
 
@@ -8,17 +8,32 @@ const repo = "https://github.com/vLLM-HUST/vllm-hust-swarmevolve";
 const evidence = repo + "/tree/47f30b5f4d8a7c39fe84365d31557ebb016ca300/test-evidence/r11-convex14-sr";
 const archive = repo + "/releases/tag/archive/pr-19-history";
 
+export function matchesSwarmEvolve(query: URLSearchParams) {
+  const stage = query.get("stage");
+  const kind = query.get("kind");
+  const team = query.get("team");
+  const words = (query.get("search") ?? "").trim().split(/\s+/);
+  return (!team || team === "ours") && !query.get("category") && !query.get("registryStatus") && !query.get("comparison")
+    && (!stage || swarmEvolve.stageIds.includes(stage)) && (!kind || kind === "runtime_mod")
+    && words.every(word => searchMods([swarmEvolve], word).length > 0);
+}
+
 export function SwarmEvolveCard({ query }: { query: URLSearchParams }) {
-  return <article className="gm-card">
+  return <aside className="gm-card gm-panel" aria-label="组内提交">
     <div className="gm-card-top"><Badge>{kindLabels.runtime_mod}</Badge><Badge>{swarmEvolve.eligibilityLabel}</Badge></div>
-    <h3><Link to={groupHref(swarmEvolve.componentId, query, {view: "overview", relation: null, question: null})}>{swarmEvolve.displayName}</Link></h3>
+    <h2><Link to={groupHref(swarmEvolve.componentId, query)}>{swarmEvolve.displayName}</Link></h2>
     <p className="gm-card-summary">{swarmEvolve.problemSummary}</p>
-    <p className="gm-card-meta">{inferenceStageNames.decode} · 潜空间自进化搜索</p>
-  </article>;
+    <p className="gm-card-meta">暂归{inferenceStageNames.decode}（Decode） · 不计入目录统计</p>
+  </aside>;
 }
 
 export function SwarmEvolveProfile({ back }: { back: string }) {
-  return <div className="gm-profile">
+  return <div className="gm-page gm-profile">
+    <header className="gm-hero"><div>
+      <span className="gm-eyebrow">{swarmEvolve.eligibilityLabel} · {kindLabels.runtime_mod} · 暂归{inferenceStageNames.decode}（Decode）</span>
+      <h1>{swarmEvolve.displayName}</h1>
+      <p>{swarmEvolve.problemSummary}</p>
+    </div></header>
     <Link className="gm-back" to={back}>返回 MOD 目录与筛选</Link>
     <section className="gm-panel"><h2>多条思路怎样变成一份程序</h2>
       <p>从已有程序和评分出发，论文配置让十个群各探索 45 条分支。每条分支把模型上一步的隐藏向量用作下一步输入，连续推进 40 步。每群按差异保留 30 条，把它们的注意力缓存交给模型，生成一份可执行的程序。评分器运行程序并把结果写回档案，供下一轮挑选。</p>

@@ -42,6 +42,7 @@ from .archive_contract import (
     require_archive_schema,
 )
 from .assistant_chat import chat_router
+from .build_provenance import read_build_commit
 from .config import WorkbenchConfig, authentication_config
 from .feedback_api import build_feedback_router
 from .feedback_store import FeedbackStore
@@ -54,6 +55,7 @@ from .site_budget_api import SiteBudgetBoundary
 from .web import WorkbenchStaticFiles
 
 LOG = logging.getLogger(__name__)
+BACKEND_SOURCE_COMMIT = read_build_commit()
 
 
 class _BoundaryFastAPI(FastAPI):
@@ -328,6 +330,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application):
         nonlocal live_reports
+        from .agent_runtime.interactive_adapter import ExecutorConfig
+
+        executor = ExecutorConfig.from_env()
+        if executor.executor == "sage" and not (
+            os.environ.get("WB_SAGE_EXECUTION_PYTHON")
+            and os.path.isabs(executor.python)
+            and os.path.isfile(executor.python)
+            and os.access(executor.python, os.X_OK)
+        ):
+            raise ValueError("invalid WB_SAGE_EXECUTION_PYTHON")
+        application.state.chat_executor = executor.executor
+        application.state.interactive = None
         with InstanceLock(config.data_dir):
             _prepare_directory(config)
             auth, store, worker, research = _services(
@@ -362,6 +376,7 @@ def create_app(
             application.state.agent_cold_retention = None
             application.state.agent_outbox_task = None
             application.state.agent_unstarted_reconciler = None
+            application.state.skill_runs = None
             try:
                 # The archive gate above verifies both legacy and workspace v4.
                 # Detection itself is read-only; startup never upgrades a v3 DB.
@@ -477,6 +492,14 @@ def create_app(
                         heartbeat_seconds=agent_heartbeat_seconds,
                         disconnect_grace_seconds=agent_disconnect_grace_seconds,
                     )
+                    if executor.executor == "sage":
+                        from .agent_runtime.interactive import InteractiveRuntime
+
+                        application.state.interactive = InteractiveRuntime(
+                            runtime_router.service, executor
+                        )
+                        store.interactive = application.state.interactive
+                        auth.store.interactive = application.state.interactive
                     runtime_router.service.revocation_dir = config.revocation_dir
                     notes_router = build_agent_notes_router(
                         **shared, integration_secret_resolver=resolver
@@ -581,16 +604,24 @@ def create_app(
                     )
                     from .agent_skills.skill_run_api import build_skill_run_router
 
-                    application.include_router(
-                        build_skill_run_router(
-                            runtime_router=runtime_router,
-                            member_dependency=require_agent_member,
-                            research_store=store,
-                            public_resolver=notes_router.service.public_source_resolver,
-                            clock=clock,
-                            executor=agent_skill_stage_executor,
-                        )
+                    skill_runs_router = build_skill_run_router(
+                        runtime_router=runtime_router,
+                        member_dependency=require_agent_member,
+                        research_store=store,
+                        public_resolver=notes_router.service.public_source_resolver,
+                        clock=clock,
+                        executor=None
+                        if agent_skill_stage_executor is False
+                        else agent_skill_stage_executor,
                     )
+                    if agent_skill_stage_executor is None and config.answer_llm.configured:
+                        from .agent_skills.nature_skill_executor import NatureSkillExecutor
+
+                        skill_runs_router.runner.executor = NatureSkillExecutor(
+                            skill_runs_router.service, config.answer_llm
+                        )
+                    application.state.skill_runs = skill_runs_router
+                    application.include_router(skill_runs_router)
                     await asyncio.to_thread(local_files_worker.recover, startup=True)
                     local_files_task = asyncio.create_task(local_files_worker.loop())
                     outbox = AgentOutboxWorker(
@@ -691,6 +722,9 @@ def create_app(
                         task.cancel()
                         with suppress(asyncio.CancelledError, Exception):
                             await task
+                if application.state.interactive is not None:
+                    await application.state.interactive.aclose()
+                    application.state.interactive = None
                 if runtime_router is not None:
                     try:
                         await runtime_router.service.aclose()
@@ -717,6 +751,7 @@ def create_app(
                     "user_kb_store",
                     "agent_runtime",
                     "agent_skills",
+                    "skill_runs",
                     "agent_outbox_worker",
                     "agent_outbox_task",
                     "agent_cold_retention",
@@ -790,6 +825,10 @@ def create_app(
     @application.get("/healthz")
     async def health():
         result = {"status": "ok", "service": "private-research-workbench"}
+        if BACKEND_SOURCE_COMMIT is not None:
+            result["backendSourceCommit"] = BACKEND_SOURCE_COMMIT
+        if static is not None:
+            result["webSourceCommit"] = static.source_commit
         if live_reports is not None:
             result["liveReports"] = live_reports.summary()
         return result
@@ -841,6 +880,7 @@ def create_app(
         return JSONResponse(
             dict(
                 v4=bool(getattr(application.state, "v4", False)),
+                chat_executor=application.state.chat_executor,
                 workers=worker_health(),
                 retrievalCache=cache.stats() if cache else {"available": False},
                 sqliteWriter=writer_metrics_snapshot(),

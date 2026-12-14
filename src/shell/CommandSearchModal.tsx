@@ -1,8 +1,7 @@
-import { swarmEvolve } from "../features/group-mods/swarmevolve";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookOpen, CalendarDays, Compass, GitPullRequest, Layers, Search, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { useModSearchIndex } from "../features/group-mods/search";
+import { useFullModSearchIndex } from "../features/group-mods/full-mod-search";
 import { searchMods } from "../features/group-mods/selectors";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { TopicIndex } from "../pages/TopicPages";
@@ -27,6 +26,7 @@ const topicKeywords: Record<string, string> = {
   "distributed-parallel-optimization": "distributed parallel optimization data parallelism tensor parallelism pipeline parallelism expert parallelism context parallelism sequence parallelism DP TP PP EP CP PCP DCP AllReduce AllGather ReduceScatter AllToAll 数据并行 专家并行 专家热点 分布式并行计算优化 跨卡 跨节点 拓扑 通信",
   "kv-quantization": "KV 量化 KV 缓存量化 KV cache quantization",
   "kv-eviction": "KV驱逐 KV 驱逐 KV eviction prefix cache preemption retraction 前缀驱逐 抢占 回撤",
+  "operator-optimization": "kernel optimization 算子融合 访存 OPset Persistent MatMul GEMM SwiGLU Triton Ascend 矩阵乘 冗余清零 Hydragen FlashAttention Flash Attention 共享前缀 级联注意力 HBM",
   rsi: "recursive self-improvement self-evolving inference systems 推理引擎 递归自优化 热更新 算子优化 kernel optimization",
   "pd-disaggregation": "PD分离 P/D 分离 PD混部 Prefill Decode Disaggregation 解耦 多轮增量 轮中交接 跨D接力 Memory Plane AMPD PPD FluidPD Libra Cronus DepthPivot FlowPrefill TaiChi STAR",
   "sparse-kv": "sparse KV DeepSeek-V4-Flash CSA DSA ECHO HiSparse LeanSparse Agent 工具窗口 Top-k",
@@ -94,6 +94,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
         description: "大模型推理多设备协同：并行配置、集合通信、流水线与专家负载、长上下文分片。",
       },
       { id: "rsi", title: "推理引擎自进化（RSI）", description: "算子搜索、引擎演化、在线更新与独立验收。" },
+      { id: "operator-optimization", title: "算子优化", description: "OPset 的矩阵清零与门控融合、Hydragen 的共享前缀和 FlashAttention 的分块计算。" },
     ];
     const topicsWithPipeline = searchTopics.some(t => t.id === pipelineTopicSearchEntry.id)
       ? searchTopics : [...searchTopics, pipelineTopicSearchEntry];
@@ -220,7 +221,7 @@ export function computeCommandSearchResults({ query, category, topics, days, cat
 
   if (category === "all" || category === "mod") {
     for (const m of searchMods(mods, query).slice(0, category === "mod" ? 40 : 5)) {
-      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:"/group-mods/"+m.componentId});
+      list.push({id:"mod-"+m.componentId,kind:"mod",title:m.displayName,subtitle:m.problemSummary,badge:m.eligibilityLabel,badgeTone:"topic",to:m.href ?? "/group-mods/"+m.componentId});
     }
   }
 
@@ -301,7 +302,7 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
   const fallbackCatalog = useJson<Catalog>(open && !catalog ? "catalog.json" : undefined);
   const resolvedCatalog = catalog || fallbackCatalog?.data;
   const resolvedDays = days.length ? days : Object.keys(resolvedCatalog?.days || {}).sort().reverse();
-  const modIndex = useModSearchIndex(open);
+  const modIndex = useFullModSearchIndex(open);
   const [query, setQuery] = useState(initialQuery);
   const [category, setCategory] = useState<SearchCategory>("all");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -340,16 +341,10 @@ export default function CommandSearchModal({ open, onClose, days, catalog, initi
     ...DISTRIBUTED_PARALLEL_PROBLEMS.flatMap(problem => problem.prs.map(pr => pr.prId)),
   ]).size, [deduplicatedPRs]);
 
-  const searchableMods = useMemo(() => {
-    const registered = modIndex.data?.modSearchIndex;
-    if (!registered) return [];
-    return registered.some(mod => mod.componentId === swarmEvolve.componentId) ? registered : [...registered, swarmEvolve];
-  }, [modIndex.data]);
-
   const results = useMemo(() => computeCommandSearchResults({
     query, category, topics: topicResult?.data?.topics, days: resolvedDays, catalog: resolvedCatalog,
-    deduplicatedPRs, mods: searchableMods, aclProblems: ACLGRAPH_PROBLEMS,
-  }), [resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, searchableMods]);
+    deduplicatedPRs, mods: modIndex.data?.modSearchIndex || [], aclProblems: ACLGRAPH_PROBLEMS,
+  }), [resolvedCatalog, category, resolvedDays, deduplicatedPRs, query, topicResult?.data, modIndex.data]);
 
   useEffect(() => {
     setActiveIndex(0);
