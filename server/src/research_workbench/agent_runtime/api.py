@@ -95,46 +95,75 @@ class AgentRoute(APIRoute):
             handshake = self.path == "/api/agent/turns/{turn_id}/events"
             began = monotonic()
             code = "internal_error"
+            response = None
+            cancelled = False
             if handshake:
                 request.state.agent_observation_id = str(uuid4())
-            try:
-                if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
-                    raise fail("invalid_request")
-                response = await handler(request)
-            except AgentRuntimeError as exc:
-                code = exc.code
-                response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-            except HTTPException as exc:
-                code = {
-                    400: "invalid_request",
-                    401: "unauthenticated",
-                    403: "forbidden",
-                    404: "not_found",
-                }.get(exc.status_code, "internal_error")
-                if isinstance(exc.detail, dict) and exc.detail.get("code") in ERROR_STATUS:
-                    code = exc.detail["code"]
-                safe = fail(code)
-                response = JSONResponse({"detail": safe.detail}, status_code=safe.status_code)
-            except Exception:
-                safe = fail("internal_error")
-                response = JSONResponse({"detail": safe.detail}, status_code=500)
-            if handshake:
-                rejected = response.status_code >= 400
-                observe_lifecycle(
-                    "stream_handshake_rejected" if rejected else "stream_handshake_accepted",
-                    at=time(),
-                    request_id=request.state.agent_observation_id,
-                    # This field is set only after service.state verifies ownership.
-                    turn_id=getattr(request.state, "agent_observed_turn", None),
-                    reason=(getattr(request.state, "agent_handshake_reason", None) or code)
-                    if rejected
-                    else None,
-                    status="rejected" if rejected else "accepted",
-                    duration_ms=(monotonic() - began) * 1000,
+                request.state.agent_handshake_began = began
+                request.state.agent_handshake_timings = dict(
+                    auth_ms=0, state_read_ms=0, lock_wait_ms=0, reconcile_ms=0, lease_tx_ms=0
                 )
-            for key, value in _HTTP_HEADERS.items():
-                response.headers.setdefault(key, value)
-            return response
+            try:
+                try:
+                    if any(key.lower() in _FORBIDDEN_QUERY for key in request.query_params):
+                        raise fail("invalid_request")
+                    response = await handler(request)
+                except AgentRuntimeError as exc:
+                    code = exc.code
+                    response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+                except HTTPException as exc:
+                    code = {
+                        400: "invalid_request",
+                        401: "unauthenticated",
+                        403: "forbidden",
+                        404: "not_found",
+                    }.get(exc.status_code, "internal_error")
+                    if isinstance(exc.detail, dict) and exc.detail.get("code") in ERROR_STATUS:
+                        code = exc.detail["code"]
+                    safe = fail(code)
+                    response = JSONResponse({"detail": safe.detail}, status_code=safe.status_code)
+                except Exception:
+                    safe = fail("internal_error")
+                    response = JSONResponse({"detail": safe.detail}, status_code=500)
+                for key, value in _HTTP_HEADERS.items():
+                    response.headers.setdefault(key, value)
+                return response
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            finally:
+                if handshake:
+                    try:
+                        elapsed_ms = (monotonic() - began) * 1000
+                        timings = request.state.agent_handshake_timings
+                        auth_began = getattr(request.state, "agent_auth_began", None)
+                        if auth_began is not None and not getattr(
+                            request.state, "agent_auth_finished", False
+                        ):
+                            timings["auth_ms"] = (monotonic() - auth_began) * 1000
+                        timings["handshake_total_ms"] = elapsed_ms
+                        rejected = response is None or response.status_code >= 400
+                        observe_lifecycle(
+                            "stream_handshake_rejected"
+                            if rejected
+                            else "stream_handshake_accepted",
+                            at=time(),
+                            request_id=request.state.agent_observation_id,
+                            # Set only after load_state verifies ownership.
+                            turn_id=getattr(request.state, "agent_observed_turn", None),
+                            reason=(getattr(request.state, "agent_handshake_reason", None) or code)
+                            if rejected and not cancelled
+                            else None,
+                            status="cancelled"
+                            if cancelled
+                            else "rejected"
+                            if rejected
+                            else "accepted",
+                            duration_ms=elapsed_ms,
+                            timings=timings,
+                        )
+                    except Exception:
+                        pass  # Neither a response nor cancellation may be replaced by logging.
 
         return protected
 
@@ -635,19 +664,37 @@ def build_agent_runtime_router(
         authenticate(request, member)
         return JSONResponse(turn_sources(service, owner, turn_id))
 
+    async def begin_member_auth(request: Request):
+        request.state.agent_auth_began = monotonic()
+
+    async def stream_member(_=Depends(begin_member_auth), member=Depends(member_dependency)):
+        return member
+
     @router.get("/turns/{turn_id}/events")
     @router.post("/turns/{turn_id}/events")
-    async def events(turn_id: str, request: Request, member=Depends(member_dependency)):
-        owner, _, session_hash = await authenticate_async(request, member, stream=True)
+    async def events(turn_id: str, request: Request, member=Depends(stream_member)):
+        timings = request.state.agent_handshake_timings
+        try:
+            owner, _, session_hash = await authenticate_async(request, member, stream=True)
+        finally:
+            timings["auth_ms"] = (monotonic() - request.state.agent_auth_began) * 1000
+            request.state.agent_auth_finished = True
         if request.method == "POST":
             await strict_body(request, set(), optional=True)
-        state = await service.load_state(owner, turn_id)
+        began = monotonic()
+        try:
+            state = await service.load_state(owner, turn_id)
+        finally:
+            timings["state_read_ms"] = (monotonic() - began) * 1000
         request.state.agent_observed_turn = state.turn_id
         headers = request.headers.getlist("last-event-id")
         if len(headers) > 1:
             raise fail("stream_resume_unavailable")
         handle = await service.streams.connect(
-            state, auth_session_hash=session_hash, last_event_id=headers[0] if headers else None
+            state,
+            auth_session_hash=session_hash,
+            last_event_id=headers[0] if headers else None,
+            timings=timings,
         )
         return CancellableSSEResponse(service.streams, state, handle)
 
