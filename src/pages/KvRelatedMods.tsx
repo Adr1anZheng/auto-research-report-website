@@ -6,7 +6,7 @@ import { KV_PROBLEMS, kvCardLink } from "./kv-reuse";
 import "./KvRelatedMods.css";
 
 // The measurements and relation below were reviewed against this public snapshot.
-const reviewedSnapshot = "02168a73bd33f8eae8f307f7984c859e0ada7e9c9f32727847c8a899e5b468c7";
+const reviewedSnapshot = "3f06c13694ded86749c913cbada7cdf89b59fa0f376d4d5345ad65ac08ebf5da";
 
 type ModReading = {
   componentId: string;
