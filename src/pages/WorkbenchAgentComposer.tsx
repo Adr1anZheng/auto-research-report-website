@@ -6,15 +6,11 @@ import type { AgentWorkspaceState } from "./workbench-agent-state";
 import { AGENT_SKILL_LABELS, NATURE_SKILLS, isNatureSkill, type ComposerSkill } from "./workbench-agent-skills";
 import { reportDisplayTitle } from "./workbench-report-presentation";
 
-const topicPrompts = [
-  ["通俗解释", "请用通俗的话解释选中这段话的意思。"],
-  ["举个例子", "能用一个具体的推理场景解释这段话吗？"],
-  ["适用条件", "这里的做法在什么条件下有效？哪些场景下收益有限？"],
-] as const;
+import { selectionPrompts } from "./workbench-selection-prompts";
 
 export type ReportReferenceOption = { reference: StructuredReferenceChip; number: number; title?: string };
 export interface WorkbenchAgentComposerProps {
-  topicSelectionLength?: number;
+  selectionLength?: number;
   composer: AgentWorkspaceState["composer"]; memberRole?: MemberRole; disabled?: boolean; streaming: boolean;
   /** Only the local text draft; actions continue to obey disabled. */
   textDisabled?: boolean;
@@ -152,15 +148,15 @@ export default function WorkbenchAgentComposer(props: WorkbenchAgentComposerProp
         <label>审核状态<select value={composer.feedbackLookup?.status || ""} onChange={event => props.onChange({ feedbackLookup: { query: "", limit: 10, ...composer.feedbackLookup, offset: 0, status: event.target.value || null } })}><option value="">全部</option><option value="pending">待审核</option><option value="needs_evidence">待补充证据</option><option value="accepted">已采纳</option><option value="declined">未采纳</option></select></label>
         <p>留空关键词可查询全部；输入问题后点击发送。修改问题会从第一页重新查询。</p>
       </fieldset>}
-      {!!props.topicSelectionLength && <div className="wb-topic-question">
-        <span>已引用 {props.topicSelectionLength} 字</span>
+      {!!props.selectionLength && <div className="wb-topic-question">
+        <span>已引用 {props.selectionLength} 字</span>
         {!composer.text && !composer.selectedSkill && <div role="group" aria-label="选文快捷提问">
-          {topicPrompts.map(([label, text]) => <button key={label} type="button" disabled={disabled || props.streaming}
+          {selectionPrompts.map(([label, text]) => <button key={label} type="button" disabled={disabled || props.streaming}
             onClick={() => { props.onChange({ text }); textareaRef.current?.focus(); }}>{label}</button>)}
         </div>}
       </div>}
       <label className="wb-sr-only" htmlFor={`${listId}-text`}>消息</label>
-      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.topicSelectionLength ? "针对这段原文提问…" : props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
+      <textarea key={props.revocationEditorEpoch} id={`${listId}-text`} ref={textareaRef} rows={1} value={composer.text} placeholder={props.selectionLength ? "针对这段原文提问…" : props.autoRetrieval ? "直接提问，自动检索；@ 指定范围" : "提出问题，或输入 @ 选择技能与资料引用"} disabled={readonly || (props.textDisabled ?? props.disabled)}
         aria-autocomplete="list" aria-expanded={mentionOpen} aria-controls={mentionOpen ? listId : undefined}
         aria-activedescendant={mentionOpen && browsing && options.length ? `${listId}-${active}` : undefined}
         onChange={event => { props.onChange({ text: event.target.value }); detect(event.target.value, event.target.selectionStart); }}

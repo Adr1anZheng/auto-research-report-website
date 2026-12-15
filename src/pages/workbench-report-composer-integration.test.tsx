@@ -53,7 +53,7 @@ it("prefills an editable topic question without sending or replacing a draft", (
   const send = vi.fn();
   function View() {
     const [composer, setComposer] = useState(createInitialAgentWorkspaceState().composer);
-    return <WorkbenchAgentComposer composer={composer} autoRetrieval topicSelectionLength={3} streaming={false}
+    return <WorkbenchAgentComposer composer={composer} autoRetrieval selectionLength={3} streaming={false}
       textareaRef={useRef<HTMLTextAreaElement>(null)} settings={DEFAULT_PROJECT_SETTINGS} reports={[]} sections={[]}
       onChange={patch => setComposer(current => ({...current, ...patch}))}
       onSelectSkill={vi.fn()} onAddReference={vi.fn()} onSend={send} onCancelTurn={vi.fn()} />;

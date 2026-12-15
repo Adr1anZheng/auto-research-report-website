@@ -1574,8 +1574,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   };
   const selectionPreviewSlot = selectionPreviewFor(props, state);
   const draft = props.initialSelection;
-  const topicSelectionLength = props.floating && props.available && draft?.reference.kind === "public_selection"
-    && (draft.reference.dailyReportId?.startsWith("topic:") || draft.reference.dailyReportId?.startsWith("page:topics-"))
+  const selectionLength = props.floating && props.available && draft?.reference.kind === "public_selection"
     && state.composer.references.some(ref => ref.id === draft.reference.id)
     ? Array.from(draft.quote).length : undefined;
   const fileProps = { dialogs, state, localFiles, localFilesApi, dispatch, setComposerNotice };
@@ -1673,7 +1672,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
             {nature.notice ? <p role="alert">{nature.notice}</p> : !state.activeProjectId && !props.floating &&
               natureSkillRequest(state.composer.text, state.composer.selectedSkill) && <p role="status">请先在左侧选择或新建所属项目</p>}</div>
           <ComposerFiles {...fileProps} />
-          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer topicSelectionLength={topicSelectionLength} composer={state.composer} memberRole={session.member.role} disabled={!props.available || sourceRevoked.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
+          {composerNotice && <p role="status" className="wb-agent-composer-notice">{composerNotice}</p>}<div className="wb-agent-composer-scroll"><WorkbenchAgentComposer selectionLength={selectionLength} composer={state.composer} memberRole={session.member.role} disabled={!props.available || sourceRevoked.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
           textDisabled={!(props.available || props.draftEditable) || sourceRevoked.current || cleared.current || busy || nature.preparing || state.sessionLoading || uncertain || !sessionReady}
           revocationEditorEpoch={revocationEditorEpoch}
           settings={projectSettings} autoRetrieval={props.floating} natureSkills={!props.floating} onUpload={() => void openFileUpload(null)} localReferences={localFiles.files.filter(fileHasPublishedContent).map(file => ({ id: `local:${file.fileId}`, kind: "local_file", fileId: file.fileId, parseVersion: file.parseVersion || undefined, label: file.filename }))}

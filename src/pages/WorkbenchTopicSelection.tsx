@@ -14,6 +14,7 @@ import { buildPublicNoteUpsert, checkPublicNoteSize, explainNotesError, newPubli
 import { TopicCommentForm } from "./WorkbenchTopicCommentForm";
 import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
 import { NoteBody } from "./WorkbenchNoteField";
+import { selectionPrompts as prompts } from "./workbench-selection-prompts";
 import "./workbench-topic-selection.css";
 
 interface Props {
@@ -33,11 +34,6 @@ interface Props {
 }
 
 type Mode = "ask" | "comment" | "feedback" | "note";
-const prompts = [
-  ["通俗解释", "请用通俗的话解释选中这段话的意思。"],
-  ["举个例子", "能举一个具体的推理场景，说明这段话的意思吗？"],
-  ["适用条件", "这里提到的做法在什么条件下有效？哪些场景下收益有限？"],
-] as const;
 
 function QuoteNote({ selection, api, visible, existing }: {
   selection: PublicSelection; api: WorkbenchApi; visible: boolean; existing?: PublicNoteView;
