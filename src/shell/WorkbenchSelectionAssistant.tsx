@@ -72,11 +72,18 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const close = () => { setPanel(null); setSearch(""); trigger.current?.focus(); };
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
-  function openSelection(reference: StructuredReferenceChip, quote: string) {
+  function openSelection(reference: StructuredReferenceChip, quote: string, question?: string) {
     if (!enabled || latestScope.current !== scope) return;
     if (reference.studyId) setSearch(`?${new URLSearchParams({ project: reference.studyId })}`);
     setQuoteExpanded(false);
-    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
+    // Only the explicit inline submit supplies text. Consume once, even if
+    // the workspace is mounted again while this selection remains active.
+    const takeQuestion = question ? () => {
+      const text = question;
+      question = undefined;
+      return text;
+    } : undefined;
+    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote, takeQuestion } });
   }
   const bridge = enabled ? { openSelection } : null;
   return <AgentSelectionProvider value={bridge}>{children}

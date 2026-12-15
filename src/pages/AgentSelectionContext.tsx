@@ -1,9 +1,9 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { StructuredReferenceChip } from "./workbench-agent-contracts";
 
-export interface AgentSelectionDraft { id: string; reference: StructuredReferenceChip; quote: string; }
+export interface AgentSelectionDraft { id: string; reference: StructuredReferenceChip; quote: string; takeQuestion?: () => string | undefined; }
 export interface AgentSelectionBridge {
-  openSelection: (reference: StructuredReferenceChip, quote: string) => void;
+  openSelection: (reference: StructuredReferenceChip, quote: string, question?: string) => void;
 }
 const Context = createContext<AgentSelectionBridge | null>(null);
 export const useAgentSelection = () => useContext(Context);

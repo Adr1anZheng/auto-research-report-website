@@ -5,6 +5,7 @@ import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { publicNoteView, type PublicNoteView } from "./public-notes-model";
 import { blockTextNodes, textNodesRange, type NoteMarkSegment, findPublicSelectionSegments, revealPublicSelection } from "./public-selection-range";
 import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
+import WorkbenchTopicCommentMarks from "./WorkbenchTopicCommentMarks";
 import "./public-notes-marks.css";
 
 const MARK_COLORS: Record<string, string> = {
@@ -226,6 +227,8 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
   }
 
   return <>
+    {container && hasSession && (source.kind === "topic" || identity.startsWith("page:topics-")) &&
+      <WorkbenchTopicCommentMarks key={`${identity}:${userId}:${authz}`} container={container} source={source} blocks={blocks} segmentsFor={segmentsFor} />}
     <div className="public-notes-marks" ref={layer} data-selection-ignore="true" aria-hidden="true">
       {nativeHighlights && <style>{Object.entries(MARK_COLORS).map(([shade,hex])=>
         `::highlight(${highlightPrefix}-${shade}) { background-color: ${opaqueWash(hex,[255,255,255],shade === "yellow" ? 0.48 : 0.34)}; }`).join("\n")}</style>}

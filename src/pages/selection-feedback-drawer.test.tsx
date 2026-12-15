@@ -102,7 +102,7 @@ it("keeps a topic draft across collapse and submits only the verified target wit
   const dismiss = vi.fn();
   render(<MemoryRouter><WorkbenchTopicSelection selection={selection} range={range} message=""
     onCopy={vi.fn()} onDismiss={dismiss} /></MemoryRouter>);
-  fireEvent.click(screen.getByRole("button", {name: "反馈"}));
+  fireEvent.click(screen.getByRole("button", {name: "反馈问题"}));
   const field = await screen.findByLabelText("补充说明");
   const submit = screen.getByRole("button", {name: "提交反馈"}) as HTMLButtonElement;
   expect(submit.disabled).toBe(true);
@@ -113,7 +113,7 @@ it("keeps a topic draft across collapse and submits only the verified target wit
   expect(save).not.toHaveBeenCalled();
   fireEvent.keyDown(field, {key: "Escape"});
   expect(dismiss).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", {name: "反馈"}));
+  fireEvent.click(screen.getByRole("button", {name: "反馈问题"}));
   expect((field as HTMLTextAreaElement).value).toBe("请解释边界条件");
   fireEvent.click(submit);
   expect(save).toHaveBeenCalledWith("items", "POST", {target: selection.target, highlightText: selection.highlightText,

@@ -17,8 +17,8 @@ export const reasonLabels: Record<string, string> = {
 export const emptyEvaluation: Evaluation = { rating: "helpful", reason: null, note: "" };
 const reasons = { helpful: ["clear", "well_supported"], problem: ["factual_error", "missing_condition", "citation_mismatch", "hard_to_follow", "other"] };
 
-export function EvaluationForm({ initial, save, label, compact }: {
-  initial: Evaluation; compact?: boolean; save: (value: Evaluation) => Promise<void>; label: string;
+export function EvaluationForm({ initial, save, label }: {
+  initial: Evaluation; save: (value: Evaluation) => Promise<void>; label: string;
 }) {
   const [value, setValue] = useState(initial), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const incomplete = (value.rating === "problem" && !value.reason) || (value.reason === "other" && !value.note.trim());
@@ -30,40 +30,6 @@ export function EvaluationForm({ initial, save, label, compact }: {
     catch (e) { setError(e instanceof Error ? e.message : "提交失败，请重试。"); }
     finally { setBusy(false); }
   }
-  if (compact) return <form onSubmit={submit} className="topic-evaluation">
-    <fieldset disabled={busy}>
-      <legend>这段内容怎么样？</legend>
-      <div role="group" aria-label="评价">
-        {(["problem", "helpful"] as const).map(rating => <button key={rating} type="button"
-          aria-pressed={value.rating === rating} onClick={() => {
-            if (value.rating !== rating) setValue({ ...value, rating, reason: null });
-          }}>{rating === "helpful" ? "有帮助" : "有问题"}</button>)}
-      </div>
-      <div role="group" aria-label={value.rating === "problem" ? "原因（必选）" : "原因（可选）"}>
-        {reasons[value.rating].map(reason => <button key={reason} type="button"
-          aria-pressed={value.reason === reason}
-          onClick={() => setValue({ ...value, reason: value.reason === reason ? null : reason })}>
-          {reasonLabels[reason]}
-        </button>)}
-      </div>
-      <textarea aria-label="补充说明" maxLength={4000} rows={2} value={value.note}
-        placeholder={value.reason === "other" ? "请说明具体问题" : "补充说明（选填）"}
-        onChange={event => setValue({ ...value, note: event.target.value })} required={value.reason === "other"}
-        onKeyDown={event => {
-          if (!event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            event.currentTarget.form?.requestSubmit();
-          }
-        }} />
-      <footer>
-        <span>{value.rating === "problem" && !value.reason ? "请选择问题类型" : "将附上选中的原文"}</span>
-        <button type="submit" disabled={busy || incomplete}>
-          {busy ? "正在保存…" : label}
-        </button>
-      </footer>
-    </fieldset>
-    {error && <p role="alert">{error}</p>}
-  </form>;
   return <form onSubmit={submit} className="feedback-form"><fieldset disabled={busy}>
     <legend>内容评价</legend>
     <label>评价<select value={value.rating} onChange={e => setValue({ ...value, rating: e.target.value as Evaluation["rating"], reason: null })}>
@@ -74,6 +40,53 @@ export function EvaluationForm({ initial, save, label, compact }: {
     <label>补充说明<textarea value={value.note} maxLength={4000} required={value.reason === "other"} onChange={e => setValue({ ...value, note: e.target.value })} /></label>
     <button disabled={busy || (value.reason === "other" && !value.note.trim())}>{busy ? "正在保存…" : label}</button>
     </fieldset>{error && <p role="alert">{error}</p>}</form>;
+}
+
+function QuoteEvaluation({save, label}: {
+  save: (value: Evaluation) => Promise<void>; label: string;
+}) {
+  const [rating, setRating] = useState<Evaluation["rating"]>("problem");
+  const [drafts, setDrafts] = useState({
+    helpful: emptyEvaluation, problem: { ...emptyEvaluation, rating: "problem" } as Evaluation,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const draft = drafts[rating];
+  const missing = rating === "problem" && !draft.reason;
+  const other = draft.reason === "other";
+  const disabled = busy || missing || (other && !draft.note.trim());
+  const update = (patch: Partial<Evaluation>) => setDrafts(prev => ({ ...prev, [rating]: { ...prev[rating], ...patch } }));
+  return <form className="topic-evaluation" onSubmit={async event => {
+    event.preventDefault();
+    if (disabled) return;
+    setError(""); setBusy(true);
+    try { await save(draft); }
+    catch (e) { setError(e instanceof Error ? e.message : "提交失败，请重试。"); }
+    finally { setBusy(false); }
+  }}>
+    <fieldset disabled={busy}>
+      <div className="topic-rating" role="group" aria-label="评价类型">
+        <button type="button" aria-pressed={rating === "problem"} onClick={() => setRating("problem")}>有问题</button>
+        <button type="button" aria-pressed={rating === "helpful"} onClick={() => setRating("helpful")}>有帮助</button>
+      </div>
+      <div role="group" aria-label="反馈原因">
+        {(rating === "helpful" ? reasons.helpful : ["missing_condition", "factual_error", "citation_mismatch", "hard_to_follow", "other"]).map(reason =>
+          <button type="button" key={reason} aria-pressed={draft.reason === reason}
+            onClick={() => update({ reason: draft.reason === reason ? null : reason })}>{reasonLabels[reason]}</button>)}
+      </div>
+      <textarea aria-label="补充说明" maxLength={4000} rows={2} value={draft.note} required={other}
+        placeholder={other ? "请具体说明遇到的问题…" : rating === "problem" ? "哪里需要改进？可补充例子或出处（选填）" : "说说哪一点帮到了你（选填）"}
+        onChange={event => update({ note: event.target.value })} />
+      <footer><span aria-live="polite">{missing ? "请选择一个原因" : other && !draft.note.trim() ? "请填写说明" : "将附上选中的原文"}</span>
+        <button type="submit" disabled={disabled}>{busy ? "正在保存…" : label}</button>
+      </footer>
+    </fieldset>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+
+function SubmissionForm({compact, ...props}: {compact?: boolean; save: (value: Evaluation) => Promise<void>; label: string}) {
+  return compact ? <QuoteEvaluation {...props}/> : <EvaluationForm initial={emptyEvaluation} {...props}/>;
 }
 
 type SubmissionState = "checking" | "form" | "retry" | "received" | "deleted" | "unavailable";
@@ -124,7 +137,7 @@ export function FeedbackSubmission({ api, owner, selection, compact }: {
     {phase === "deleted" && <p role="status">上次提交的反馈已删除。</p>}
     {(phase === "received" || phase === "deleted") && <button onClick={startNew}>再次评价这段内容</button>}
     {phase === "retry" && <p>尚未查到上次提交的回执。请核对评价和说明后重试。</p>}
-    {(phase === "form" || phase === "retry") && <EvaluationForm compact={compact} initial={compact ? { ...emptyEvaluation, rating: "problem" } : emptyEvaluation}
+    {(phase === "form" || phase === "retry") && <SubmissionForm compact={compact}
       label={phase === "retry" ? "继续上次提交" : "提交反馈"} save={async value => {
       setError("");
       let key: string;

@@ -1,3 +1,4 @@
+import { NoteBody } from "./WorkbenchNoteField";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   AgentApiError, isAgentAbortError, isAgentAuthLoss, type AgentRole, type NoteColor, type NotesChangedEvent,
@@ -498,7 +499,7 @@ function ReportNotesPanel(props: WorkbenchNotesPanelProps) {
             : "原文位置已变化或版本不匹配，保留笔记内容但不猜测高亮位置。"}</p>}
           {note.highlightText && <blockquote>{note.highlightText}</blockquote>}
         </>}
-        {note.noteMarkdown && <p>{note.noteMarkdown}</p>}
+        {note.noteMarkdown && <NoteBody text={note.noteMarkdown} />}
         {note.tags.length > 0 && <ul className="wb-note-tags" aria-label="标签">{note.tags.map((tag, index) => <li key={`${index}:${tag}`}>{tag}</li>)}</ul>}
         <small>创建：{dateText(note.createdAt)} · 更新：{dateText(note.updatedAt)}</small>
         <div className="wb-note-actions">

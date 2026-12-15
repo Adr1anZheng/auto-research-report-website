@@ -222,7 +222,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     {topicRange && active && <WorkbenchTopicSelection
       key={JSON.stringify([identity, active.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
       range={topicRange} selection={active} message={message} onDismiss={dismiss}
-      onCopy={() => void copy(active.target)} onNote={onAddNote && (() => onAddNote(active))} />}
+      onCopy={() => void copy(active.target)} canNote={!!onAddNote} />}
     {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
       style={railWidth === null ? undefined : { width: railWidth, ...(external ? {left: railLeft} : {}) }}>

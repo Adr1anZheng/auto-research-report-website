@@ -1476,9 +1476,25 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (draft.reference.studyId && draft.reference.studyId !== state.activeProjectId) return;
     appliedSelection.current = draft.id;
     dispatch({ type: "ADD_REFERENCE", reference: { ...draft.reference } });
-    setComposerNotice("已放入选文，请输入问题后发送。");
+    setComposerNotice(draft.takeQuestion ? "" : "已放入选文，请输入问题后发送。");
     focusComposer();
   }, [props.initialSelection, props.available, session.member.role, state.activeProjectId, dispatch]);
+  useEffect(() => {
+    const draft = props.initialSelection;
+    if (!props.floating || !draft?.takeQuestion || !canWrite() || state.sessionLoading ||
+        !state.composer.references.some(ref => ref.id === draft.reference.id)) return;
+    const question = draft.takeQuestion();
+    if (!question) return;
+    const composer = state.composer;
+    // Never submit an existing draft or unrelated references with a new quote.
+    if (composer.text || composer.selectedSkill || composer.references.length !== 1 || busy || reconciling ||
+        isTurnStreaming(state.activeTurn) || hasActiveServerTurn() || turnUncertain()) {
+      if (!composer.text) dispatch({ type: "COMPOSER", patch: { text: question } });
+      setComposerNotice("已有进行中的对话或草稿，请核对后发送。");
+      return;
+    }
+    void sendTurn(undefined, question);
+  }, [props.initialSelection, props.available, state.composer, state.sessionLoading]);
   const readerOpen = !props.floating && (state.reader.open || defaultReaderOpen);
   const readerDrawer = readerOpen && viewportWidth < 1280;
   useDrawerFocus(layout, state, readerDrawer, cleared, dispatch, closeReader);

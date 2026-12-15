@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AgentApiError, type NoteColor } from "./workbench-agent-contracts";
 import { codePointLength } from "./WorkbenchReportSelection";
 import { Notice } from "./workbench-ui";
+import { NoteField } from "./WorkbenchNoteField";
 import "./workbench-reader.css";
 
 export type NoteEditorDraft = { highlightText: string; noteMarkdown: string; color: NoteColor; tags: string[] };
 
 export interface WorkbenchNoteEditorProps {
   mode: "create" | "edit";
+  richText?: boolean;
   initialHighlightText: string;
   initialNoteMarkdown: string;
   initialColor: NoteColor;
@@ -127,10 +129,13 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     {!archived && highlightText && <div aria-label="原文摘录（只读）">
       <strong>原文摘录（只读）</strong><blockquote className="wb-structured-block">{highlightText}</blockquote>
     </div>}
-    <label htmlFor={`${id}-body`}>自写笔记正文
-      <textarea id={`${id}-body`} value={noteMarkdown} readOnly={!canWrite} disabled={saving}
+    {props.richText ? <div><strong>自写笔记正文</strong>
+      <NoteField label="自写笔记正文" value={noteMarkdown} readOnly={!canWrite} disabled={saving}
+        required={archived} describedBy={`${id}-rules`} onChange={text => { setNoteMarkdown(text); setValidationError(null); }} />
+    </div> : <label>自写笔记正文
+      <textarea value={noteMarkdown} readOnly={!canWrite} disabled={saving}
         required={archived} aria-describedby={`${id}-rules`} onChange={event => { setNoteMarkdown(event.target.value); setValidationError(null); }} />
-    </label>
+    </label>}
     <small id={`${id}-rules`}>{archived ? "归档后必须填写自写正文；" : "摘录与正文至少填写一项；"}正文最多 50000 字。</small>
     <fieldset disabled={!canWrite || saving}>
       <legend>高亮颜色</legend>

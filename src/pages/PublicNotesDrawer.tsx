@@ -1,3 +1,4 @@
+import { NoteBody } from "./WorkbenchNoteField";
 import OriginalNotesDrawer from "./OriginalNotesDrawer";
 import WorkbenchLocalFileNotes, { type LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
 import { loadPublicNotes } from "./public-notes-load";
@@ -375,7 +376,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     return (
       <li key={view.externalNoteId} className="public-notes-item" data-color={view.color}>
         <blockquote>{sliceCodePoints(view.highlightText, 160)}</blockquote>
-        {view.noteMarkdown ? <p className="public-notes-note">{view.noteMarkdown}</p> : null}
+        {view.noteMarkdown ? <NoteBody className="public-notes-note" text={view.noteMarkdown} /> : null}
         <div className="public-notes-meta">
           {view.tags.map((tag) => <span key={tag} className="public-notes-tag">#{tag}</span>)}
           <time dateTime={view.updatedAt}>{view.updatedAt.slice(0, 10)}</time>
@@ -399,6 +400,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
           </div>
         ) : editor ? (
           <WorkbenchNoteEditor key={editor.externalNoteId}
+            richText={source.kind === "topic" || (source.kind === "page" && source.id.startsWith("topics-"))}
             mode={editor.mode}
             initialHighlightText={editor.highlightText}
             initialNoteMarkdown={editor.draft.noteMarkdown}

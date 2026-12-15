@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import * as sessionModule from "./WorkbenchSession";
+import { WorkbenchNotesApi } from "./workbench-notes-api";
+import { WorkbenchApi } from "./workbench-api";
 import { MemoryRouter } from "react-router-dom";
 import { AgentSelectionProvider } from "./AgentSelectionContext";
 import PublicContentSelection from "./PublicContentSelection";
@@ -16,7 +19,7 @@ const {Buffer} = await vi.importActual<{Buffer: {from: (input: ArrayBuffer) => U
 const rectangles = ["getClientRects", "getBoundingClientRect"] as const;
 const original = rectangles.map(key => Object.getOwnPropertyDescriptor(Range.prototype, key));
 afterEach(() => {
-  cleanup(); window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
+  cleanup(); vi.restoreAllMocks(); window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
   rectangles.forEach((key, i) => { if (original[i]) Object.defineProperty(Range.prototype, key, original[i]!); else Reflect.deleteProperty(Range.prototype, key); });
 });
 
@@ -36,9 +39,14 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   const wait = new Promise<void>(resolve => { ready = resolve; });
   const fetcher = vi.fn(async (url: string) => {
     await wait;
+    if (url.startsWith('/api/feedback/v1/topic-comments?')) return Response.json({ items: [], next: null });
     return url.endsWith("index.json") ? Response.json({"/topics/sample": version}) : new Response(raw);
   });
   vi.stubGlobal("fetch", fetcher);
+  vi.spyOn(WorkbenchNotesApi.prototype, "listItems").mockResolvedValue({ items: [], hasMore: false, nextCursor: null });
+  vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
+    api: new WorkbenchApi(), session: {member: {user_id: "reader", role: "researcher"}}
+  } as sessionModule.WorkbenchSessionState);
   const openSelection = vi.fn();
   render(<MemoryRouter initialEntries={["/topics/sample"]}><AgentSelectionProvider value={{openSelection}}>
     <main id="main-content"><h1>示例专题</h1><p>甲😀乙</p></main><PageContentFeedback/>
@@ -59,9 +67,12 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   expect(screen.getByRole("complementary", {name: "专题选文"})).toBe(panel);
   expect(openSelection).not.toHaveBeenCalled();
   fireEvent.click(within(panel).getByRole("button", {name: "问 AI"}));
+  expect(openSelection).not.toHaveBeenCalled();
+  fireEvent.click(within(panel).getByRole("button", {name: "通俗解释"}));
+  fireEvent.click(within(panel).getByRole("button", {name: "发送给小马"}));
   expect(openSelection).toHaveBeenCalledWith({id: expect.any(String), kind: "public_selection", label: "专题选文",
-    dailyReportId: `page:topics-sample@${version}`, anchor: "pub-sel:v1?ptr=%2Fblocks%2F1&s=1&e=2"}, "😀");
-  expect(fetcher.mock.calls.every(([url]) => !url.includes("/api/"))).toBe(true);
+    dailyReportId: `page:topics-sample@${version}`, anchor: "pub-sel:v1?ptr=%2Fblocks%2F1&s=1&e=2"}, "😀", "请用通俗的话解释选中这段话的意思。");
+  expect(fetcher.mock.calls.every(([url]) => !url.includes("/api/") || url.startsWith("/api/feedback/v1/topic-comments?"))).toBe(true);
   expect(screen.queryByRole("button", {name: "选文反馈"})).toBeNull();
   expect(document.querySelector(".page-feedback-tools")).toBeNull();
   expect(screen.queryByRole("complementary", {name: "专题选文"})).toBeNull();
