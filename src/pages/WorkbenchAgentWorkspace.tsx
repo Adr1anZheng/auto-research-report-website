@@ -25,7 +25,7 @@ import {
 } from "./workbench-agent-contracts";
 import {
   agentFailure, agentWorkspaceReducer, createInitialAgentWorkspaceState, DEFAULT_PROJECT_SETTINGS, hasComposerDraft, isTurnStreaming, normalizeResearchQuery,
-  liveTurnContentUnavailable, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
+  liveTurnContentUnavailable, savedAnswerState, researchReportAvailability, upsertReference, validResearchQuery, type AgentWorkspaceAction, type LocalResearchDraft, type AgentTurnMemoryProposal, type AgentFailureRecord,
 } from "./workbench-agent-state";
 import { parseAgentResearchParams, researchPath, validSectionParam } from "./workbench-navigation";
 import WorkbenchWorkspaceResize, { useAgentReaderWidth, useAgentSidebarWidth } from "./WorkbenchWorkspaceResize";
@@ -45,7 +45,7 @@ import { isNatureSkill, natureSkillRequest } from "./workbench-agent-skills";
 
 function authLoss(error: unknown): error is AgentApiError | WorkbenchError {
   return (error instanceof AgentApiError || error instanceof WorkbenchError)
-    && (error.status === 401 || error.status === 403 || error.code === "authz_stale" || (error instanceof AgentApiError && error.authLost));
+    && (error.status === 401 || error.status === 403 || error.code === "authz_stale" || error.code === "source_revoked" || (error instanceof AgentApiError && error.authLost));
 }
 function clearClient(client: object) { const clear = (client as { clear?: () => void }).clear; if (typeof clear === "function") clear.call(client); }
 function abortError() { return new DOMException("Aborted", "AbortError"); }
@@ -663,6 +663,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     if (failure.operationKind === "turn" && failure.sessionId) pendingTurnOpRef.current.delete(failure.sessionId);
     dispatch({ type: "CLEAR_FAILURE", key: failure.key });
   }
+  const answerReadError = "执行已结束，读取回答失败，请手动刷新对话。";
+  function missingCompletedAnswer(detail: AgentSessionDetail) {
+    const live = current.current.activeTurn;
+    return live?.terminalStatus === "completed"
+      && savedAnswerState({ ...detail, turns: current.current.sessionDetail?.turns }, live) === "missing";
+  }
   function applySessionDetail(detail: AgentSessionDetail, resume = true) {
     const selected = current.current;
     if (cleared.current || !propsRef.current.available || !propsRef.current.session.authenticated
@@ -764,7 +770,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       const usage = await request(signal => agentApi.getUsage(signal));
       if (usageVersion === readVersions.current.usage) dispatch({ type: "PATCH", patch: { usage, usageError: "" } });
       const inspectTurnId = turnId || selected.activeTurn?.turnId;
-      if (inspectTurnId) {
+      // Conflict recovery already requested this receipt. The manual action
+      // still reads a fresh session snapshot before reconnecting the same turn.
+      const checkedConflict = selected.activeTurn?.failure?.code === "stream_conflict"
+        && selected.activeTurn.turnId === inspectTurnId;
+      if (inspectTurnId && !checkedConflict) {
         try {
           const receipt = await request(signal => agentApi.getTurn(inspectTurnId, signal));
           if (receipt.turnId === inspectTurnId && receipt.sessionId === selected.activeSessionId) {
@@ -794,7 +804,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           return;
         }
         applySessionDetail(detail, resume);
-        dispatch({ type: "PATCH", patch: { sessionError: "" } });
+        dispatch({ type: "PATCH", patch: { sessionError: missingCompletedAnswer(detail) ? answerReadError : "" } });
         const result = await readCards(selected.activeSessionId!);
         if (version !== readVersions.current.detail || !result) return;
         dispatch({ type: "PATCH", patch: { researchCards: result.cards.filter(card => card.sessionId === selected.activeSessionId), researchCardsError: "" } });
@@ -850,12 +860,13 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   // visible, then read only the original receipt. Never reopen the event stream.
   const resumeVerification = useRef<(() => void) | null>(null);
   useEffect(() => { if (props.available) resumeVerification.current?.(); }, [props.available]);
-  function verifyDisconnected(turnId: string, sessionId: string) {
+  function verifyDisconnected(turnId: string, sessionId: string, needsReceipt = true) {
     verification.current?.abort();
     const controller = new AbortController(), { signal } = controller;
     verification.current = controller;
-    const matches = () => !signal.aborted && current.current.activeSessionId === sessionId
-      && current.current.activeTurn?.turnId === turnId && !current.current.activeTurn.terminalStatus;
+    const matches = () => !signal.aborted && alive.current && !cleared.current && !sourceRevoked.current
+      && propsRef.current.session.authenticated && current.current.activeSessionId === sessionId
+      && current.current.activeTurn?.turnId === turnId;
     const available = async () => {
       if (propsRef.current.available || signal.aborted) return;
       await new Promise<void>(resolve => {
@@ -868,20 +879,49 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         signal.addEventListener("abort", wake, { once: true });
       });
     };
+    async function reload() {
+      const version = ++readVersions.current.detail;
+      detailRefreshing.current = true;
+      try {
+        for (const delay of [0, 500, 1500]) {
+          if (delay) await sleepWithAbort(delay, signal);
+          await available();
+          if (!matches() || version !== readVersions.current.detail) return;
+          try {
+            const detail = await cancellationRequest(signal, 15000, next => readExpandedSession(sessionId, next));
+            await available();
+            if (!matches() || version !== readVersions.current.detail) return;
+            if (detail.sessionId !== sessionId || detail.studyId !== current.current.activeProjectId) return;
+            applySessionDetail(detail, false);
+            if (missingCompletedAnswer(detail)) continue;
+            dispatch({ type: "PATCH", patch: { sessionError: "", turnsPageLoading: false } });
+            return;
+          } catch {
+            if (!matches()) return;
+          }
+        }
+        if (matches() && version === readVersions.current.detail)
+          dispatch({ type: "PATCH", patch: { sessionError: answerReadError, turnsPageLoading: false } });
+      } finally {
+        if (version === readVersions.current.detail) detailRefreshing.current = false;
+      }
+    }
     async function poll() {
+      if (!needsReceipt) return reload();
       for (const delay of [0, 1000, 2000, 4000, 8000, 8000, 8000, 8000]) {
         if (delay) await sleepWithAbort(delay, signal);
         await available();
         if (!matches()) return;
         try {
-          const receipt = await request(next => agentApi.getTurn(turnId, next), signal);
+          const receipt = await cancellationRequest(signal, 10000, parent =>
+            request(next => agentApi.getTurn(turnId, next), parent));
+          await available();
           if (!matches() || receipt.turnId !== turnId || receipt.sessionId !== sessionId) return;
-          if (!propsRef.current.available) continue;
+          if (receipt.errorCode === "source_revoked") { wipeAllMemory(); return; }
           dispatch({ type: "TURN_STATUS", turn: receipt });
           if (["completed", "failed", "cancelled"].includes(receipt.state)) {
             // A failed detail read must not hide an authoritative terminal receipt.
-            await refreshSessionMessages(sessionId, signal);
-            return;
+            return reload();
           }
         } catch {
           if (!matches()) return;
@@ -904,31 +944,53 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const sameTurn = () => !cleared.current && alive.current && generation.current === epoch && contextEpoch.current === context
       && streamGeneration.current === stream && current.current.activeSessionId === turn.sessionId && current.current.activeTurn?.turnId === turn.turnId;
     const valid = () => sameTurn() && propsRef.current.available;
-    const onError = (error: AgentApiError) => {
-      if (epoch === generation.current && alive.current && !cleared.current && authLoss(error)) { authLostRef.current(error); return; }
-      if (!sameTurn() || current.current.activeTurn?.terminalStatus) return;
-      streamGeneration.current++; streamClient.clear(); activeHandle.current = null;
-      dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: { ...agentFailure(error, { write: false }),
-        category: "status_unknown", retryable: false, canResendDraft: false,
-        ...(error.code === "stream_disconnected" ? { message: "连接已中断，正在核对执行结果。请勿重复发送。" } : {}) } });
-      if (error.code === "stream_disconnected") verifyDisconnected(turn.turnId, turn.sessionId);
-      if (error.code === "stream_resume_unavailable") void refreshStatus(undefined, turn.turnId, false);
+    let pending = false, settled = false;
+    const trace = (reason: string, received?: number) => {
+      try { console.debug("agent_stream", { received, applied: current.current.activeTurn?.lastAppliedSeq, reason }); }
+      catch { /* diagnostics cannot change delivery */ }
     };
+    const finish = (reason: string, error?: AgentApiError) => {
+      if (epoch === generation.current && alive.current && !cleared.current && error && authLoss(error)
+        && (error.code !== "source_revoked" || sameTurn())) { authLostRef.current(error); return; }
+      if (settled || !sameTurn()) return;
+      settled = true;
+      trace(reason);
+      const live = current.current.activeTurn!;
+      const verify = pending || live.bodyIncomplete || live.replayIncomplete || !live.terminalStatus;
+      streamGeneration.current++;
+      activeHandle.current = null;
+      if (!live.terminalStatus) {
+        const failure = error ?? new AgentApiError("正在核对执行结果。", "stream_disconnected", 0);
+        dispatch({ type: "TURN_FAILURE", turnId: turn.turnId, failure: { ...agentFailure(failure, { write: false }),
+          category: "status_unknown", retryable: false, canResendDraft: false,
+          ...(failure.code === "stream_disconnected" ? { message: "连接已中断，正在核对执行结果。请勿重复发送。" } : {}) } });
+      }
+      verifyDisconnected(turn.turnId, turn.sessionId, verify);
+    };
+    const onError = (error: AgentApiError) => finish("error", error);
     try {
       const handle = streamClient.streamTurn(turn.turnId, {
         eventsUrl: turn.eventsUrl, lastEventId,
+        appliedCursor: () => current.current.activeTurn?.turnId === turn.turnId ? current.current.activeTurn?.lastEventId ?? null : null,
         ...((turn.references?.length ? turn.references : current.current.sessionDetail?.messages.find(message => message.turnId === turn.turnId && message.role === "user")?.references ?? []).some(reference => reference.kind === "local_file") ? { initialConnectTimeoutMs: 60_000 } : {}),
         onEvent: event => {
+          if (!sameTurn() || event.turnId !== turn.turnId) return;
           // Injected streams are subject to the same authentication policy as the SDK.
-          if (epoch === generation.current && alive.current && !cleared.current && event.event === "error" && ["unauthenticated", "forbidden", "authz_stale"].includes(event.payload.code)) {
+          if (epoch === generation.current && alive.current && !cleared.current && event.event === "error" && ["unauthenticated", "forbidden", "authz_stale", "source_revoked"].includes(event.payload.code)) {
             authLostRef.current(new AgentApiError(event.payload.message, event.payload.code, event.payload.code === "forbidden" ? 403 : 401)); return;
           }
-          if (!valid()) return;
           const before = current.current.activeTurn;
-          if (before?.resumeUnavailable) return;
+          if (!valid() || pending || before?.resumeUnavailable) {
+            pending = true;
+            dispatch({ type: "SSE_SKIPPED", turnId: turn.turnId, seq: event.seq });
+            trace(!valid() ? "validating" : "pending", event.seq);
+            return;
+          }
           dispatch({ type: "SSE_EVENT", event });
+          trace(current.current.activeTurn?.lastAppliedSeq === event.seq ? "applied" : "ignored", event.seq);
           if (!before || before.terminalStatus || event.turnId !== turn.turnId || event.seq <= before.lastSeq
             || current.current.activeTurn?.lastSeq !== event.seq) return;
+          if (current.current.activeTurn.bodyIncomplete && event.event !== "turn.completed") return;
           if (event.event === "memory.updated" && event.payload.operation === "retracted") {
             deadMemoryIdsRef.current.add(event.payload.memoryId);
             memoryHydrationEpochRef.current.set(event.payload.memoryId, (memoryHydrationEpochRef.current.get(event.payload.memoryId) || 0) + 1);
@@ -941,12 +1003,12 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           }
           if (event.event === "tool.called" && event.payload.tool === "research_query" && event.payload.status === "pending_confirmation") void refreshResearch(event.payload.callId);
           if (event.event === "memory.updated" && current.current.memoryDrawerOpen) setMemoryRefresh(value => value + 1);
-          if (event.event === "turn.completed") { void refreshSessionMessages(turn.sessionId); void loadUsage(); void loadIndex(); }
+          if (event.event === "turn.completed") { finish("completed"); void loadUsage(); void loadIndex(); }
         },
         onStateChange: streamState => { if (valid()) dispatch({ type: "STREAM_STATE", turnId: turn.turnId, streamState }); }, onError,
       });
-      activeHandle.current = handle;
-      void handle.done.catch(error => onError(error instanceof AgentApiError ? error : new AgentApiError("连接状态未知，请刷新查看当前执行。", "stream_disconnected", 0, { failureCategory: "status_unknown" })))
+      if (!settled) activeHandle.current = handle;
+      void handle.done.then(result => finish(result?.state ?? "resolved")).catch(error => onError(error instanceof AgentApiError ? error : new AgentApiError("连接状态未知，请刷新查看当前执行。", "stream_disconnected", 0, { failureCategory: "status_unknown" })))
         .finally(() => { if (activeHandle.current === handle) activeHandle.current = null; });
     } catch (error) { onError(error instanceof AgentApiError ? error : new AgentApiError("执行流连接未能确认。", "stream_failed", 0, { failureCategory: "status_unknown" })); }
   }
@@ -1118,6 +1180,11 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         dispatch({ type: "TURN_STATUS", turn: receipt });
         return current.current.sessionDetail?.turns?.find(item => item.turnId === id);
       };
+      const reloadTerminal = () => {
+        const live = current.current.activeTurn;
+        if (live?.turnId === id && (live.bodyIncomplete || live.terminalStatus === "completed")) verifyDisconnected(id, sessionId, false);
+        else void refreshSessionMessages(sessionId);
+      };
       const isTerminal = (observed: AgentTurn) => observed.state !== "prepared" && observed.state !== "running";
       notice("正在发送取消请求…");
       try {
@@ -1125,7 +1192,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           handle ? handle.cancelTurn(next) : agentApi.cancelTurn(id, next));
         if (signal.aborted) return;
         if (receipt) lastObserved = applyReceipt(receipt);
-        if (lastObserved && isTerminal(lastObserved)) { void refreshSessionMessages(sessionId); return; }
+        if (lastObserved && isTerminal(lastObserved)) { reloadTerminal(); return; }
       } catch (error) {
         if (authLoss(error)) throw error;
         if (signal.aborted) return;
@@ -1141,7 +1208,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
           const observed = receipt && applyReceipt(receipt);
           if (!observed) continue;
           lastObserved = observed;
-          if (isTerminal(observed)) { void refreshSessionMessages(sessionId); return; }
+          if (isTerminal(observed)) { reloadTerminal(); return; }
           notice(observed.state === "running" ? "任务仍在运行，正在核实取消结果…" : "任务仍在等待执行，正在核实取消结果…");
         } catch (error) {
           if (authLoss(error)) throw error;
@@ -1154,7 +1221,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
         if (live?.turnId !== id || live.terminalStatus) return;
         // A running receipt does not prove the local event cursor is usable.
         // Only trust saved messages across a gap. Do not restart a throttled stream.
-        if (live.resumeUnavailable || live.replayIncomplete || live.failure?.code === "rate_limited"
+        if (live.bodyIncomplete || live.resumeUnavailable || live.replayIncomplete || live.failure?.code === "rate_limited"
           || liveTurnContentUnavailable(lastObserved)) {
           void refreshSessionMessages(sessionId);
         } else {
