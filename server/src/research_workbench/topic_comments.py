@@ -1,4 +1,4 @@
-"""Member discussions on versioned public topics, isolated from private feedback."""
+"""Member discussions on versioned public topics and daily reports, isolated from private feedback."""
 
 from hashlib import sha256
 from uuid import uuid4
@@ -9,14 +9,16 @@ from .public_content_source import decode_public_anchor, parse_source_identity
 PAGE_SIZE = 50
 
 
-def check_topic(source):
+def check_reader_source(source):
     kind, key, _ = parse_source_identity(source)
-    if kind != "topic" and not (kind == "page" and key.startswith("topics-")):
+    if kind in {"topic", "daily"}:
+        return
+    if kind != "page" or key.partition("-")[0] not in {"topics", "reports"}:
         raise FeedbackError(422, "invalid_topic")
 
 
 def read(store, source, anchor, before):
-    check_topic(source)
+    check_reader_source(source)
     with store.transaction() as db:
         if anchor is None:
             rows = db.execute(
@@ -42,7 +44,7 @@ def read(store, source, anchor, before):
 
 
 def post(store, resolver, member, key, *, source, anchor, quote, text):
-    check_topic(source)
+    check_reader_source(source)
     text = text.strip()
     if not text or not quote.strip():
         raise FeedbackError(422, "empty_comment")

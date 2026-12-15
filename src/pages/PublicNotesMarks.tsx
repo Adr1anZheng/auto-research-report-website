@@ -4,7 +4,7 @@ import { useWorkbenchSession } from "./WorkbenchSession";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { publicNoteView, type PublicNoteView } from "./public-notes-model";
 import { blockTextNodes, textNodesRange, type NoteMarkSegment, findPublicSelectionSegments, revealPublicSelection } from "./public-selection-range";
-import { resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
+import { readerKind, resolvePublicSelection, sourceIdentity, type PublicProjection, type PublicSelection, type PublicSource } from "./public-content-source";
 import WorkbenchTopicCommentMarks from "./WorkbenchTopicCommentMarks";
 import "./public-notes-marks.css";
 
@@ -63,10 +63,10 @@ interface PublicNotesMarksProps {
   onOpenNotes?: (externalNoteIds: string[]) => void;
 }
 
-/** Topics share selection-level badge layout with comments. Other readers group by paragraph. */
+/** Topics and daily reports share selection-level badge layout with comments. Other readers group by paragraph. */
 export default function PublicNotesMarks({ source, blocks, onOpenNotes, container: suppliedContainer, resolveSegments }: PublicNotesMarksProps) {
   const identity = sourceIdentity(source);
-  const topic = source.kind === "topic" || identity.startsWith("page:topics-");
+  const inline = readerKind(source) !== "page";
   const highlightPrefix="public-note-"+useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const nativeHighlights=typeof CSS!=="undefined" && "highlights" in CSS && typeof Highlight!=="undefined";
   const clearHighlights=useCallback(()=>{
@@ -228,7 +228,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
   }
 
   return <>
-    {container && hasSession && topic &&
+    {container && hasSession && inline &&
       <WorkbenchTopicCommentMarks key={`${identity}:${userId}:${authz}`} container={container} source={source} blocks={blocks} segmentsFor={segmentsFor} notes={views} />}
     <div className="public-notes-marks" ref={layer} data-selection-ignore="true" aria-hidden="true">
       {nativeHighlights && <style>{Object.entries(MARK_COLORS).map(([shade,hex])=>
@@ -238,7 +238,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
         className="public-notes-highlight"
         style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, borderBottomColor: entry.color }} />)))}
     </div>
-    {!topic && <div className="public-notes-badges" data-selection-ignore="true">
+    {!inline && <div className="public-notes-badges" data-selection-ignore="true">
       {marks.map(mark => <button key={mark.key} type="button"
         className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
         title={`打开该段落的 ${mark.count} 条笔记`}

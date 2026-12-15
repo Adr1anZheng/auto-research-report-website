@@ -29,6 +29,13 @@ vi.mock("./workbench-notes-api", () => ({
   },
 }));
 
+// Exercise persistence and conflict handling independently of the lazy editor.
+vi.mock("./WorkbenchNoteField", async importOriginal => ({
+  ...await importOriginal<typeof import("./WorkbenchNoteField")>(),
+  NoteField: ({ label, value, onChange }: import("./WorkbenchNoteField").NoteFieldProps) =>
+    <textarea aria-label={label} value={value} onChange={event => onChange(event.target.value)} />,
+}));
+
 const VERSION = "a".repeat(64);
 const IDENTITY = `daily:2026-12-03@${VERSION}`;
 const source = { kind: "daily" as const, id: "2026-12-03", version: VERSION };
@@ -100,7 +107,7 @@ describe("public notes drawer", () => {
   it("opens a create editor from a capture and saves a private upsert", async () => {
     const handled = vi.fn();
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={handled} />);
-    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "新笔记正文" } });
+    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "新笔记正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     const [event, options] = mocks.upsertItem.mock.calls[0];
@@ -124,11 +131,11 @@ describe("public notes drawer", () => {
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "笔记" }));
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "改过的正文" } });
+    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "改过的正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(await screen.findByText(/这条笔记已在别处更新。已读取最新记录/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "加载最新服务器版本" })).toBeTruthy();
-    expect(screen.getByLabelText("自写笔记正文")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "加载最新版本" })).toBeTruthy();
+    expect(screen.getByLabelText("笔记内容")).toBeTruthy();
 
     mocks.upsertItem.mockResolvedValueOnce(receipt("applied"));
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
@@ -140,7 +147,7 @@ describe("public notes drawer", () => {
   it("reuses the same idempotency key and body when retrying an unchanged draft", async () => {
     mocks.upsertItem.mockRejectedValueOnce(new AgentApiError("boom", "storage_unavailable", 500));
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "正文" } });
+    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "正文" } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
@@ -153,7 +160,7 @@ describe("public notes drawer", () => {
 
   it("refuses an oversized payload before sending it", async () => {
     render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    fireEvent.change(screen.getByLabelText("自写笔记正文"), { target: { value: "中".repeat(49000) } });
+    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: "中".repeat(49000) } });
     fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
     expect(await screen.findByText(/128 KiB/)).toBeTruthy();
     expect(mocks.upsertItem).not.toHaveBeenCalled();
@@ -161,10 +168,10 @@ describe("public notes drawer", () => {
 
   it("clears an open editor when the document version changes", async () => {
     const { rerender } = render(<PublicNotesDrawer source={source} selection={selection} onSelectionHandled={() => {}} />);
-    expect(await screen.findByLabelText("自写笔记正文")).toBeTruthy();
+    expect(await screen.findByLabelText("笔记内容")).toBeTruthy();
     const nextVersion = "b".repeat(64);
     rerender(<PublicNotesDrawer source={{ ...source, version: nextVersion }} selection={null} onSelectionHandled={() => {}} />);
-    await waitFor(() => expect(screen.queryByLabelText("自写笔记正文")).toBeNull());
+    await waitFor(() => expect(screen.queryByLabelText("笔记内容")).toBeNull());
   });
 
   it("lets a signed-out visitor close the temporary drawer", async () => {
@@ -192,7 +199,7 @@ describe("public notes drawer", () => {
     const handled = vi.fn();
     render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={() => {}}
       requestedNotes={["note-1"]} onRequestedNotesHandled={handled} />);
-    expect(await screen.findByLabelText("自写笔记正文")).toBeTruthy();
+    expect(await screen.findByLabelText("笔记内容")).toBeTruthy();
     expect(handled).toHaveBeenCalled();
   });
 
@@ -243,13 +250,13 @@ it("aborts a pending deletion and ignores its response after identity changes", 
 
 it("collapses on outside pointer interaction without losing an unsaved note",async()=>{
   render(<><button>页面空白</button><PublicNotesDrawer source={source} selection={selection} onSelectionHandled={()=>{}} /></>);
-  fireEvent.change(screen.getByLabelText("自写笔记正文"),{target:{value:"还未保存的草稿"}});
-  fireEvent.pointerDown(screen.getByLabelText("自写笔记正文"));
+  fireEvent.change(screen.getByLabelText("笔记内容"),{target:{value:"还未保存的草稿"}});
+  fireEvent.pointerDown(screen.getByLabelText("笔记内容"));
   expect(screen.getByRole("dialog",{name:"原文笔记"})).toBeTruthy();
   fireEvent.pointerDown(screen.getByText("页面空白"));
   expect(screen.queryByRole("dialog",{name:"原文笔记"})).toBeNull();
   fireEvent.click(screen.getByRole("button",{name:/^笔记/}));
-  expect((screen.getByLabelText("自写笔记正文") as HTMLTextAreaElement).value).toBe("还未保存的草稿");
+  expect((screen.getByLabelText("笔记内容") as HTMLTextAreaElement).value).toBe("还未保存的草稿");
   expect(mocks.upsertItem).not.toHaveBeenCalled();
 });
 it("resizes with keyboard controls and clamps to a narrow viewport",()=>{

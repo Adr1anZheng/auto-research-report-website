@@ -1,6 +1,6 @@
 import { Sparkles } from "lucide-react";
 import { useAgentSelection } from "./AgentSelectionContext";
-import type { PublicSelection } from "./public-content-source";
+import { readerKind, type PublicSelection } from "./public-content-source";
 
 /** Shares the existing Agent draft bridge; never submits a turn on selection. */
 export default function PublicSelectionAIAction({ selection, disabled = false, compact, onPrepared }: {
@@ -11,7 +11,7 @@ export default function PublicSelectionAIAction({ selection, disabled = false, c
   return <button type="button" disabled={disabled} onClick={() => {
     assistant.openSelection({
       id: `public:${crypto.randomUUID()}`, kind: "public_selection",
-      label: selection.source.kind === "daily" ? "日报选文" : "专题选文",
+      label: readerKind(selection.source) === "daily" ? "日报选文" : "专题选文",
       dailyReportId: selection.target.dailyReportId, anchor: selection.target.anchor,
     }, selection.highlightText);
     onPrepared?.();

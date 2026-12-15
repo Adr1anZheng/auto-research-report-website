@@ -4,7 +4,8 @@ import { Link } from "react-router-dom";
 import { CircleCheck, Flag, Link2, MessageSquareText, NotebookPen, Quote, Sparkles, X } from "lucide-react";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { loginRouteFor } from "./workbench-navigation";
-import { publicSelectionPath, type PublicSelection } from "./public-content-source";
+import PublicSelectionAIAction from "./PublicSelectionAIAction";
+import { readerKind, publicSelectionPath, type PublicSelection } from "./public-content-source";
 import { FeedbackSubmission } from "./SelectionFeedback";
 import { useAgentSelection } from "./AgentSelectionContext";
 import type { WorkbenchApi } from "./workbench-api";
@@ -27,6 +28,8 @@ interface Props {
   onPageFeedback?: () => void;
   feedbackOnly?: boolean;
   context?: string;
+  media?: string;
+  imageUrl?: string;
 }
 
 type Mode = "ask" | "comment" | "feedback" | "note";
@@ -107,7 +110,7 @@ function QuoteNote({ selection, api, visible, existing }: {
 
 // Render outside the article so buttons never change the projection used by
 // feedback, notes or copied links. Stay inside the top layer for modal readers.
-export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes, onPageFeedback, feedbackOnly, context }: Props) {
+export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes, onPageFeedback, feedbackOnly, context, media, imageUrl }: Props) {
   const panel = useRef<HTMLElement>(null);
   const revealed = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -117,7 +120,9 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   const [question, setQuestion] = useState("");
   const questionField = useRef<HTMLTextAreaElement>(null);
   const bridge = useAgentSelection();
-  const assistant = feedbackOnly ? null : bridge;
+  const kind = selection && readerKind(selection.source);
+  const label = kind === "daily" ? "日报选文" : kind === "topic" ? "专题选文" : "原文选文";
+  const assistant = feedbackOnly || kind === "page" ? null : bridge;
   const [noteId, setNoteId] = useState(notes?.[0]?.externalNoteId);
   const existing = notes?.find(note => note.externalNoteId === noteId) ?? notes?.[0];
   const open = !!editor || !!existing;
@@ -251,7 +256,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     </aside>, host);
   }
   return createPortal(<aside ref={panel} className="topic-quote" data-selection-ignore="true"
-    data-expanded={open} aria-label="专题选文" onKeyUp={e => e.stopPropagation()}
+    data-expanded={open} aria-label={label} onKeyUp={e => e.stopPropagation()}
     onKeyDown={event => {
       if (event.target instanceof HTMLTextAreaElement && !event.nativeEvent.isComposing &&
           event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -266,7 +271,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       {selection ? <>
         {assistant && <button type="button" aria-pressed={editor === "ask"} onClick={e => switchTo("ask", e.currentTarget)}>
           <Sparkles size={16} aria-hidden />问 AI</button>}
-        {!feedbackOnly && <button type="button" aria-pressed={editor === "comment"} onClick={e => switchTo("comment", e.currentTarget)}>
+        {!feedbackOnly && kind !== "page" && <button type="button" aria-pressed={editor === "comment"} onClick={e => switchTo("comment", e.currentTarget)}>
           <MessageSquareText size={16} aria-hidden />添加评论</button>}
         <button type="button" aria-pressed={editor === "feedback"} onClick={e => switchTo("feedback", e.currentTarget)}>
           <Flag size={16} aria-hidden />反馈问题</button>
@@ -283,6 +288,8 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     </div>}
     {selection && message && <p role="status">{message}</p>}
     {feedbackOnly && context && <p>{context}</p>}
+    {media && /^[a-f0-9]{64}$/.test(media) && <img className="public-selection-image" alt="选取的图片" src={import.meta.env.BASE_URL + "feedback-pages/media/" + media + ".png"} />}
+    {imageUrl && /^https?:\/\//.test(imageUrl) && <a href={imageUrl} target="_blank" rel="noreferrer">查看原图</a>}
     {selection && <div className="topic-quote-editor" hidden={!open}>
       <div hidden={editor !== "comment"}>
         <TopicCommentForm selection={selection} visible={editor === "comment"} />
@@ -294,7 +301,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
             event.preventDefault();
             if (!question.trim() || state.checking || state.validating || state.checkError) return;
             assistant.openSelection({
-              id: `public:${crypto.randomUUID()}`, kind: "public_selection", label: "专题选文",
+              id: `public:${crypto.randomUUID()}`, kind: "public_selection", label,
               dailyReportId: selection.target.dailyReportId, anchor: selection.target.anchor,
             }, selection.highlightText, question.trim());
             onDismiss();
@@ -307,12 +314,13 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
             </div>}
             <textarea ref={questionField} rows={2} maxLength={4000} aria-label="向小马 AI 提问"
               placeholder="关于这段话，问小马 AI…" value={question} onChange={e => setQuestion(e.target.value)} />
-            <footer><span>将附上选文</span><button type="submit" disabled={!question.trim() || state.checking || state.validating || !!state.checkError}>发送给小马</button></footer>
+            <footer>{question.trim() ? <span>将附上选文</span> : <PublicSelectionAIAction selection={selection} onPrepared={onDismiss} />}<button type="submit" disabled={!question.trim() || state.checking || state.validating || !!state.checkError}>发送给小马</button></footer>
           </form>}
           {canNote && noteOpened && <div hidden={editor !== "note"}>
             <QuoteNote api={state.api} selection={selection} visible={editor === "note"} />
           </div>}
           {feedbackOpened && <div hidden={editor !== "feedback"}>
+            <blockquote aria-label="反馈对应的原文"><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>
             <FeedbackSubmission compact api={state.api} owner={member.user_id} selection={selection} />
           </div>}
         </>}

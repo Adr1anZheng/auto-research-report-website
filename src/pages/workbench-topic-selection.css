@@ -177,3 +177,7 @@
   background: var(--brand-primary); color: var(--ink-inverse);
 }
 .public-notes-drawer .topic-note-form footer button:disabled { opacity: .5; cursor: default; }
+
+/* Keep controls clickable while restricting text drags to the card summary. */
+.topic-dir-hero, .topic-directory { -webkit-user-select: none; user-select: none; }
+.topic-directory .topic-directory-description { -webkit-user-select: text; user-select: text; }

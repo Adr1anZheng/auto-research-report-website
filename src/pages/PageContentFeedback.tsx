@@ -123,10 +123,11 @@ function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: bool
 
 const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(64)};
 const emptyBlocks = new Map<string, string>();
-type Candidate = { feedbackOnly?: boolean; topicRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
+type Candidate = { feedbackOnly?: boolean; cardRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
   const location = useLocation();
   const route = publicPageRoute(location.pathname + location.search);
+  const reader = workbench && /^\/(?:topics|reports)(?:[/?]|$)/.test(route ?? "");
   const state = useWorkbenchSession();
   const owner = state?.session?.member.user_id;
   const cancelCapture = useRef(() => {});
@@ -175,10 +176,10 @@ export function PageContentFeedback() {
         throw e;
       }));
     }
-    // Reuse the adapter's verified publication; restore topic notes without requiring a new selection.
+    // Reuse the adapter's verified publication; restore notes without requiring a new selection.
     const preload=requestAnimationFrame(()=>{
       const root=publicPageRoot();
-      if(workbench && route?.startsWith("/topics/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
+      if(reader && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
         void published(root).then(({doc,version})=>{
           if(!controller.signal.aborted) {
             setNotePage({source:{kind:"page",id:doc.page,version},doc,container:root,route,owner});
@@ -200,6 +201,19 @@ export function PageContentFeedback() {
           el(range.endContainer)?.closest("[data-page-feedback],[data-selection-ignore=true]"))
       )
         return;
+      // Only a single card's description is annotatable in the topic directory.
+      // Keep other text in the published document so historical links stay valid.
+      if (location.pathname === "/topics") {
+        const description = range && el(range.startContainer)?.closest(".topic-directory-description");
+        if (!range || !description || !description.contains(range.endContainer)) {
+          cancelCapture.current();
+          setCandidate(undefined);
+          setLocating(undefined);
+          setNotice("");
+          setPageChoice(undefined);
+          return;
+        }
+      }
       if (range && usesReportSelection(range, root)) {
         ++generation;
         setLocating(undefined);
@@ -237,18 +251,17 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
       }
       setHost(root.matches("dialog,[role=dialog]") ? root : document.body);
-      const topic = workbench && route?.startsWith("/topics/");
-      const topicRange = topic ? range?.cloneRange() ?? document.createRange() : undefined;
-      if (topicRange && graphic) topicRange.selectNode(graphic);
+      const cardRange = workbench ? range?.cloneRange() ?? document.createRange() : undefined;
+      if (cardRange && graphic) cardRange.selectNode(graphic);
       setNotice("");
-      setLocating(topicRange);
+      setLocating(cardRange);
       let fallback: Candidate | undefined;
       try {
         const { version, doc } = await published(root);
         if (controller.signal.aborted || generation !== serial) return;
         const source = { kind: "page" as const, id: doc.page, version };
         const blocks = projection(doc);
-        if(workbench && route?.startsWith("/topics/") && root instanceof HTMLElement)
+        if (reader && route && root instanceof HTMLElement && !root.querySelector('[data-report-pointer]'))
           setNotePage({source,doc,container:root,route,owner});
         const heading = doc.blocks.findIndex((b) => b.text.trim() === doc.title);
         if (heading >= 0) {
@@ -258,7 +271,7 @@ export function PageContentFeedback() {
             anchor: encodePublicAnchor(pointer(heading), 0, Array.from(title).length),
           };
           fallback = {
-            feedbackOnly: true, topicRange,
+            feedbackOnly: true, cardRange,
             selection: resolvePublicSelection(source, blocks, target, title),
             blocks, container: root as HTMLElement,
             context: "整页反馈 · " + doc.title,
@@ -267,7 +280,7 @@ export function PageContentFeedback() {
         if (rendered.slice(first.index, last.index + 1).some((b) => b.element.checkVisibility?.() === false))
           throw Error("选区中有隐藏段落，请展开后重新选取。");
         const start = matchPageRange(rendered, first.index, last.index, doc.blocks);
-        if (start < 0) throw Error(topic ? "这段内容暂时无法定位，请重新选取正文。" : "当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
+        if (start < 0) throw Error(workbench ? "这段内容暂时无法定位，请重新选取正文。" : "当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
         const end = start + last.index - first.index,
           block = doc.blocks[start];
         for (let i = first.index; i <= last.index; i++) {
@@ -292,7 +305,7 @@ export function PageContentFeedback() {
         setLocating(undefined);
         setCandidate({
           selection, blocks, container: root as HTMLElement,
-          feedbackOnly: Boolean(graphic), topicRange,
+          feedbackOnly: Boolean(graphic), cardRange,
           context: block.context,
           media: graphic ? block.media : undefined,
           imageUrl: graphic ? block.imageUrl : undefined,
@@ -301,7 +314,7 @@ export function PageContentFeedback() {
         if (!controller.signal.aborted && generation === serial) {
           setCandidate(undefined);
           setPageChoice(fallback);
-          if (topicRange) completedRange = rangeId;
+          if (cardRange) completedRange = rangeId;
           setNotice(e instanceof Error ? e.message : "原文暂不可用。");
         }
       }
@@ -414,7 +427,7 @@ export function PageContentFeedback() {
       document.removeEventListener("click", click, true);
       document.removeEventListener("keydown", keyboard, true);
     };
-  }, [route, owner, location.key, state?.onClearMemory]);
+  }, [reader, route, owner, location.key, state?.onClearMemory]);
   const notes=notePage?.route===route && notePage.owner===owner ? <PublicPageNotes key={route} document={notePage} selection={noteSelection} onSelectionHandled={()=>setNoteSelection(null)}/> : null;
   if (!host) return notes;
   const selected = candidate ?? pageChoice;
@@ -425,16 +438,16 @@ export function PageContentFeedback() {
       onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
       onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
     {createPortal(<PublicContentSelection
-    onAddNote={workbench && route?.startsWith("/topics/") && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
+    onAddNote={reader && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
     source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,
-      topicRange: candidate?.topicRange,
+      range: candidate?.cardRange,
       context: candidate?.context, media: candidate?.media, imageUrl: candidate?.imageUrl,
-      allowAI: Boolean(route?.startsWith("/topics/") && !candidate?.feedbackOnly),
+      feedbackOnly: !reader || candidate?.feedbackOnly,
       onMessage: setNotice,
       onDismiss: () => { cancelCapture.current(); setCandidate(undefined); setNotice(""); setPageChoice(undefined); },
-      additionalActions: !(workbench && route?.startsWith("/topics/")) && !candidate && pageChoice ? <button type="button" onClick={() => {
+      additionalActions: !workbench && !candidate && pageChoice ? <button type="button" onClick={() => {
         setCandidate(pageChoice); setPageChoice(undefined); setNotice("");
       }}>改为反馈整页（引用页面标题）</button> : undefined,
     }}
