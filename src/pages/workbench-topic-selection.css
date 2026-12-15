@@ -1,0 +1,66 @@
+::highlight(topic-quote) { background: color-mix(in srgb, var(--brand-primary) 23%, transparent); }
+.topic-quote {
+  position: fixed;
+  z-index: 125;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  font: 500 14px/1.5 var(--font-sans);
+}
+.topic-quote[data-expanded=true] { width: 400px; }
+.topic-quote-bar, .topic-evaluation [role=group], .topic-evaluation footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+}
+.topic-quote-bar { padding: 5px; gap: 2px; }
+.topic-quote-bar > span { padding-inline: 10px; color: var(--ink-secondary); }
+.topic-quote button {
+  display: inline-flex; gap: 5px; align-items: center; justify-content: center;
+  font: inherit; color: inherit; background: transparent; padding: 6px 10px; min-height: 36px;
+  border: 1px solid transparent; border-radius: 9px; cursor: pointer;
+}
+.topic-quote button:hover:enabled { background: var(--brand-soft-hover); }
+.topic-quote button:disabled { opacity: .55; cursor: default; }
+.topic-quote :focus-visible { outline: 2px solid var(--brand-primary); outline-offset: -2px; }
+.topic-quote-bar button:last-child { margin-left: auto; color: var(--ink-secondary); }
+.topic-quote-bar button:first-child, .topic-quote button[aria-expanded=true],
+.topic-evaluation button[aria-pressed=true] {
+  color: var(--brand-primary);
+  background: color-mix(in srgb, var(--brand-primary) 10%, var(--bg-surface));
+}
+.topic-quote-editor { padding: 12px; border-top: 1px solid var(--border-default); }
+.topic-quote-editor blockquote {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere; margin: 0 0 12px; color: var(--ink-secondary); font-size: 13px;
+  border-left: 3px solid var(--brand-primary); padding: 0 10px; background: var(--bg-subtle);
+}
+.topic-quote p { margin: 6px; font-size: 13px; }
+.topic-quote p[role=alert] { color: var(--danger, #bc4841); }
+.topic-evaluation fieldset { display: grid; min-width: 0; gap: 10px; margin: 0; padding: 0; border: 0; }
+.topic-evaluation legend { padding: 0 0 6px; font-size: 13px; }
+.topic-evaluation [role=group] button { font-size: 13px; padding: 5px 8px; min-height: 32px; border-color: var(--border-default); border-radius: 20px; }
+.topic-evaluation [role=group] button[aria-pressed=true] { border-color: var(--brand-primary); font-weight: 600; }
+.topic-evaluation textarea {
+  box-sizing: border-box; width: 100%; min-height: 76px; resize: vertical;
+  font: inherit; color: inherit; background: var(--bg-subtle); padding: 10px 12px;
+  border: 1px solid var(--border-default); border-radius: 9px;
+}
+.topic-evaluation footer { justify-content: space-between; font-size: 12px; color: var(--ink-secondary); }
+.topic-evaluation button[type=submit], .topic-evaluation button[type=submit]:hover:enabled {
+  background: var(--brand-primary); color: var(--ink-inverse); padding-inline: 14px; font-size: 14px;
+}
+@media (max-width: 600px), (pointer: coarse) {
+  .topic-quote-bar { justify-content: space-between; }
+  .topic-quote-bar button { flex: auto; padding: 5px; }
+  .topic-quote button, .topic-evaluation [role=group] button { min-width: 44px; min-height: 44px; }
+  .topic-evaluation textarea { font-size: 16px; }
+}
+@media (max-width: 365px) {
+  .topic-quote-bar button { flex-direction: column; gap: 2px; font-size: 12px; }
+}

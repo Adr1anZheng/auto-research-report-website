@@ -365,3 +365,18 @@
 .wb-agent-workspace .wb-agent-paragraph-citations { list-style: none; padding: 0; margin: .3rem 0 0; }
 .wb-agent-workspace .wb-agent-paragraph-citations li { display: inline-flex; }
 .wb-agent-workspace .wb-agent-citation-unavailable { font-size: .75rem; color: var(--text-muted, #62756c); }
+
+/* Keep reader tabs below the open assistant, without raising the idle launcher. */
+.wb-selection-assistant:has(.wb-selection-assistant-panel) { z-index: 124; }
+.wb-agent-composer .wb-topic-question blockquote {
+  margin: .35rem 0; padding: 0 .6rem; color: var(--ink-secondary); line-height: 1.5;
+  border-left: 3px solid var(--brand-primary); background: var(--bg-subtle); font-size: 13px;
+  overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.wb-agent-composer .wb-topic-question [role=group] { display: flex; gap: .35rem; flex-wrap: wrap; }
+.wb-agent-composer .wb-topic-question button {
+  min-height: 32px; border: 1px solid var(--border-default); border-radius: 20px; font-size: 13px;
+  background: var(--bg-surface); padding: 4px 10px; color: var(--brand-primary); cursor: pointer;
+}
+.wb-agent-composer .wb-topic-question button:hover { background: var(--brand-soft-hover); }
+@media (pointer: coarse) { .wb-agent-composer .wb-topic-question button { min-height: 44px; } }

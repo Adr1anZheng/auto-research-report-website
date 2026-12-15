@@ -2,7 +2,7 @@ import LocalFileContentSelection, { type LocalContentSelectionProps } from "./Lo
 import { ChevronUp } from "lucide-react";
 import PublicNotesMarks from "./PublicNotesMarks";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { usesReportSelection } from "./public-page-dom";
 import { revealPublicSelection } from "./public-selection-range";
 export { revealPublicSelection } from "./public-selection-range";
@@ -12,6 +12,7 @@ import { workbenchLoginEntry } from "./workbench-api";
 import { capturePublicSelection, publicSelectionPath, resolvePublicSelection, sourceIdentity,
   type PublicProjection, type PublicSelection, type PublicSource, type PublicTarget } from "./public-content-source";
 import "./public-content-selection.css";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import PublicSelectionAIAction from "./PublicSelectionAIAction";
 
 /** A source adapter may supply verified coordinates; presentation stays in this component. */
@@ -23,6 +24,7 @@ export interface ExternalPublicSelection {
   media?: string;
   imageUrl?: string;
   allowAI?: boolean;
+  topicRange?: Range;
   onDismiss: () => void;
   onMessage: (message: string) => void;
   additionalActions?: ReactNode;
@@ -40,6 +42,8 @@ export interface PublicContentSelectionProps {
 function PublicSourceSelection({ source, blocks, children, onSelectionChange, external, onAddNote, onOpenNotes }: PublicContentSelectionProps) {
   const identity = sourceIdentity(source);
   const [query] = useSearchParams();
+  const { pathname } = useLocation();
+  const [textRange, setTextRange] = useState<Range>();
   const anchor = query.get("selection");
   const root = useRef<HTMLDivElement>(null);
   const state = useWorkbenchSession();
@@ -65,7 +69,10 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   const enabled = workbenchEnabled || previewOnly || Boolean(external && workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN));
   const currentSelection = external ? external.selection : selected;
   const active = currentSelection?.target.dailyReportId === identity ? currentSelection : null;
-  const toolsOpen = enabled && Boolean(active || message);
+  const topicRange = workbenchEnabled && pathname.startsWith("/topics/") && active
+    ? external ? external.topicRange : source.kind === "topic" ? textRange : undefined
+    : undefined;
+  const toolsOpen = !topicRange && enabled && Boolean(active || message);
   const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
   const toolsContent = toolsOpen ? { selection: active, message } : fadingContent;
   useEffect(() => {
@@ -99,7 +106,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   // A passive reset can otherwise undo the first click after snapshot verification.
   useLayoutEffect(() => {
     const clear = () => {
-      generation.current++; setSelected(null); setLocalMessage("");
+      generation.current++; setSelected(null); setTextRange(undefined); setLocalMessage("");
       setFadingContent(null);
       setCompactExpanded(false);
       callbacks.current.onSelectionChange?.(null);
@@ -123,6 +130,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
 
   function dismiss() {
     external?.onDismiss();
+    setTextRange(undefined);
     generation.current++; setSelected(null); setMessage("");
     setCompactExpanded(false);
     callbacks.current.onSelectionChange?.(null);
@@ -143,6 +151,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     }
     try {
       const next = capturePublicSelection(root.current, source, blocks);
+      setTextRange(next && native?.rangeCount ? native.getRangeAt(0).cloneRange() : undefined);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
       const selection = window.getSelection();
       const hint = source.surface === "analysis"
@@ -210,6 +219,10 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
     <div className="public-selection-body">{children}{workbenchEnabled && onOpenNotes && <PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} />}</div>
+    {topicRange && active && <WorkbenchTopicSelection
+      key={JSON.stringify([identity, active.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
+      range={topicRange} selection={active} message={message} onDismiss={dismiss}
+      onCopy={() => void copy(active.target)} onNote={onAddNote && (() => onAddNote(active))} />}
     {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
       style={railWidth === null ? undefined : { width: railWidth, ...(external ? {left: railLeft} : {}) }}>

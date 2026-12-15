@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { AgentSelectionProvider } from "./AgentSelectionContext";
@@ -32,8 +32,12 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
     {text: "示例专题", context: "示例专题"}, {text: "甲😀乙", context: "示例专题"},
   ]};
   const raw = JSON.stringify(doc), version = createHash("sha256").update(raw).digest("hex");
-  const fetcher = vi.fn(async (url: string) => url.endsWith("index.json")
-    ? Response.json({"/topics/sample": version}) : new Response(raw));
+  let ready!: () => void;
+  const wait = new Promise<void>(resolve => { ready = resolve; });
+  const fetcher = vi.fn(async (url: string) => {
+    await wait;
+    return url.endsWith("index.json") ? Response.json({"/topics/sample": version}) : new Response(raw);
+  });
   vi.stubGlobal("fetch", fetcher);
   const openSelection = vi.fn();
   render(<MemoryRouter initialEntries={["/topics/sample"]}><AgentSelectionProvider value={{openSelection}}>
@@ -43,22 +47,24 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   const range = document.createRange(); range.setStart(paragraph.firstChild!, 1); range.setEnd(paragraph.firstChild!, 3);
   window.getSelection()?.addRange(range);
   fireEvent.pointerUp(paragraph);
-  fireEvent.click(await screen.findByRole("button", {name: "展开选文面板"}));
-  const panel = screen.getByRole("complementary", {name: "原文选取"});
-  await waitFor(() => expect(within(panel).getByRole("button", {name: "放入AI助手"})).toBeTruthy());
+  expect(screen.getByText("正在核对选文…")).toBeTruthy();
+  expect(screen.queryByRole("button", {name: "问 AI"})).toBeNull();
+  ready();
+  await screen.findByRole("button", {name: "问 AI"});
+  const panel = screen.getByRole("complementary", {name: "专题选文"});
   // Native pointerup and the delayed selectionchange may describe the same range.
   // Reprocessing it must not collapse the shared panel or reset its actions.
   fireEvent.pointerUp(paragraph);
   await new Promise(resolve => setTimeout(resolve, 200));
-  expect(screen.getByRole("button", {name: "展开选文面板"}).getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("complementary", {name: "专题选文"})).toBe(panel);
   expect(openSelection).not.toHaveBeenCalled();
-  fireEvent.click(within(panel).getByRole("button", {name: "放入AI助手"}));
+  fireEvent.click(within(panel).getByRole("button", {name: "问 AI"}));
   expect(openSelection).toHaveBeenCalledWith({id: expect.any(String), kind: "public_selection", label: "专题选文",
     dailyReportId: `page:topics-sample@${version}`, anchor: "pub-sel:v1?ptr=%2Fblocks%2F1&s=1&e=2"}, "😀");
   expect(fetcher.mock.calls.every(([url]) => !url.includes("/api/"))).toBe(true);
   expect(screen.queryByRole("button", {name: "选文反馈"})).toBeNull();
   expect(document.querySelector(".page-feedback-tools")).toBeNull();
-  expect(screen.getByRole("button", {name: "展开选文面板"}).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("complementary", {name: "专题选文"})).toBeNull();
 });
 
 
@@ -73,8 +79,7 @@ it("keeps the marked reader as the sole owner and does not fetch page snapshots"
   </main><PageContentFeedback/></MemoryRouter>);
   const paragraph=screen.getByText(text), range=document.createRange();
   range.selectNodeContents(paragraph);window.getSelection()?.addRange(range);fireEvent.pointerUp(paragraph);
-  fireEvent.click(await screen.findByRole("button",{name:"展开选文面板"}));
-  expect(screen.getAllByRole("complementary",{name:"原文选取"})).toHaveLength(1);
+  expect(await screen.findAllByRole("complementary",{name:"专题选文"})).toHaveLength(1);
   expect(selected).toHaveBeenLastCalledWith(expect.objectContaining({highlightText:text}));
   expect(fetcher).not.toHaveBeenCalled();
 });

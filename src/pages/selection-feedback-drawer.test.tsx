@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, act, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import { SelectionFeedback } from "./SelectionFeedback";
 import * as sessionModule from "./WorkbenchSession";
 import { WorkbenchApi } from "./workbench-api";
@@ -91,4 +92,31 @@ it("uses one feedback side tab when an external image editor takes over",async (
   expect(document.querySelectorAll('.selection-feedback-tab')).toHaveLength(1);
   view.rerender(<View external={false}/>);
   expect(screen.getByRole("button",{name:"打开反馈面板"})).toBeTruthy();
+});
+
+it("keeps a topic draft across collapse and submits only the verified target with a valid reason", async () => {
+  const { api } = session();
+  const save = vi.spyOn(api, "feedback").mockResolvedValue({ revision: 1, id: "12345678-1234-1234-1234-123456789abc" });
+  const range = document.createRange();
+  range.selectNodeContents(document.body);
+  const dismiss = vi.fn();
+  render(<MemoryRouter><WorkbenchTopicSelection selection={selection} range={range} message=""
+    onCopy={vi.fn()} onDismiss={dismiss} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", {name: "反馈"}));
+  const field = await screen.findByLabelText("补充说明");
+  const submit = screen.getByRole("button", {name: "提交反馈"}) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", {name: "其他"}));
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(field, {target: {value: "请解释边界条件"}});
+  fireEvent.keyDown(field, {key: "Enter", ctrlKey: true, isComposing: true});
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, {key: "Escape"});
+  expect(dismiss).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", {name: "反馈"}));
+  expect((field as HTMLTextAreaElement).value).toBe("请解释边界条件");
+  fireEvent.click(submit);
+  expect(save).toHaveBeenCalledWith("items", "POST", {target: selection.target, highlightText: selection.highlightText,
+    rating: "problem", reason: "other", note: "请解释边界条件"}, expect.any(String));
+  await screen.findByText("已收到反馈。");
 });

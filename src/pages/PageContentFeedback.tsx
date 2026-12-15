@@ -11,6 +11,7 @@ import {
   sourceIdentity,
   type PublicSelection,
 } from "./public-content-source";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import PublicContentSelection from "./PublicContentSelection";
 import {
   byteHash,
@@ -122,7 +123,7 @@ function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: bool
 
 const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(64)};
 const emptyBlocks = new Map<string, string>();
-type Candidate = { selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
+type Candidate = { topicRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
   const location = useLocation();
   const route = publicPageRoute(location.pathname + location.search);
@@ -131,12 +132,14 @@ export function PageContentFeedback() {
   const cancelCapture = useRef(() => {});
   const [notePage,setNotePage]=useState<(PageNotesDocument & {route:string;owner?:string})>();
   const [noteSelection,setNoteSelection]=useState<PublicSelection|null>(null);
+  const [locating, setLocating] = useState<Range>();
   const [candidate, setCandidate] = useState<Candidate>();
   const [notice, setNotice] = useState("");
   const [host, setHost] = useState<Element>();
   const [pageChoice, setPageChoice] = useState<Candidate>();
   useEffect(() => {
     setCandidate(undefined);
+    setLocating(undefined);
     setNotePage(undefined); setNoteSelection(null);
     setNotice("");
     setHost(undefined);
@@ -199,10 +202,12 @@ export function PageContentFeedback() {
         return;
       if (range && usesReportSelection(range, root)) {
         ++generation;
+        setLocating(undefined);
         setCandidate(undefined);
         setNotice("");
         return;
       }
+      setLocating(undefined);
       const serial = ++generation;
       const rendered = pageBlocks(root);
       const imageIndex = graphic ? rendered.findIndex((b) => b.graphic === graphic) : -1;
@@ -230,6 +235,8 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
       }
       setHost(root.matches("dialog,[role=dialog]") ? root : document.body);
+      const topicRange = workbench && route?.startsWith("/topics/") && range ? range.cloneRange() : undefined;
+      setLocating(topicRange);
       let fallback: Candidate | undefined;
       try {
         const { version, doc } = await published(root);
@@ -278,6 +285,7 @@ export function PageContentFeedback() {
         completedRange = rangeId;
         setCandidate({
           selection, blocks, container: root as HTMLElement,
+          topicRange: !graphic ? topicRange : undefined,
           context: block.context,
           media: graphic ? block.media : undefined,
           imageUrl: graphic ? block.imageUrl : undefined,
@@ -288,6 +296,8 @@ export function PageContentFeedback() {
           setPageChoice(fallback);
           setNotice(e instanceof Error ? e.message : "原文暂不可用。");
         }
+      } finally {
+        if (!controller.signal.aborted && generation === serial) setLocating(undefined);
       }
     }
     function finish(event: Event) {
@@ -318,6 +328,7 @@ export function PageContentFeedback() {
         return;
       }
       ++generation;
+      setLocating(undefined);
     }
     function click(e: MouseEvent) {
       if (draggedButton && e.target instanceof Node && draggedButton.contains(e.target)) {
@@ -330,7 +341,10 @@ export function PageContentFeedback() {
     function down(event: Event) {
       draggedButton = null;
       pointerStart = event instanceof MouseEvent ? {x: event.clientX, y: event.clientY} : undefined;
-      if (event.target instanceof Element && !event.target.closest("[data-selection-ignore=true]")) ++generation;
+      if (event.target instanceof Element && !event.target.closest("[data-selection-ignore=true]")) {
+        ++generation;
+        setLocating(undefined);
+      }
     }
     function focusImages() {
       const root = publicPageRoot();
@@ -371,6 +385,7 @@ export function PageContentFeedback() {
     const unregister = state?.onClearMemory?.(() => {
       ++generation;
       setCandidate(undefined);
+      setLocating(undefined);
       setNoteSelection(null);
       setPageChoice(undefined);
       setNotice("");
@@ -399,11 +414,15 @@ export function PageContentFeedback() {
   const selected = candidate ?? pageChoice;
   const container = selected?.container ?? publicPageRoot();
   if (!(container instanceof HTMLElement)) return notes;
-  return <>{notes}{createPortal(<PublicContentSelection
+  return <>{notes}
+    {locating && <WorkbenchTopicSelection range={locating} selection={null} message=""
+      onDismiss={() => { cancelCapture.current(); setLocating(undefined); }} onCopy={() => {}} />}
+    {createPortal(<PublicContentSelection
     onAddNote={workbench && route?.startsWith("/topics/") && candidate && !candidate.media && !candidate.imageUrl && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
     source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,
+      topicRange: candidate?.topicRange,
       context: candidate?.context, media: candidate?.media, imageUrl: candidate?.imageUrl,
       allowAI: Boolean(route?.startsWith("/topics/") && !candidate?.media && !candidate?.imageUrl),
       onMessage: setNotice,
