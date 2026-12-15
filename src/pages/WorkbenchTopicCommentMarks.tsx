@@ -5,7 +5,6 @@ import { sourceIdentity, resolvePublicSelection, type PublicSource, type PublicP
 import { textNodesRange, type NoteMarkSegment } from "./public-selection-range";
 import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import { useTopicThreads } from "./WorkbenchTopicCommentForm";
-
 import type { PublicNoteView } from "./public-notes-model";
 
 type Props = {
@@ -52,7 +51,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       if (records.some(({ target }) => !layer.current?.contains(target) &&
         !(target instanceof Element ? target : target.parentElement)?.closest('[data-selection-ignore="true"]'))) schedule();
     });
-    mutations.observe(container, { childList: true, subtree: true, characterData: true });
+    mutations.observe(container, { childList: true, subtree: true, characterData: true, attributeFilter: ["hidden"] });
     document.addEventListener('toggle', schedule, true);
     window.addEventListener("resize", schedule);
     container.addEventListener("scroll", schedule, true);
@@ -96,9 +95,10 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         const maxLeft = Math.min(window.innerWidth - 4, base.right) - base.left - width;
         const end = Math.min(line.right - base.left - 2, maxLeft);
         let left = Math.max(0, end);
+        const gap = badges.reduce((size, b) => Math.max(size, b.width + 2), Math.max(20, width + 2));
         for (let step = 1; step <= badges.length * 2; step++) {
           if (!badges.some(b => Math.abs(b.top - top) < 16 && left < b.left + b.width + 2 && left + width + 2 > b.left)) break;
-          const offset = Math.ceil(step / 2) * 20;
+          const offset = Math.ceil(step / 2) * gap;
           const next = end + (step % 2 ? offset : -offset);
           if (next >= 0 && next <= maxLeft) left = next;
         }

@@ -123,7 +123,7 @@ function boundary(blocks: RenderedBlock[], node: Node, offset: number, end: bool
 
 const emptySource = {kind: "page" as const, id: "pending", version: "0".repeat(64)};
 const emptyBlocks = new Map<string, string>();
-type Candidate = { topicRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
+type Candidate = { feedbackOnly?: boolean; topicRange?: Range; selection: PublicSelection; blocks: Map<string, string>; container: HTMLElement; context: string; media?: string; imageUrl?: string };
 export function PageContentFeedback() {
   const location = useLocation();
   const route = publicPageRoute(location.pathname + location.search);
@@ -235,7 +235,10 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
       }
       setHost(root.matches("dialog,[role=dialog]") ? root : document.body);
-      const topicRange = workbench && route?.startsWith("/topics/") && range ? range.cloneRange() : undefined;
+      const topic = workbench && route?.startsWith("/topics/");
+      const topicRange = topic ? range?.cloneRange() ?? document.createRange() : undefined;
+      if (topicRange && graphic) topicRange.selectNode(graphic);
+      setNotice("");
       setLocating(topicRange);
       let fallback: Candidate | undefined;
       try {
@@ -253,6 +256,7 @@ export function PageContentFeedback() {
             anchor: encodePublicAnchor(pointer(heading), 0, Array.from(title).length),
           };
           fallback = {
+            feedbackOnly: true, topicRange,
             selection: resolvePublicSelection(source, blocks, target, title),
             blocks, container: root as HTMLElement,
             context: "整页反馈 · " + doc.title,
@@ -261,7 +265,7 @@ export function PageContentFeedback() {
         if (rendered.slice(first.index, last.index + 1).some((b) => b.element.checkVisibility?.() === false))
           throw Error("选区中有隐藏段落，请展开后重新选取。");
         const start = matchPageRange(rendered, first.index, last.index, doc.blocks);
-        if (start < 0) throw Error("当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
+        if (start < 0) throw Error(topic ? "这段内容暂时无法定位，请重新选取正文。" : "当前选区与已发布原文不一致，请刷新或缩短选区后重试。");
         const end = start + last.index - first.index,
           block = doc.blocks[start];
         for (let i = first.index; i <= last.index; i++) {
@@ -283,9 +287,10 @@ export function PageContentFeedback() {
         setPageChoice(undefined);
         setNotice("");
         completedRange = rangeId;
+        setLocating(undefined);
         setCandidate({
           selection, blocks, container: root as HTMLElement,
-          topicRange: !graphic ? topicRange : undefined,
+          feedbackOnly: Boolean(graphic), topicRange,
           context: block.context,
           media: graphic ? block.media : undefined,
           imageUrl: graphic ? block.imageUrl : undefined,
@@ -294,10 +299,9 @@ export function PageContentFeedback() {
         if (!controller.signal.aborted && generation === serial) {
           setCandidate(undefined);
           setPageChoice(fallback);
+          if (topicRange) completedRange = rangeId;
           setNotice(e instanceof Error ? e.message : "原文暂不可用。");
         }
-      } finally {
-        if (!controller.signal.aborted && generation === serial) setLocating(undefined);
       }
     }
     function finish(event: Event) {
@@ -415,19 +419,20 @@ export function PageContentFeedback() {
   const container = selected?.container ?? publicPageRoot();
   if (!(container instanceof HTMLElement)) return notes;
   return <>{notes}
-    {locating && <WorkbenchTopicSelection range={locating} selection={null} message=""
-      onDismiss={() => { cancelCapture.current(); setLocating(undefined); }} onCopy={() => {}} />}
+    {locating && <WorkbenchTopicSelection range={locating} selection={null} message={notice}
+      onPageFeedback={pageChoice ? () => { setLocating(undefined); setCandidate(pageChoice); setPageChoice(undefined); setNotice(""); } : undefined}
+      onDismiss={() => { cancelCapture.current(); setLocating(undefined); setNotice(""); setPageChoice(undefined); }} onCopy={() => {}} />}
     {createPortal(<PublicContentSelection
-    onAddNote={workbench && route?.startsWith("/topics/") && candidate && !candidate.media && !candidate.imageUrl && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
+    onAddNote={workbench && route?.startsWith("/topics/") && candidate && !candidate.feedbackOnly && !container.querySelector('[data-report-pointer]') ? setNoteSelection : undefined}
     source={selected?.selection.source ?? (notePage?.route===route && notePage.owner===owner ? notePage.source : emptySource)}
     blocks={selected?.blocks ?? emptyBlocks}
     external={{container, selection: candidate?.selection ?? null, message: notice,
       topicRange: candidate?.topicRange,
       context: candidate?.context, media: candidate?.media, imageUrl: candidate?.imageUrl,
-      allowAI: Boolean(route?.startsWith("/topics/") && !candidate?.media && !candidate?.imageUrl),
+      allowAI: Boolean(route?.startsWith("/topics/") && !candidate?.feedbackOnly),
       onMessage: setNotice,
       onDismiss: () => { cancelCapture.current(); setCandidate(undefined); setNotice(""); setPageChoice(undefined); },
-      additionalActions: !candidate && pageChoice ? <button type="button" onClick={() => {
+      additionalActions: !(workbench && route?.startsWith("/topics/")) && !candidate && pageChoice ? <button type="button" onClick={() => {
         setCandidate(pageChoice); setPageChoice(undefined); setNotice("");
       }}>改为反馈整页（引用页面标题）</button> : undefined,
     }}

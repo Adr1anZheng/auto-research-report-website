@@ -193,7 +193,7 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
     const mutations=new MutationObserver(records=>{
       if(records.some(record=>!(record.target instanceof Element ? record.target : record.target.parentElement)?.closest('[data-selection-ignore="true"]'))) compute();
     });
-    if(container) mutations.observe(container,{childList:true,subtree:true,characterData:true});
+    if(container) mutations.observe(container,{childList:true,subtree:true,characterData:true,attributeFilter:["hidden"]});
     return () => {
       window.removeEventListener("resize", onResize);
       document.removeEventListener("toggle", onResize, true);

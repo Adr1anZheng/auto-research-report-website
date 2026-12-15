@@ -24,6 +24,9 @@ interface Props {
   canNote?: boolean;
   threadOnly?: boolean;
   notes?: PublicNoteView[];
+  onPageFeedback?: () => void;
+  feedbackOnly?: boolean;
+  context?: string;
 }
 
 type Mode = "ask" | "comment" | "feedback" | "note";
@@ -104,15 +107,17 @@ function QuoteNote({ selection, api, visible, existing }: {
 
 // Render outside the article so buttons never change the projection used by
 // feedback, notes or copied links. Stay inside the top layer for modal readers.
-export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes }: Props) {
+export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes, onPageFeedback, feedbackOnly, context }: Props) {
   const panel = useRef<HTMLElement>(null);
+  const revealed = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const [editor, setEditor] = useState<Mode | undefined>(threadOnly ? "comment" : undefined);
   const [noteOpened, setNoteOpened] = useState(false);
   const [feedbackOpened, setFeedbackOpened] = useState(false);
   const [question, setQuestion] = useState("");
   const questionField = useRef<HTMLTextAreaElement>(null);
-  const assistant = useAgentSelection();
+  const bridge = useAgentSelection();
+  const assistant = feedbackOnly ? null : bridge;
   const [noteId, setNoteId] = useState(notes?.[0]?.externalNoteId);
   const existing = notes?.find(note => note.externalNoteId === noteId) ?? notes?.[0];
   const open = !!editor || !!existing;
@@ -158,7 +163,16 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       node.style.top = y + "px";
     }
     place();
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
+    // Keep the last line of the saved selection above the mobile editor as it loads.
+    const revealNote = () => {
+      place();
+      if (!existing || revealed.current || !node.querySelector(".tiptap") || host !== document.body ||
+          !((viewport?.width ?? window.innerWidth) <= 600 || window.matchMedia?.("(pointer: coarse)").matches)) return;
+      revealed.current = true;
+      const overlap = range.getBoundingClientRect().bottom + 12 - node.getBoundingClientRect().top;
+      if (overlap > 0) window.scrollBy({ top: overlap, behavior: "instant" });
+    };
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(revealNote);
     observer?.observe(node);
     window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
@@ -171,7 +185,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       viewport?.removeEventListener("resize", place);
       viewport?.removeEventListener("scroll", place);
     };
-  }, [range, host, open]);
+  }, [range, host, open, existing]);
 
   useLayoutEffect(() => {
     if (typeof Highlight === "undefined" || !CSS.highlights) return;
@@ -244,19 +258,23 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       {selection ? <>
         {assistant && <button type="button" aria-pressed={editor === "ask"} onClick={e => switchTo("ask", e.currentTarget)}>
           <Sparkles size={16} aria-hidden />问 AI</button>}
-        <button type="button" aria-pressed={editor === "comment"} onClick={e => switchTo("comment", e.currentTarget)}>
-          <MessageSquareText size={16} aria-hidden />添加评论</button>
+        {!feedbackOnly && <button type="button" aria-pressed={editor === "comment"} onClick={e => switchTo("comment", e.currentTarget)}>
+          <MessageSquareText size={16} aria-hidden />添加评论</button>}
         <button type="button" aria-pressed={editor === "feedback"} onClick={e => switchTo("feedback", e.currentTarget)}>
           <Flag size={16} aria-hidden />反馈问题</button>
         {canNote && <button type="button" aria-pressed={editor === "note"} onClick={e => switchTo("note", e.currentTarget)}>
           <NotebookPen size={16} aria-hidden />记笔记</button>}
         <button type="button" className="quote-copy" aria-label="复制选文链接" title="复制选文链接" onClick={onCopy}>
           <Link2 size={16} aria-hidden /></button>
-      </> : <span role="status">正在核对选文…</span>}
+      </> : <>
+        <span role="status">{message || "正在核对选文…"}</span>
+        {message && onPageFeedback && <button type="button" onClick={onPageFeedback}>反馈整页</button>}
+      </>}
       {open ? <button type="button" onClick={collapse}>收起</button>
         : <button type="button" aria-label="清除选文" onClick={onDismiss}><X size={16} aria-hidden /></button>}
     </div>}
-    {message && <p role="status">{message}</p>}
+    {selection && message && <p role="status">{message}</p>}
+    {feedbackOnly && context && <p>{context}</p>}
     {selection && <div className="topic-quote-editor" hidden={!open}>
       <div hidden={editor !== "comment"}>
         <TopicCommentForm selection={selection} visible={editor === "comment"} />

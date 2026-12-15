@@ -69,10 +69,10 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   const enabled = workbenchEnabled || previewOnly || Boolean(external && workbenchLoginEntry(import.meta.env.VITE_WORKBENCH_ORIGIN));
   const currentSelection = external ? external.selection : selected;
   const active = currentSelection?.target.dailyReportId === identity ? currentSelection : null;
-  const topicRange = workbenchEnabled && pathname.startsWith("/topics/") && active
-    ? external ? external.topicRange : source.kind === "topic" ? textRange : undefined
-    : undefined;
-  const toolsOpen = !topicRange && enabled && Boolean(active || message);
+  const topic = workbenchEnabled && (pathname.startsWith("/topics/") ||
+    (pathname.startsWith("/feedback-source/") && source.id.startsWith("topics-")));
+  const topicRange = topic ? external ? external.topicRange : textRange : undefined;
+  const toolsOpen = !topic && enabled && Boolean(active || message);
   const panelOpen = toolsOpen && (railWidth !== null || compactExpanded);
   const toolsContent = toolsOpen ? { selection: active, message } : fadingContent;
   useEffect(() => {
@@ -80,7 +80,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   }, [compactExpanded, railWidth, toolsOpen]);
   // Measure existing whitespace; the toolbar must never take width from the report.
   useEffect(() => {
-    if (!enabled || !root.current) return;
+    if (topic || !enabled || !root.current) return;
     const container = external?.container ?? root.current;
     const measure = () => {
       const rect = container.getBoundingClientRect();
@@ -95,7 +95,7 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     window.addEventListener("resize", measure);
     window.addEventListener("scroll", measure, true);
     return () => { observer?.disconnect(); window.removeEventListener("resize", measure); window.removeEventListener("scroll", measure, true); };
-  }, [enabled, identity, external?.container]);
+  }, [topic, enabled, identity, external?.container]);
   // Retain the last frame while fading out; version/session resets clear it immediately.
   useEffect(() => {
     if (toolsOpen) { setFadingContent({ selection: active, message }); return; }
@@ -121,6 +121,8 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
       try {
         const restored = resolvePublicSelection(source, blocks, { dailyReportId: identity, anchor });
         if (!root.current || !revealPublicSelection(root.current, restored, blocks)) throw new Error("原文暂不可见，请清除筛选或展开正文后重试");
+        const native = window.getSelection();
+        if (native?.rangeCount) setTextRange(native.getRangeAt(0).cloneRange());
         setSelected(restored); setMessage("已定位到该版本的原文");
         callbacks.current.onSelectionChange?.(restored);
       } catch (error) { setMessage(error instanceof Error ? error.message : "无法定位原文"); }
@@ -149,9 +151,9 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
     if(document.documentElement.hasAttribute("data-page-feedback-enabled") && native?.rangeCount && !native.isCollapsed && !usesReportSelection(native.getRangeAt(0),root.current)) {
       setSelected(null); setMessage(""); callbacks.current.onSelectionChange?.(null); return;
     }
+    setTextRange(native?.rangeCount && !native.isCollapsed ? native.getRangeAt(0).cloneRange() : undefined);
     try {
       const next = capturePublicSelection(root.current, source, blocks);
-      setTextRange(next && native?.rangeCount ? native.getRangeAt(0).cloneRange() : undefined);
       setSelected(next); callbacks.current.onSelectionChange?.(next);
       const selection = window.getSelection();
       const hint = source.surface === "analysis"
@@ -219,11 +221,13 @@ function PublicSourceSelection({ source, blocks, children, onSelectionChange, ex
   }}>
     {!enabled && mirrorHref && <p data-selection-ignore="true"><a href={mirrorHref}>去工作台选取原文</a></p>}
     <div className="public-selection-body">{children}{workbenchEnabled && onOpenNotes && <PublicNotesMarks source={source} blocks={blocks} onOpenNotes={onOpenNotes} />}</div>
-    {topicRange && active && <WorkbenchTopicSelection
-      key={JSON.stringify([identity, active.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
+    {topicRange && (active || message) && <WorkbenchTopicSelection
+      key={JSON.stringify([identity, active?.target.anchor, state?.session?.member?.user_id, state?.session?.member?.authz_version])}
+      feedbackOnly={external?.allowAI === false} context={external?.context}
       range={topicRange} selection={active} message={message} onDismiss={dismiss}
-      onCopy={() => void copy(active.target)} canNote={!!onAddNote} />}
-    {enabled && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
+      onCopy={() => active && void copy(active.target)} canNote={!!onAddNote} />}
+    {topic && !external && !topicRange && message && <p role="status">{message}</p>}
+    {enabled && !topic && <div className="public-selection-rail" data-present={Boolean(toolsContent)}
       data-selection-ignore="true" data-placement={railWidth === null ? "compact" : "right"}
       style={railWidth === null ? undefined : { width: railWidth, ...(external ? {left: railLeft} : {}) }}>
       {railWidth === null && toolsOpen && <button className="public-selection-trigger" ref={compactTrigger}

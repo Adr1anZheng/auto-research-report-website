@@ -150,7 +150,7 @@ it("restores a pinned deep link without a manual verification step", async () =>
   </MemoryRouter>);
   await screen.findByText("已定位到该版本的原文");
   expect(window.getSelection()!.toString()).toBe("😀");
-  fireEvent.click(screen.getByRole("button", { name: "展开选文面板" }));
+  expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
   expect(screen.queryByRole("button", { name: "核验原文" })).toBeNull();
   expect(screen.getByRole("button", { name: "复制选文链接" })).toBeTruthy();
   expect(request).not.toHaveBeenCalled();
@@ -172,15 +172,14 @@ it("keeps notes in the unified selection panel alongside existing actions", asyn
     </PublicContentSelection>
   </MemoryRouter>);
   await screen.findByText("已定位到该版本的原文");
-  fireEvent.click(screen.getByRole("button",{name:"展开选文面板"}));
-  const panel=screen.getByRole("complementary",{name:"原文选取"});
-  expect(within(panel).getByRole("button",{name:"反馈意见"})).toBeTruthy();
-  expect(within(panel).queryByRole("button",{name:"核验原文"})).toBeNull();
-  expect(within(panel).getByRole("button",{name:"复制选文链接"})).toBeTruthy();
-  fireEvent.click(within(panel).getByRole("button",{name:"添加笔记"}));
-  expect(add).toHaveBeenCalledWith(expect.objectContaining({target,highlightText:"😀"}));
-  fireEvent.click(screen.getByRole("button",{name:"展开选文面板"}));
-  expect(screen.getByLabelText("选取的原文").textContent).toBe("😀");
+  expect(screen.queryByRole("button", { name: "展开选文面板" })).toBeNull();
+  const panel = screen.getByRole("complementary", { name: "专题选文" });
+  expect(within(panel).getByRole("button", { name: "反馈问题" })).toBeTruthy();
+  expect(within(panel).getByRole("button", { name: "复制选文链接" })).toBeTruthy();
+  const note = within(panel).getByRole("button", { name: "记笔记" });
+  fireEvent.click(note);
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(add).not.toHaveBeenCalled();
 });
 
 it("keeps compact selections reachable, preserves them on collapse, and clears them on cancel", async () => {
