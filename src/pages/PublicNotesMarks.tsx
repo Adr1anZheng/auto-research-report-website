@@ -63,9 +63,10 @@ interface PublicNotesMarksProps {
   onOpenNotes?: (externalNoteIds: string[]) => void;
 }
 
-/** One wash per note plus a single marker at the end of each annotated paragraph. */
+/** Topics share selection-level badge layout with comments. Other readers group by paragraph. */
 export default function PublicNotesMarks({ source, blocks, onOpenNotes, container: suppliedContainer, resolveSegments }: PublicNotesMarksProps) {
   const identity = sourceIdentity(source);
+  const topic = source.kind === "topic" || identity.startsWith("page:topics-");
   const highlightPrefix="public-note-"+useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const nativeHighlights=typeof CSS!=="undefined" && "highlights" in CSS && typeof Highlight!=="undefined";
   const clearHighlights=useCallback(()=>{
@@ -227,8 +228,8 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
   }
 
   return <>
-    {container && hasSession && (source.kind === "topic" || identity.startsWith("page:topics-")) &&
-      <WorkbenchTopicCommentMarks key={`${identity}:${userId}:${authz}`} container={container} source={source} blocks={blocks} segmentsFor={segmentsFor} />}
+    {container && hasSession && topic &&
+      <WorkbenchTopicCommentMarks key={`${identity}:${userId}:${authz}`} container={container} source={source} blocks={blocks} segmentsFor={segmentsFor} notes={views} />}
     <div className="public-notes-marks" ref={layer} data-selection-ignore="true" aria-hidden="true">
       {nativeHighlights && <style>{Object.entries(MARK_COLORS).map(([shade,hex])=>
         `::highlight(${highlightPrefix}-${shade}) { background-color: ${opaqueWash(hex,[255,255,255],shade === "yellow" ? 0.48 : 0.34)}; }`).join("\n")}</style>}
@@ -237,13 +238,13 @@ export default function PublicNotesMarks({ source, blocks, onOpenNotes, containe
         className="public-notes-highlight"
         style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height, borderBottomColor: entry.color }} />)))}
     </div>
-    <div className="public-notes-badges" data-selection-ignore="true">
+    {!topic && <div className="public-notes-badges" data-selection-ignore="true">
       {marks.map(mark => <button key={mark.key} type="button"
         className={`public-notes-mark${mark.count > 1 ? " public-notes-mark--stacked" : ""}`}
         title={`打开该段落的 ${mark.count} 条笔记`}
         aria-label={`打开该段落的 ${mark.count} 条笔记`}
         style={{ top: mark.badge.top, left: mark.badge.left, backgroundColor: mark.color, color: mark.color === "#ffdc00" ? "#493d00" : undefined }}
         onClick={() => open(mark)}>{mark.count > 1 ? mark.count : "✎"}</button>)}
-    </div>
+    </div>}
   </>;
 }

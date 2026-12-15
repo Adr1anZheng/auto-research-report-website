@@ -1,3 +1,4 @@
+import { Check, LockKeyhole, Palette, Tags } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { AgentApiError, type NoteColor } from "./workbench-agent-contracts";
 import { codePointLength } from "./WorkbenchReportSelection";
@@ -10,6 +11,8 @@ export type NoteEditorDraft = { highlightText: string; noteMarkdown: string; col
 export interface WorkbenchNoteEditorProps {
   mode: "create" | "edit";
   richText?: boolean;
+  focus?: boolean;
+  compact?: boolean;
   initialHighlightText: string;
   initialNoteMarkdown: string;
   initialColor: NoteColor;
@@ -64,7 +67,7 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
 
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || latest.current.busy || submittingRef.current) return;
+      if (props.compact || event.key !== "Escape" || latest.current.busy || submittingRef.current) return;
       const form = formRef.current;
       if (!form || form.closest("[hidden], [inert]") || form.checkVisibility?.() === false) return;
       event.preventDefault();
@@ -108,6 +111,35 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     }
   }
 
+  if (props.richText) return <form ref={formRef} className="topic-note-form" aria-label={mode === "create" ? "新建私有笔记" : "编辑私有笔记"}
+    aria-busy={saving} onSubmit={event => { void submit(event); }}>
+    {!props.compact && <blockquote>{highlightText}</blockquote>}
+    <NoteField label="笔记内容" focus={props.focus} value={noteMarkdown} readOnly={!canWrite} disabled={saving}
+      onChange={text => { setNoteMarkdown(text); setValidationError(null); }} />
+    <details className="topic-note-options">
+      <summary><Palette size={14} aria-hidden />高亮 <i data-color={color} /><Tags size={14} aria-hidden />
+        <span>{tags.length ? tags.map(tag => "#" + tag).join("  ") : "标签"}</span></summary>
+      <div aria-label="高亮颜色" role="group">
+        {COLORS.map(option => <button key={option.value} type="button" aria-pressed={color === option.value}
+          disabled={!canWrite || saving} aria-label={option.label} title={option.label} onClick={() => setColor(option.value)}>
+          <i data-color={option.value}>{color === option.value && <Check size={13} aria-hidden />}</i>
+        </button>)}
+      </div>
+      <input placeholder="添加标签，用逗号分隔" aria-label="标签" value={tagsText} disabled={!canWrite || saving}
+        onChange={event => { setTagsText(event.target.value); setValidationError(null); }} />
+    </details>
+    {(validationError || error) && <p role="alert">{validationError || error}</p>}
+    {conflictMessage && <p role="alert">{conflictMessage}
+      {onReloadLatest && <button type="button" disabled={saving} onClick={onReloadLatest}>加载最新版本</button>}
+    </p>}
+    <footer><span><LockKeyhole size={13} aria-hidden />仅自己可见</span>
+      {!props.compact && <button type="button" disabled={saving} onClick={onCancel}>取消</button>}
+      <button type="submit" disabled={!canWrite || saving || (mode === "create" && !noteMarkdown.trim())}>
+        {saving ? "正在保存…" : "保存笔记"}
+      </button>
+    </footer>
+  </form>;
+
   return <form ref={formRef} className="wb-note-editor" aria-label={mode === "create" ? "新建私有笔记" : "编辑私有笔记"}
     aria-busy={saving} onSubmit={event => { void submit(event); }}>
     <strong>{mode === "create" ? "新建笔记" : "编辑笔记"} · 仅本人可见</strong>
@@ -129,13 +161,10 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     {!archived && highlightText && <div aria-label="原文摘录（只读）">
       <strong>原文摘录（只读）</strong><blockquote className="wb-structured-block">{highlightText}</blockquote>
     </div>}
-    {props.richText ? <div><strong>自写笔记正文</strong>
-      <NoteField label="自写笔记正文" value={noteMarkdown} readOnly={!canWrite} disabled={saving}
-        required={archived} describedBy={`${id}-rules`} onChange={text => { setNoteMarkdown(text); setValidationError(null); }} />
-    </div> : <label>自写笔记正文
-      <textarea value={noteMarkdown} readOnly={!canWrite} disabled={saving}
+    <label htmlFor={`${id}-body`}>自写笔记正文
+      <textarea id={`${id}-body`} value={noteMarkdown} readOnly={!canWrite} disabled={saving}
         required={archived} aria-describedby={`${id}-rules`} onChange={event => { setNoteMarkdown(event.target.value); setValidationError(null); }} />
-    </label>}
+    </label>
     <small id={`${id}-rules`}>{archived ? "归档后必须填写自写正文；" : "摘录与正文至少填写一项；"}正文最多 50000 字。</small>
     <fieldset disabled={!canWrite || saving}>
       <legend>高亮颜色</legend>

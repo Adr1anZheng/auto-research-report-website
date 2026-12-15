@@ -9,9 +9,10 @@ import { FeedbackSubmission } from "./SelectionFeedback";
 import { useAgentSelection } from "./AgentSelectionContext";
 import type { WorkbenchApi } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
-import { buildPublicNoteUpsert, checkPublicNoteSize, explainNotesError, newPublicNoteId, receiptProblem } from "./public-notes-model";
+import { buildPublicNoteUpsert, checkPublicNoteSize, explainNotesError, newPublicNoteId, receiptProblem, type PublicNoteView } from "./public-notes-model";
 import { TopicCommentForm } from "./WorkbenchTopicCommentForm";
-import { NoteBody, NoteField } from "./WorkbenchNoteField";
+import WorkbenchNoteEditor, { type NoteEditorDraft } from "./WorkbenchNoteEditor";
+import { NoteBody } from "./WorkbenchNoteField";
 import "./workbench-topic-selection.css";
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
   onCopy: () => void;
   canNote?: boolean;
   threadOnly?: boolean;
+  notes?: PublicNoteView[];
 }
 
 type Mode = "ask" | "comment" | "feedback" | "note";
@@ -31,29 +33,37 @@ const prompts = [
   ["适用条件", "这里提到的做法在什么条件下有效？哪些场景下收益有限？"],
 ] as const;
 
-function QuoteNote({ selection, api, visible }: { selection: PublicSelection; api: WorkbenchApi; visible: boolean }) {
-  const [text, setText] = useState("");
+function QuoteNote({ selection, api, visible, existing }: {
+  selection: PublicSelection; api: WorkbenchApi; visible: boolean; existing?: PublicNoteView;
+}) {
+  const [draft, setDraft] = useState<NoteEditorDraft>(() => ({
+    highlightText: selection.highlightText, noteMarkdown: existing?.noteMarkdown ?? "",
+    color: existing?.color ?? "yellow", tags: existing?.tags ?? [],
+  }));
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [note] = useState(() => ({ externalNoteId: newPublicNoteId(), createdAt: new Date().toISOString() }));
-  const version = useRef(1);
+  const [note] = useState(() => ({
+    externalNoteId: existing?.externalNoteId ?? newPublicNoteId(),
+    createdAt: existing?.createdAt ?? new Date().toISOString(),
+  }));
+  const version = useRef((existing?.version ?? 0) + 1);
   const attempt = useRef<{ key: string; updatedAt: string; body: string } | undefined>(undefined);
   const request = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => request.current?.abort(), []);
 
-  async function save() {
-    const body = text.trim();
-    if (busy || request.current || !body) return;
+  async function save(next: NoteEditorDraft) {
+    if (busy || request.current) return;
+    const body = JSON.stringify([next.noteMarkdown, next.color, next.tags]);
     if (attempt.current?.body !== body) {
       attempt.current = { body, key: crypto.randomUUID(), updatedAt: new Date().toISOString() };
     }
     const event = buildPublicNoteUpsert({
       ...note, version: version.current, updatedAt: attempt.current.updatedAt,
-      target: selection.target, highlightText: selection.highlightText,
-      draft: { noteMarkdown: body, tags: [], color: "yellow" },
+      target: { ...selection.target, title: existing?.title ?? selection.target.title },
+      highlightText: selection.highlightText, draft: next,
     });
-    const issue = Array.from(body).length > 50000 ? "笔记正文不得超过 50000 字。" : checkPublicNoteSize(event);
+    const issue = checkPublicNoteSize(event);
     if (issue) { setError(issue); return; }
     const controller = new AbortController();
     request.current = controller;
@@ -71,6 +81,7 @@ function QuoteNote({ selection, api, visible }: { selection: PublicSelection; ap
       }
       version.current++;
       attempt.current = undefined;
+      setDraft(next);
       setSaved(true);
       window.dispatchEvent(new Event("public-notes-changed"));
     } catch (e) {
@@ -81,20 +92,19 @@ function QuoteNote({ selection, api, visible }: { selection: PublicSelection; ap
     }
   }
 
-  if (saved) return <><NoteBody text={text} className="wb-note-saved" /><div className="topic-quote-result"><CircleCheck size={17} aria-hidden />
+  if (saved) return <><NoteBody text={draft.noteMarkdown} className="wb-note-saved" /><div className="topic-quote-result"><CircleCheck size={17} aria-hidden />
     <span role="status">笔记已保存，仅自己可见</span>
     <button type="button" onClick={() => setSaved(false)}>继续编辑</button>
   </div></>;
-  return <form onSubmit={event => { event.preventDefault(); void save(); }}>
-    <NoteField label="笔记内容" focus={visible} value={text} disabled={busy} onChange={setText} />
-    <footer><span>仅自己可见</span><button type="submit" disabled={busy || !text.trim()}>{busy ? "正在保存…" : "保存笔记"}</button></footer>
-    {error && <p role="alert">{error}</p>}
-  </form>;
+  return <WorkbenchNoteEditor compact richText focus={visible && !existing}
+    mode={existing ? "edit" : "create"} initialHighlightText={draft.highlightText}
+    initialNoteMarkdown={draft.noteMarkdown} initialColor={draft.color} initialTags={draft.tags}
+    archived={false} canWrite busy={busy} error={error} targetLabel="" onSubmit={save} onCancel={() => {}} />;
 }
 
 // Render outside the article so buttons never change the projection used by
 // feedback, notes or copied links. Stay inside the top layer for modal readers.
-export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly }: Props) {
+export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes }: Props) {
   const panel = useRef<HTMLElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [editor, setEditor] = useState<Mode | undefined>(threadOnly ? "comment" : undefined);
@@ -103,7 +113,9 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   const [question, setQuestion] = useState("");
   const questionField = useRef<HTMLTextAreaElement>(null);
   const assistant = useAgentSelection();
-  const open = !!editor;
+  const [noteId, setNoteId] = useState(notes?.[0]?.externalNoteId);
+  const existing = notes?.find(note => note.externalNoteId === noteId) ?? notes?.[0];
+  const open = !!editor || !!existing;
   function collapse() {
     setEditor(undefined);
     trigger.current?.focus({ preventScroll: true });
@@ -175,11 +187,11 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      if (open && !threadOnly) collapse(); else dismiss.current();
+      if (open && !existing && !threadOnly) collapse(); else dismiss.current();
     }
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && panel.current?.contains(event.target)) return;
-      if (open && !threadOnly && !(event.target instanceof Element && event.target.closest("[data-topic-comment]"))) setEditor(undefined);
+      if (open && !existing && !threadOnly && !(event.target instanceof Element && event.target.closest("[data-topic-comment]"))) setEditor(undefined);
       else dismiss.current();
     }
     document.addEventListener("keydown", close, true);
@@ -188,7 +200,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       document.removeEventListener("keydown", close, true);
       document.removeEventListener("pointerdown", outside, true);
     };
-  }, [open, threadOnly]);
+  }, [open, threadOnly, existing]);
 
   const switchTo = (mode: Mode, button: HTMLButtonElement) => {
     trigger.current = button;
@@ -196,6 +208,26 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     if (mode === "feedback") setFeedbackOpened(true);
     setEditor(mode);
   };
+  if (existing && notes && selection && state && member) {
+    return createPortal(<aside ref={panel} className="topic-quote topic-note-card" data-expanded="true"
+      data-selection-ignore="true" aria-label="我的笔记" onKeyUp={e => e.stopPropagation()}>
+      <header className="topic-quote-bar topic-thread-heading">
+        <NotebookPen size={16} aria-hidden />我的笔记
+        {notes.length > 1 && <select aria-label="切换笔记" value={existing.externalNoteId}
+          onChange={event => setNoteId(event.target.value)}>
+          {notes.map((item, i) => <option value={item.externalNoteId} key={item.externalNoteId}>
+            {i + 1} / {notes.length} · {item.updatedAt.slice(0, 10)}
+          </option>)}
+        </select>}
+        <button type="button" aria-label="关闭笔记" onClick={onDismiss}><X size={16} aria-hidden /></button>
+      </header>
+      <div className="topic-quote-editor">
+        {member.role === "viewer" || member.read_only
+          ? <NoteBody text={existing.noteMarkdown || "仅高亮"} />
+          : <QuoteNote key={existing.externalNoteId} existing={existing} selection={selection} api={state.api} visible />}
+      </div>
+    </aside>, host);
+  }
   return createPortal(<aside ref={panel} className="topic-quote" data-selection-ignore="true"
     data-expanded={open} aria-label="专题选文" onKeyUp={e => e.stopPropagation()}
     onKeyDown={event => {

@@ -70,6 +70,7 @@ function freshKey(externalNoteId: string, version: number): string {
 }
 
 function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, requestedNotes, onRequestedNotesHandled }: PublicNotesDrawerProps) {
+  const topic = source.kind === "topic" || (source.kind === "page" && source.id.startsWith("topics-"));
   const enabled = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
   const identity = useMemo(() => {
     try {
@@ -106,7 +107,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     const ids = new Set(focusGroup.ids);
     return groups.current.filter((view) => ids.has(view.externalNoteId));
   }, [focusGroup, groups]);
-  const canWrite = Boolean(session && session.member.role !== "viewer");
+  const canWrite = Boolean(session && !session.member.read_only && session.member.role !== "viewer");
 
   const fetchAll = useCallback(async (signal?: AbortSignal) => {
     const client = apiRef.current;
@@ -391,7 +392,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
   };
 
   return <OriginalNotesDrawer open={open} onOpen={() => setOpen(true)} onClose={close} onCollapse={() => setOpen(false)}
-    count={groups.current.length} subtitle={`${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
+    count={groups.current.length} subtitle={topic ? "仅自己可见" : `${source.kind === "daily" ? "日报" : "专题"} · ${source.id}`} id="public-notes-drawer">
         {session && quota && <p className="public-notes-empty" role="status">本人笔记 {quota.used} / {quota.limit} 条{quota.remaining === 0 ? " · 已达上限，可编辑或删除已有笔记，删除后可新增。" : ""}</p>}
         {!session ? (
           <div className="public-notes-empty">
@@ -400,7 +401,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
           </div>
         ) : editor ? (
           <WorkbenchNoteEditor key={editor.externalNoteId}
-            richText={source.kind === "topic" || (source.kind === "page" && source.id.startsWith("topics-"))}
+            richText={topic}
             mode={editor.mode}
             initialHighlightText={editor.highlightText}
             initialNoteMarkdown={editor.draft.noteMarkdown}
@@ -428,7 +429,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
             ) : null}
             {!loading && !error && loadedOnce && visibleNotes.length === 0 ? (
               <p className="public-notes-empty">
-                {focusGroup ? "这段内容的笔记已全部删除。" : "当前没有笔记。选中正文文字后点「添加笔记」。"}
+                {focusGroup ? "这段内容的笔记已全部删除。" : topic ? "当前没有笔记。选中正文文字后点「记笔记」。" : "当前没有笔记。选中正文文字后点「添加笔记」。"}
               </p>
             ) : null}
             {truncated && !focusGroup ? <p className="public-notes-empty">部分笔记尚未加载完成，请刷新后重试。</p> : null}
