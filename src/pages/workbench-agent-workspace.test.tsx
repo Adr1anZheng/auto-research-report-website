@@ -1311,9 +1311,12 @@ describe("@ composer, structured reference identity and reader callbacks", () =>
       await ready();
       expect(container.textContent).toContain("左侧独立原文");
       expect(currentWorkspace().textContent).not.toContain("左侧独立原文");
+      expect(screen.getByText("已引用 6 字")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "通俗解释" })).toBeTruthy();
       expect(turnPosts()).toHaveLength(0);
       fireEvent.click(screen.getByRole("button", { name: "移除引用：专题选文" }));
       expect(container.childElementCount).toBe(0);
+      expect(screen.queryByRole("button", { name: "通俗解释" })).toBeNull();
     } finally { cleanup(); container.remove(); }
   });
 
