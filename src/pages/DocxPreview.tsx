@@ -1,4 +1,4 @@
-import { lazy, Suspense, useDeferredValue, useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
@@ -84,7 +84,7 @@ export default function DocxPreview() {
   const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV)
     && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
   // Keep the index placeholder visible while a reader finishes loading.
-  const topics = useDeferredValue(useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined));
+  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true });
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
