@@ -1,7 +1,8 @@
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { lazy, Suspense, useDeferredValue, useEffect, useMemo } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
+import TopicPages, { preloadTopicReader } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
 import { loadTopicDirectory } from "./topic-directory-loader";
 import SiteLayout from "../shell/SiteLayout";
@@ -19,7 +20,6 @@ const OverviewPage = lazy(loadOverview);
 const ArchivePage = lazy(loadArchive);
 
 const DailyReportReader = lazy(() => import("./DailyReportReader"));
-const TopicPages = lazy(() => import("./TopicPages"));
 const TopicDirectoryRoute = lazy(loadTopicDirectory);
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
@@ -56,7 +56,7 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
 }
 
 export default function DocxPreview() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
     const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
@@ -79,8 +79,12 @@ export default function DocxPreview() {
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const overview = pathname === "/";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
-  const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV);
-  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined);
+  // Start the reader alongside the mutable index, even on a deep link.
+  useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
+  const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV)
+    && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
+  // Keep the index placeholder visible while a reader finishes loading.
+  const topics = useDeferredValue(useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined));
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
