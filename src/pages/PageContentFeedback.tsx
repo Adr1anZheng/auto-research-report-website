@@ -207,7 +207,6 @@ export function PageContentFeedback() {
         setNotice("");
         return;
       }
-      setLocating(undefined);
       const serial = ++generation;
       const rendered = pageBlocks(root);
       const imageIndex = graphic ? rendered.findIndex((b) => b.graphic === graphic) : -1;
@@ -217,7 +216,10 @@ export function PageContentFeedback() {
       const last = range
         ? boundary(rendered, range.endContainer, range.endOffset, true)
         : { index: imageIndex, offset: Array.from(rendered[imageIndex]?.text ?? "").length };
-      if (!first || !last || first.index < 0 || last.index < first.index) return;
+      if (!first || !last || first.index < 0 || last.index < first.index) {
+        setLocating(undefined);
+        return;
+      }
       const rangeId = [
         first.index,
         first.offset,

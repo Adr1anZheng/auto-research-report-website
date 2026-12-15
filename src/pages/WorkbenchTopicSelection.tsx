@@ -131,7 +131,15 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   const state = useWorkbenchSession();
   const member = state?.session?.member;
   const dismiss = useRef(onDismiss);
-  dismiss.current = onDismiss;
+  dismiss.current = () => {
+    const native = window.getSelection();
+    const current = native?.rangeCount ? native.getRangeAt(0) : null;
+    if (current && current.startContainer === range.startContainer && current.startOffset === range.startOffset &&
+        current.endContainer === range.endContainer && current.endOffset === range.endOffset) {
+      native?.removeAllRanges();
+    }
+    onDismiss();
+  };
   const parent = range.startContainer.nodeType === Node.ELEMENT_NODE
     ? range.startContainer as Element : range.startContainer.parentElement;
   const host = parent?.closest("dialog[open]") ?? document.body;
@@ -271,7 +279,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
         {message && onPageFeedback && <button type="button" onClick={onPageFeedback}>反馈整页</button>}
       </>}
       {open ? <button type="button" onClick={collapse}>收起</button>
-        : <button type="button" aria-label="清除选文" onClick={onDismiss}><X size={16} aria-hidden /></button>}
+        : <button type="button" aria-label="清除选文" onClick={() => dismiss.current()}><X size={16} aria-hidden /></button>}
     </div>}
     {selection && message && <p role="status">{message}</p>}
     {feedbackOnly && context && <p>{context}</p>}

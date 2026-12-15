@@ -70,6 +70,7 @@
 .topic-quote-result { color: var(--brand-primary); }
 .topic-quote-result button { margin-left: auto; text-decoration: underline; }
 @media (max-width: 500px), (pointer: coarse) {
+  .topic-quote:has(.topic-quote-bar button[aria-pressed]) { width: 476px; }
   .topic-quote-bar { gap: 0; padding: 4px; justify-content: space-evenly; }
   .topic-quote-bar button { padding: 5px 3px; font-size: 13px; }
   .topic-quote-editor { padding: 10px; }
