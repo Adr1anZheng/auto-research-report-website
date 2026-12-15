@@ -29,12 +29,18 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
     };
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule);
     observer?.observe(container);
+    const mutations = new MutationObserver(records => {
+      if (records.some(({ target }) => !layer.current?.contains(target) &&
+        !(target instanceof Element ? target : target.parentElement)?.closest('[data-selection-ignore="true"]'))) schedule();
+    });
+    mutations.observe(container, { childList: true, subtree: true, characterData: true });
     document.addEventListener('toggle', schedule, true);
     window.addEventListener("resize", schedule);
     container.addEventListener("scroll", schedule, true);
     document.fonts?.addEventListener("loadingdone", schedule);
     return () => {
       observer?.disconnect();
+      mutations.disconnect();
       document.removeEventListener('toggle', schedule, true);
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", schedule);
@@ -46,7 +52,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   // Replay only a verified quote from this exact version. Overlay rectangles
   // keep the original text nodes intact for selection and private-note anchors.
   const marks = useMemo(() => {
-    if (!layer.current) return [];
+    if (!layer.current || typeof Range.prototype.getClientRects !== "function") return [];
     const base = layer.current.getBoundingClientRect();
     const badges: { left: number; top: number; width: number }[] = [];
     return threads.flatMap(thread => {

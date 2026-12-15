@@ -70,6 +70,7 @@ export function TopicCommentForm({ selection, visible }: { selection: PublicSele
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const inFlight = useRef(false);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
     if (visible && !saving) field.current?.focus({ preventScroll: true });
@@ -80,7 +81,8 @@ export function TopicCommentForm({ selection, visible }: { selection: PublicSele
 
   const enabled = state && member && member.role !== "viewer" && !member.read_only && !state?.checkError && !state?.checking && !state?.validating;
   async function submit() {
-    if (!enabled || saving || !text.trim()) return;
+    if (!enabled || inFlight.current || !text.trim()) return;
+    inFlight.current = true;
     setSaving(true); setFailed(false);
     try {
       const body = text.trim();
@@ -93,11 +95,12 @@ export function TopicCommentForm({ selection, visible }: { selection: PublicSele
       setText("");
       window.dispatchEvent(new Event(changed));
     } catch { setFailed(true); }
-    finally { setSaving(false); }
+    finally { inFlight.current = false; setSaving(false); }
   }
   if (!member) return <p>登录后参与讨论</p>;
   return <form className="topic-discussion" onSubmit={event => { event.preventDefault(); void submit(); }}>
     <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>
+    {loading && !items.length && <p role="status">正在加载评论…</p>}
     {more && <button type="button" disabled={loading} onClick={more}>查看更早评论</button>}
     {items?.length ? <ol aria-label="选文评论" aria-live="polite" ref={list}>
       {items.map(item => <li key={item.id}>

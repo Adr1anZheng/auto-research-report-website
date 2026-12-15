@@ -44,7 +44,11 @@ export default function WorkbenchRichNoteEditor(props: NoteFieldProps) {
           ...(describedBy ? { "aria-describedby": describedBy } : {}) },
         handlePaste(view, event) {
           const plain = event.clipboardData?.getData("text/plain");
-          if (!plain || view.state.selection.$from.parent.type.spec.code) return false;
+          if (!plain) return false;
+          if (view.state.selection.$from.parent.type.spec.code) {
+            view.dispatch(view.state.tr.insertText(plain).scrollIntoView());
+            return true;
+          }
           // Prefer the plain Markdown representation to arbitrary clipboard HTML.
           if (/\n|\*\*|^[-*+] |^\d+\. |^#{1,6} |<u>|\x60/.test(plain)) {
             return editor.commands.insertContent(markdown(plain), { contentType: "markdown" });
@@ -81,7 +85,8 @@ export default function WorkbenchRichNoteEditor(props: NoteFieldProps) {
       lastValue.current = value;
       editor.commands.setContent(markdown(value), { contentType: "markdown", emitUpdate: false });
     }
-    if (editor.isEditable !== !(disabled || readOnly)) editor.setEditable(!(disabled || readOnly), false);
+    const editable = !disabled && !readOnly;
+    if (editor.isEditable !== editable) editor.setEditable(editable, false);
   }, [value, disabled, readOnly]);
 
   useLayoutEffect(() => {
