@@ -11,6 +11,25 @@ import standaloneCode from "ajv/dist/standalone/index.js";
 import groupSchema from "./schemas/GroupResearch.schema.json";
 import { getAclGraphAnalysisStats } from "./src/pages/aclgraph-analysis";
 
+// Vite 6.4.6 marks a CSS URL as seen before its <link> loads. A second
+// dynamic import must await that same request, including pending/failed ones.
+// Keep Vite's URL resolution, link creation and preload error handling intact.
+const sharedCssPreload: Plugin = {
+  name: "shared-css-preload",
+  apply: "build",
+  transform(code, id) {
+    if (id !== "\0vite/preload-helper.js") return;
+    const lookup = "if (dep in seen) return;";
+    const css = /if \(isCss\) \{\s*return new Promise\(/;
+    if (!code.includes(lookup) || !css.test(code)) {
+      this.error("Vite preload helper changed. Recheck shared CSS loading and run the topic recovery tests.");
+    }
+    return code
+      .replace(lookup, "if (dep in seen) return seen[dep];")
+      .replace(css, "if (isCss) { return seen[dep] = new Promise(");
+  },
+};
+
 const validatorId = "virtual:group-research-validator";
 // Compile on the build/dev server; browsers execute only the generated validator.
 const groupValidator = {
@@ -74,7 +93,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
     // Project pages serve from /<repo>/; local dev and custom domains use "/".
     base: localReports || pipelinePreview ? "/" : env.VITE_BASE_PATH || "/",
     publicDir: pipelinePreview ? env.VITE_DAILY_REPORTS_DIR : localReports ? "../work/docx-preview" : "public",
-    plugins: [react(), groupValidator, aclGraphSummary, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
+    plugins: [react(), sharedCssPreload, groupValidator, aclGraphSummary, topicDirectoryData(command === "build"), localFileUploadProxy(env.RESEARCH_API_PROXY)],
     build: { rollupOptions: { input: { workbench: "index.html", workloads: "workloads/index.html" } } },
     server: { port: 5173, strictPort: true, proxy: researchProxy },
     preview: { port: 5173, strictPort: true, proxy: researchProxy },
