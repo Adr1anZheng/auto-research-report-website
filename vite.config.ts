@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "./src/pages/aclgraph-problems";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -31,7 +32,7 @@ const aclGraphSummary = {
   resolveId(id: string) { if (id === aclGraphSummaryId) return "\0" + id; },
   load(id: string) {
     if (id !== "\0" + aclGraphSummaryId) return;
-    const { problems, papers, prs } = getAclGraphAnalysisStats();
+    const { problems, papers, prs } = getAclGraphAnalysisStats(ACLGRAPH_PROBLEMS);
     return `export default ${JSON.stringify({ problems, papers, prs })};`;
   },
 };

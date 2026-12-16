@@ -1,14 +1,14 @@
 import { lazy, type ComponentType } from "react";
 import { createTopicRoute } from "./TopicRoute";
 
-// Keep reader styles out of the landing page. Share the preload (including
-// CSS errors) with React.lazy, but let a failed speculative load retry.
+// Vite remembers CSS URLs even when the network request fails. Keep the
+// original rejection for React.lazy so it cannot render an unstyled reader.
+let styles: Promise<unknown> | undefined;
 function reader<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
   let pending: Promise<{ default: T }> | undefined;
   function preload() {
-    return pending ??= Promise.all([load(), import("./topics.css")])
-      .then(([module]) => module)
-      .catch(error => { pending = undefined; throw error; });
+    return pending ??= Promise.all([load(), styles ??= import("./topics.css")])
+      .then(([module]) => module);
   }
   return Object.assign(lazy(preload), { preload });
 }
@@ -40,16 +40,29 @@ const views = {
   EngineeringTopicWorkbench: reader(() => import("./EngineeringTopicWorkbench")),
 };
 
-export function preloadTopicReader(pathname: string, search = "") {
+function topicTarget(pathname: string, search: string) {
   const id = /^\/topics\/([^/]+)\/?$/.exec(pathname)?.[1];
   if (!id) return;
+  if (id === "pipeline-reordering") return { key: id, reader: views.PipelineReorderingTopic };
   const query = new URLSearchParams(search);
   const view = query.get("view");
-  const target = id === "pipeline-reordering" ? views.PipelineReorderingTopic
-    : view === "analysis-source" ? views.PinnedAnalysis
-    : view === "report" && query.has("version") ? views.PublicTopicVersion
-    : Object.hasOwn(topics, id) ? topics[id as keyof typeof topics] : undefined;
-  void target?.preload().catch(() => { /* The route boundary handles navigation failures. */ });
+  if (view === "analysis-source" || (view === "report" && query.has("version"))) {
+    return {
+      key: [id, view, query.get("version")].join(":"),
+      reader: view === "analysis-source" ? views.PinnedAnalysis : views.PublicTopicVersion,
+    };
+  }
+  return { key: id, reader: Object.hasOwn(topics, id) ? topics[id as keyof typeof topics] : undefined };
+}
+
+export function topicReaderKey(pathname: string, search: string) {
+  return topicTarget(pathname, search)?.key ?? "topic-directory";
+}
+
+export function preloadTopicReader(pathname: string, search = "") {
+  void topicTarget(pathname, search)?.reader?.preload().catch(() => {
+    // The mounted reader observes the same promise via React.lazy.
+  });
 }
 
 export default createTopicRoute(views);
