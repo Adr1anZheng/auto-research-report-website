@@ -8,7 +8,11 @@ import "./workbench-reader.css";
 
 export type NoteEditorDraft = { highlightText: string; noteMarkdown: string; color: NoteColor; tags: string[] };
 
+export type NoteEditFields = Pick<NoteEditorDraft, "noteMarkdown" | "color"> & { tagsText: string };
+
 export interface WorkbenchNoteEditorProps {
+  initialTagsText?: string;
+  onEdit?: (fields: NoteEditFields) => void;
   mode: "create" | "edit";
   richText?: boolean;
   focus?: boolean;
@@ -45,7 +49,7 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
   const formRef = useRef<HTMLFormElement>(null);
   const [noteMarkdown, setNoteMarkdown] = useState(initialNoteMarkdown);
   const [color, setColor] = useState(initialColor);
-  const [tagsText, setTagsText] = useState(initialTags.join(", "));
+  const [tagsText, setTagsText] = useState(props.initialTagsText ?? initialTags.join(", "));
   const [validationError, setValidationError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -58,12 +62,12 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     generation.current++;
     setNoteMarkdown(initialNoteMarkdown);
     setColor(initialColor);
-    setTagsText((JSON.parse(initialTagsKey) as string[]).join(", "));
+    setTagsText(props.initialTagsText ?? (JSON.parse(initialTagsKey) as string[]).join(", "));
     setValidationError(null);
     setSubmitting(false);
     submittingRef.current = false;
     return () => { generation.current++; };
-  }, [mode, initialNoteMarkdown, initialColor, initialTagsKey]);
+  }, [mode, initialNoteMarkdown, initialColor, initialTagsKey, props.initialTagsText]);
 
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
@@ -98,7 +102,7 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      await onSubmit({ highlightText, noteMarkdown: noteMarkdown.trim(), color, tags });
+      await onSubmit({ highlightText, noteMarkdown: props.richText ? noteMarkdown : noteMarkdown.trim(), color, tags });
     } catch (cause) {
       if (generation.current === currentGeneration) {
         setValidationError(cause instanceof AgentApiError ? cause.message : "保存笔记失败，请重试。");
@@ -111,22 +115,30 @@ export default function WorkbenchNoteEditor(props: WorkbenchNoteEditorProps) {
     }
   }
 
+  function edit(patch: Partial<NoteEditFields>) {
+    if (patch.noteMarkdown !== undefined) setNoteMarkdown(patch.noteMarkdown);
+    if (patch.color !== undefined) setColor(patch.color);
+    if (patch.tagsText !== undefined) setTagsText(patch.tagsText);
+    setValidationError(null);
+    props.onEdit?.({ noteMarkdown, color, tagsText, ...patch });
+  }
+
   if (props.richText) return <form ref={formRef} className="topic-note-form" aria-label={mode === "create" ? "新建私有笔记" : "编辑私有笔记"}
     aria-busy={saving} onSubmit={event => { void submit(event); }}>
     {!props.compact && <blockquote>{highlightText}</blockquote>}
     <NoteField label="笔记内容" focus={props.focus} value={noteMarkdown} readOnly={!canWrite} disabled={saving}
-      onChange={text => { setNoteMarkdown(text); setValidationError(null); }} />
+      onChange={noteMarkdown => edit({ noteMarkdown })} />
     <details className="topic-note-options">
       <summary><Palette size={14} aria-hidden />高亮 <i data-color={color} /><Tags size={14} aria-hidden />
         <span>{tags.length ? tags.map(tag => "#" + tag).join("  ") : "标签"}</span></summary>
       <div aria-label="高亮颜色" role="group">
         {COLORS.map(option => <button key={option.value} type="button" aria-pressed={color === option.value}
-          disabled={!canWrite || saving} aria-label={option.label} title={option.label} onClick={() => setColor(option.value)}>
+          disabled={!canWrite || saving} aria-label={option.label} title={option.label} onClick={() => edit({ color: option.value })}>
           <i data-color={option.value}>{color === option.value && <Check size={13} aria-hidden />}</i>
         </button>)}
       </div>
       <input placeholder="添加标签，用逗号分隔" aria-label="标签" value={tagsText} disabled={!canWrite || saving}
-        onChange={event => { setTagsText(event.target.value); setValidationError(null); }} />
+        onChange={event => edit({ tagsText: event.target.value })} />
     </details>
     {(validationError || error) && <p role="alert">{validationError || error}</p>}
     {conflictMessage && <p role="alert">{conflictMessage}

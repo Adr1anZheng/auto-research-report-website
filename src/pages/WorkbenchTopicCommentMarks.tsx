@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { MessageCircle, MessageCircleOff, NotebookPen } from "lucide-react";
 import { sourceIdentity, resolvePublicSelection, type PublicSource, type PublicProjection, type PublicSelection } from "./public-content-source";
 import { textNodesRange, type NoteMarkSegment } from "./public-selection-range";
-import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
+import { useWorkbenchSession } from "./WorkbenchSession";
+import WorkbenchTopicSelection, { type NoteDrafts } from "./WorkbenchTopicSelection";
 import { useTopicThreads } from "./WorkbenchTopicCommentForm";
 import type { PublicNoteView } from "./public-notes-model";
 
@@ -20,6 +21,14 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   const threads = useTopicThreads(identity);
   const [hidden, setHidden] = useState(false);
   const [active, setActive] = useState<string>();
+  const [savingNote, setSavingNote] = useState(false);
+  // PublicNotesMarks keys this instance by document version, user and authz version.
+  const noteDrafts = useRef<NoteDrafts>(new Map()).current;
+  const onClearMemory = useWorkbenchSession()?.onClearMemory;
+  useLayoutEffect(() => onClearMemory?.(() => {
+    noteDrafts.clear();
+    setActive(undefined);
+  }), [onClearMemory, noteDrafts]);
   const annotations = useMemo(() => {
     const groups = new Map<string, PublicNoteView[]>();
     for (const note of notes) {
@@ -126,11 +135,11 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       if (!window.getSelection()?.isCollapsed) return;
       const match = marks.find(m => [...m.range.getClientRects()].some(r =>
         event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom + 3));
-      if (match) setActive(match.thread.key);
+      if (match && !savingNote) setActive(match.thread.key);
     }
     container.addEventListener("click", openAt);
     return () => container.removeEventListener("click", openAt);
-  }, [container, marks, hidden]);
+  }, [container, marks, hidden, savingNote]);
 
   const selected = marks.find(m => m.thread.key === active);
   const host = container.closest("dialog[open]") ?? document.body;
@@ -139,7 +148,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       {marks.map(({thread, matching, count, selection, lines, top, left, width}) => <div key={thread.key}>
         {!matching && lines.map((rect, i) => <span className="topic-comment-line" key={i} style={rect} />)}
         <button type="button" className={matching ? "topic-comment-count topic-note-badge" : "topic-comment-count"}
-          aria-expanded={thread.key === active}
+          disabled={savingNote} aria-expanded={thread.key === active}
           aria-label={`查看 ${count} 条${matching ? "笔记" : "评论"}：${selection.highlightText.slice(0, 32)}`} style={{ left, top, width }}
           onClick={() => setActive(thread.key === active ? undefined : thread.key)}>
           {matching && <NotebookPen size={12} aria-hidden />}
@@ -148,7 +157,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       </div>)}
     </div>
     {!!threads.length && createPortal(<button type="button" data-selection-ignore="true"
-      className="public-notes-tab topic-comments-toggle" aria-pressed={!hidden}
+      className="public-notes-tab topic-comments-toggle" disabled={savingNote} aria-pressed={!hidden}
       title={hidden ? "显示评论" : "隐藏评论"} aria-label={hidden ? "显示评论" : "隐藏评论"}
       onClick={() => { setActive(undefined); setHidden(!hidden); }}>
       {hidden ? <MessageCircle size={15} aria-hidden/> : <MessageCircleOff size={15} aria-hidden/>}
@@ -156,6 +165,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
     </button>, host)}
     {selected && <WorkbenchTopicSelection key={selected.thread.key} notes={selected.matching}
       range={selected.range} selection={selected.selection} message="" threadOnly={!selected.matching}
-      onDismiss={() => setActive(undefined)} onCopy={() => {}} />}
+      noteDrafts={noteDrafts} savingNote={savingNote} onSavingNote={setSavingNote}
+      onDismiss={() => { if (!savingNote) setActive(undefined); }} onCopy={() => {}} />}
   </>;
 }
