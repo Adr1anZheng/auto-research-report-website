@@ -145,7 +145,13 @@ export default function DocxPreview() {
           </Routes>
         </Suspense>
       )}
-      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && <Suspense fallback={null}><PageContentFeedback /></Suspense>}
+      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && (
+        <AsyncLoadBoundary fallback={<p role="status" data-selection-ignore="true">
+          选文功能暂时不可用，请先保存未发送的内容。<button type="button" onClick={() => window.location.reload()}>刷新后重试</button>
+        </p>}>
+          <Suspense fallback={null}><PageContentFeedback /></Suspense>
+        </AsyncLoadBoundary>
+      )}
     </SiteLayout>
   );
 }

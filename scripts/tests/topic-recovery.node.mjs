@@ -156,3 +156,11 @@ test("the directory cannot mount without the shared stylesheet after a failed de
   await retryButton(page).click();
   assert.equal(await page.locator(".topic-directory").evaluate(el => getComputedStyle(el).display), "grid");
 });
+
+test("a cold shell CSS failure leaves a working reload action instead of a blank app", async t => {
+  const page = await reader(t);
+  await page.route("**/assets/DocxPreview-*.css", route => route.fulfill({ status: 404 }), { times: 1 });
+  await page.goto(origin + "/#/topics");
+  await retryButton(page).click();
+  await directoryLink(page, "kv-reuse").waitFor();
+});
