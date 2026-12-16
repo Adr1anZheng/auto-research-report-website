@@ -1,5 +1,5 @@
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { describe, expect, it } from "vitest";
-import { ACLGRAPH_PROBLEMS } from "./aclgraph-analysis";
 import { createReadingModel, readingModels, validateReadingModel } from "./aclgraph-readings";
 
 describe("ACL Graph canonical reading content", () => {

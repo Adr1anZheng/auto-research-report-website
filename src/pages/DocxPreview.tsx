@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
-import TopicPages, { preloadTopicReader } from "./BrowserTopicPages";
+import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
 import { loadTopicDirectory } from "./topic-directory-loader";
 import SiteLayout from "../shell/SiteLayout";
@@ -110,7 +110,7 @@ export default function DocxPreview() {
         </Suspense>
       ) : topicRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开专题…</div>}>
-          <AsyncLoadBoundary key={topicDirectoryRoute ? "topic-directory" : "topic-detail"} fallback={<PageLoadError />}>
+          <AsyncLoadBoundary key={topicReaderKey(pathname, search)} fallback={<PageLoadError />}>
             {topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
               <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>}
           </AsyncLoadBoundary>

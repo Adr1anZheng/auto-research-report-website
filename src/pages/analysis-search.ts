@@ -1,6 +1,6 @@
-import { ACLGRAPH_PROBLEMS, findAclGraphCardById, type AclGraphProblem } from "./aclgraph-analysis";
+import { findAclGraphCardById, type AclGraphProblem } from "./aclgraph-analysis";
 
-export function resolveAclGraphSearch(query: URLSearchParams, problems: readonly AclGraphProblem[] = ACLGRAPH_PROBLEMS) {
+export function resolveAclGraphSearch(query: URLSearchParams, problems: readonly AclGraphProblem[]) {
   const view = query.get("view");
   const part = query.get("part");
   const section = view === "analysis" || view === "report" || view === "evidence"

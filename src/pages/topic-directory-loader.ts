@@ -1,16 +1,10 @@
 let directory: Promise<typeof import("./TopicDirectoryRoute")> | undefined;
 
 export function loadTopicDirectory() {
-  if (!directory) {
-    directory = import("./TopicDirectoryRoute").catch(error => {
-      directory = undefined;
-      throw error;
-    });
-  }
-  return directory;
+  return directory ??= import("./TopicDirectoryRoute");
 }
 
 // Only preload on navigation intent, not during the homepage critical path.
 export function preloadTopicDirectory() {
-  void loadTopicDirectory().catch(() => { /* Navigation can retry a failed preload. */ });
+  void loadTopicDirectory().catch(() => { /* The directory boundary offers a full reload. */ });
 }

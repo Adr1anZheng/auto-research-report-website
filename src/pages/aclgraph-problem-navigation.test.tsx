@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AclGraphTopic from "./AclGraphTopic";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { kvQuantizationProblems } from "./kv-quantization-data";
-import { ACLGRAPH_PROBLEMS } from "./aclgraph-analysis";
 import { graphSections, projectAnalysis } from "./analysis-text";
 import { capturePublicSelection, publicSelectionPath } from "./public-content-source";
 import { findPublicSelectionRange } from "./public-selection-range";

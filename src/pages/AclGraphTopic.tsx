@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "./aclgraph-problems";
 import { resolveAclGraphSearch } from "./analysis-search";
 import { useEffect } from "react";
 import TopicDetailLayout from "./TopicDetailLayout";
@@ -5,7 +6,6 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import AclGraphGuide from "./AclGraphGuide";
 import AclGraphAnalysis from "./AclGraphAnalysis";
 import { renderAclGraphReading } from "./AclGraphReading";
-import { ACLGRAPH_PROBLEMS, getAclGraphAnalysisStats } from "./aclgraph-analysis";
 
 const title = "ACL Graph";
 const subtitle = "昇腾推理图执行：捕获、重放与动态状态";
@@ -22,7 +22,7 @@ export { AclGraphTopicCard } from "./TopicDirectoryCards";
 export default function AclGraphTopic() {
   const [query, setQuery] = useSearchParams();
   const location = useLocation();
-  const resolved = resolveAclGraphSearch(query);
+  const resolved = resolveAclGraphSearch(query, ACLGRAPH_PROBLEMS);
   const section = resolved.section;
   const hasAnalysisTarget = Boolean(resolved.problemId || resolved.cardId);
   useEffect(() => {
@@ -38,6 +38,6 @@ export default function AclGraphTopic() {
     current: section === id ? "page" : undefined,
   }))}>
     {section === "guide" && <AclGraphGuide />}
-    {section === "analysis" && <AclGraphAnalysis topic="aclgraph" paginateProblems renderProblemReading={renderAclGraphReading} heading="先看问题与已有方案，再看哪些判断需要验证" />}
+    {section === "analysis" && <AclGraphAnalysis problems={ACLGRAPH_PROBLEMS} topic="aclgraph" paginateProblems renderProblemReading={renderAclGraphReading} heading="先看问题与已有方案，再看哪些判断需要验证" />}
   </TopicDetailLayout>;
 }
