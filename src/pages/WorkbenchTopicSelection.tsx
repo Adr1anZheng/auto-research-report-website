@@ -114,6 +114,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   const [noteOpened, setNoteOpened] = useState(false);
   const [feedbackOpened, setFeedbackOpened] = useState(false);
   const [question, setQuestion] = useState("");
+  const [questionBlocked, setQuestionBlocked] = useState(false);
   const questionField = useRef<HTMLTextAreaElement>(null);
   const bridge = useAgentSelection();
   const kind = selection && readerKind(selection.source);
@@ -296,10 +297,11 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
           {assistant && <form hidden={editor !== "ask"} onSubmit={event => {
             event.preventDefault();
             if (!question.trim() || state.checking || state.validating || state.checkError) return;
-            assistant.openSelection({
+            const accepted = assistant.openSelection({
               id: `public:${crypto.randomUUID()}`, kind: "public_selection", label,
               dailyReportId: selection.target.dailyReportId, anchor: selection.target.anchor,
             }, selection.highlightText, question.trim());
+            if (accepted === false) { setQuestionBlocked(true); return; }
             onDismiss();
           }}>
             <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>
@@ -310,6 +312,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
             </div>}
             <textarea ref={questionField} rows={2} maxLength={4000} aria-label="向小马 AI 提问"
               placeholder="关于这段话，问小马 AI…" value={question} onChange={e => setQuestion(e.target.value)} />
+            {questionBlocked && <p role="status">请先在小马里处理上一条选文问题，再发送这条。</p>}
             <footer>{question.trim() ? <span>将附上选文</span> : <PublicSelectionAIAction selection={selection} onPrepared={onDismiss} />}<button type="submit" disabled={!question.trim() || state.checking || state.validating || !!state.checkError}>发送给小马</button></footer>
           </form>}
           {canNote && noteOpened && <div hidden={editor !== "note"}>
