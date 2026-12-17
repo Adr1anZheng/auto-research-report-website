@@ -4,6 +4,7 @@ import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
+import TopicSkeleton from "./TopicSkeleton";
 import { loadTopicDirectory } from "./topic-directory-loader";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
@@ -81,10 +82,11 @@ export default function DocxPreview() {
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
   // Start the reader alongside the mutable index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
-  const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV)
-    && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
-  // Keep the index placeholder visible while a reader finishes loading.
-  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true });
+  const needsTopicIndex = topicRoute && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
+  const prepareOnly = topicDirectoryRoute && !import.meta.env.DEV;
+  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true, prepareOnly });
+  const awaitingIndex = needsTopicIndex && !prepareOnly && !topics?.data && !topics?.error;
+  const topicFallback = <TopicSkeleton directory={topicDirectoryRoute} />;
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
@@ -109,9 +111,9 @@ export default function DocxPreview() {
           <ResearchQuery />
         </Suspense>
       ) : topicRoute ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开专题…</div>}>
-          <AsyncLoadBoundary key={topicReaderKey(pathname, search)} fallback={<PageLoadError />}>
-            {topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
+        <Suspense key={topicReaderKey(pathname, search)} fallback={topicFallback}>
+          <AsyncLoadBoundary fallback={<PageLoadError />}>
+            {awaitingIndex ? topicFallback : topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
               <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>}
           </AsyncLoadBoundary>
         </Suspense>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ChartColumn,
@@ -69,11 +69,14 @@ export default function SiteLayout({
   const latestDay = days[0];
   const mirrorOrigin = getPublicMirrorOrigin();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
     previousPath.current = pathname;
-    window.scrollTo(0, 0);
+    // The directory can be much taller than the incoming reader. Start at the heading
+    // before paint instead of animating through the footer of the new page.
+    if (pathname.startsWith("/topics/")) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    else window.scrollTo(0, 0);
     mainRef.current?.focus({ preventScroll: true });
   }, [pathname]);
 
