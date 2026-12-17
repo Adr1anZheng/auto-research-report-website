@@ -199,8 +199,9 @@ function EnabledSession({ children }: { children: ReactNode }) {
           if (!(error instanceof WorkbenchError && error.status === 401 && (anonymousCodes.has(error.code) || expiredCodes.has(error.code)))) throw error;
         }
       }
+      let revoked = false;
       if (needsRevocation) {
-        try { await api.logout(all); }
+        try { await api.logout(all); revoked = true; }
         catch (error) {
           // A 401 on revocation also confirms there is no current session.
           if (!(error instanceof WorkbenchError && error.status === 401)) throw error;
@@ -208,6 +209,10 @@ function EnabledSession({ children }: { children: ReactNode }) {
       }
       if (!alive.current) return;
       logoutPending.current = false; logoutNeedsServerCheck.current = false; api.clear();
+      if (all && !revoked) {
+        loginResult.current = "当前会话已失效，其他设备可能仍在线。请重新登录后再次退出所有设备。";
+        setMessage(loginResult.current);
+      }
     } catch {
       if (!alive.current) return;
       setMessage("退出请求尚未确认，页面中的私人内容已清除。请重试退出以确认会话撤销。"); setLogoutRetry(all);

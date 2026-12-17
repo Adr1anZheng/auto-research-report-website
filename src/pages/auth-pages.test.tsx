@@ -333,17 +333,17 @@ describe.each(["login", "register"])("logout during local %s", kind => {
     expect(fetcher.mock.calls.find(([path]) => path === "/api/session/logout")![1].headers["X-CSRF-Token"]).toBe("server-csrf");
     expect(latestState?.logoutRetry).toBeNull();
   });
-  it("accepts a 401 from the revocation request as confirmation that the session is gone", async () => {
+  it.each([false, true])("a 401 confirms only the current session is gone (all=%s)", async all => {
     let resolveAuth!: (response: Response) => void;
     authReply = () => { sessionReply = () => json({ ...sessionFor(), csrf_token: "server-csrf" }); return new Promise(done => { resolveAuth = done; }); };
     otherReply = () => anonymous();
     show(`/${kind}`); const button = await ready(kind === "register");
     if (kind === "register") fillRegister(); else fillLogin();
     fireEvent.click(button);
-    await act(async () => { await latestState!.logout(false); resolveAuth(json(sessionFor())); });
-    expect(fetcher.mock.calls.find(([path]) => path === "/api/session/logout")![1].headers["X-CSRF-Token"]).toBe("server-csrf");
+    await act(async () => { await latestState!.logout(all); resolveAuth(json(sessionFor())); });
+    expect(fetcher.mock.calls.find(([path]) => path === (all ? "/api/session/logout-all" : "/api/session/logout"))![1].headers["X-CSRF-Token"]).toBe("server-csrf");
     expect(latestState?.logoutRetry).toBeNull(); expect(latestState?.checking).toBe(false);
-    expect(latestState?.message).toBe("");
+    expect(Boolean(latestState?.message)).toBe(all);
     expect(screen.getByTestId("identity").textContent).toBe("anonymous");
   });
   it.each(["authentication_required", "session_expired", "session_revoked"])("confirms logout when the server reports %s", async code => {
