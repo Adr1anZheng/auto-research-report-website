@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { startTransition, useEffect, useState } from "react";
 
 type Part = { text: string; url?: string };
 export type Counts = { upstream: number; ascend: number; papers: number };
@@ -91,17 +91,23 @@ async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json();
 }
 
-export function useJson<T>(path: string | undefined) {
+export function useJson<T>(path: string | undefined, { transition = false } = {}) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;
     const controller = new AbortController();
     readJson<T>(path, controller.signal)
-      .then((data) => setState({ path, data }))
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        // Only defer the arriving data. Leaving a route must clear its index immediately.
+        const publish = () => setState({ path, data });
+        if (transition) startTransition(publish);
+        else publish();
+      })
       .catch((error: Error) => {
         if (!controller.signal.aborted) setState({ path, error: error.message });
       });
     return () => controller.abort();
-  }, [path]);
+  }, [path, transition]);
   return state?.path === path ? state : undefined;
 }

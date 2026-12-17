@@ -1,5 +1,6 @@
 import { ArrowUpRight } from "lucide-react";
 import type { ReactNode } from "react";
+import { preloadTopicReader } from "./BrowserTopicPages";
 import { Link } from "react-router-dom";
 
 type Props = {
@@ -20,6 +21,7 @@ export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
+  const preload = () => { if (path) preloadTopicReader(path); };
   const breakdown = repositories && Object.entries(repositoryLabels).map(([id, label], index) => ({
     id,
     label,
@@ -40,7 +42,7 @@ export default function TopicDirectoryCard({
         {summary && <span className="topic-meta">{summary}</span>}
       </div>
       <h2>
-        {path ? <Link to={path}>{title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
+        {path ? <Link to={path} onFocus={preload} onPointerDown={preload}>{title} <ArrowUpRight size={16} aria-hidden="true" /></Link> : title}
       </h2>
       <div className="topic-directory-content">
         <p className="topic-directory-description">{description}</p>
@@ -59,7 +61,7 @@ export default function TopicDirectoryCard({
       {path && sections?.length ? (
         <div className="topic-section-links">
           {sections.map(({ label, search }) => (
-            <Link key={search ?? ""} to={{ pathname: path, search }}>{label}</Link>
+            <Link key={search ?? ""} onFocus={preload} onPointerDown={preload} to={{ pathname: path, search }}>{label}</Link>
           ))}
         </div>
       ) : null}

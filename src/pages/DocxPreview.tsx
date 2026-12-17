@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
+import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
 import { loadTopicDirectory } from "./topic-directory-loader";
 import SiteLayout from "../shell/SiteLayout";
@@ -19,7 +20,6 @@ const OverviewPage = lazy(loadOverview);
 const ArchivePage = lazy(loadArchive);
 
 const DailyReportReader = lazy(() => import("./DailyReportReader"));
-const TopicPages = lazy(() => import("./TopicPages"));
 const TopicDirectoryRoute = lazy(loadTopicDirectory);
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
@@ -56,7 +56,7 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
 }
 
 export default function DocxPreview() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
     const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
@@ -79,8 +79,12 @@ export default function DocxPreview() {
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
   const overview = pathname === "/";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
-  const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV);
-  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined);
+  // Start the reader alongside the mutable index, even on a deep link.
+  useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
+  const needsTopicIndex = topicRoute && (!topicDirectoryRoute || import.meta.env.DEV)
+    && !/^\/topics\/pipeline-reordering\/?$/.test(pathname);
+  // Keep the index placeholder visible while a reader finishes loading.
+  const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true });
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
@@ -106,7 +110,7 @@ export default function DocxPreview() {
         </Suspense>
       ) : topicRoute ? (
         <Suspense fallback={<div className="overview-status-card" role="status">正在打开专题…</div>}>
-          <AsyncLoadBoundary key={topicDirectoryRoute ? "topic-directory" : "topic-detail"} fallback={<PageLoadError />}>
+          <AsyncLoadBoundary key={topicReaderKey(pathname, search)} fallback={<PageLoadError />}>
             {topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
               <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>}
           </AsyncLoadBoundary>
@@ -141,7 +145,13 @@ export default function DocxPreview() {
           </Routes>
         </Suspense>
       )}
-      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && <Suspense fallback={null}><PageContentFeedback /></Suspense>}
+      {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && (
+        <AsyncLoadBoundary fallback={<p role="status" data-selection-ignore="true">
+          选文功能暂时不可用，请先保存未发送的内容。<button type="button" onClick={() => window.location.reload()}>刷新后重试</button>
+        </p>}>
+          <Suspense fallback={null}><PageContentFeedback /></Suspense>
+        </AsyncLoadBoundary>
+      )}
     </SiteLayout>
   );
 }

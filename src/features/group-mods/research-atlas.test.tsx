@@ -1,3 +1,4 @@
+import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -11,7 +12,6 @@ import index from "../../../public/group-research/index.json";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
 import TopicDetailLayout from "../../pages/TopicDetailLayout";
-import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
 import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
