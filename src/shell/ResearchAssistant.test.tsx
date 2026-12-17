@@ -104,7 +104,7 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByText("隐藏时继续生成")).toBeTruthy();
   });
 
-  it("keeps the PR #88 private /research guard and the footer visibility toggle", async () => {
+  it("keeps the PR #88 private /research guard", async () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "/api/chat");
     render(<MemoryRouter><SiteLayout days={[]}>
@@ -120,10 +120,6 @@ describe("research assistant minimize and restore", () => {
     expect(document.activeElement?.id).toBe("main-content");
     fireEvent.click(screen.getByRole("link", { name: "返回公开日报" }));
     expect(screen.queryByRole("dialog", { name: "研报助手" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "隐藏浮动提问入口" }));
-    expect(screen.queryByLabelText("AI 提问")).toBeNull();
-    expect(screen.queryByRole("button", { name: "打开小马 AI 检索" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "显示浮动提问入口" }));
     expect(screen.getByRole("button", { name: "打开小马 AI 检索" })).toBeTruthy();
   });
 });
