@@ -20,7 +20,7 @@ export interface AgentSelectionDraft {
   id: string; reference: StructuredReferenceChip; quote: string; question?: ReturnType<typeof selectionQuestion>;
 }
 export interface AgentSelectionBridge {
-  openSelection: (reference: StructuredReferenceChip, quote: string, question?: string) => boolean | void;
+  openSelection: (reference: StructuredReferenceChip, quote: string, question?: string) => boolean;
 }
 const Context = createContext<AgentSelectionBridge | null>(null);
 export const useAgentSelection = () => useContext(Context);

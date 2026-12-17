@@ -23,7 +23,7 @@ it("preserves immediate expansion after verification and resets it when the pinn
   const target = (source: typeof first) => ({ dailyReportId: sourceIdentity(source), anchor: encodePublicAnchor("/blocks/0", 1, 2) });
   const initialSelection = resolvePublicSelection(first, blocks, target(first));
   const nextSelection = resolvePublicSelection(next, blocks, target(next));
-  const openSelection = vi.fn();
+  const openSelection = vi.fn().mockReturnValue(true);
   const root = document.createElement("main");
   root.textContent = "甲😀乙";
   document.body.append(root);
@@ -58,7 +58,7 @@ it("preserves immediate expansion after verification and resets it when the pinn
     expect(openSelection).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "问 AI" }));
     fireEvent.click(screen.getByRole("button", { name: "放入AI助手" }));
-    expect(openSelection).toHaveBeenCalledWith(expect.objectContaining(target(next)), "😀");
+    expect(openSelection).toHaveBeenCalledWith(expect.objectContaining(target(next)), "😀", undefined);
   } finally {
     root.remove();
   }

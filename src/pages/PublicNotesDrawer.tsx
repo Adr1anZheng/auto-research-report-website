@@ -272,7 +272,8 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     onRequestedNotesHandled?.();
   }, [requestedNotes, items, loadedOnce, startEdit, onRequestedNotesHandled]);
 
-  const save = useCallback(async (draft: NoteEditorDraft) => {    const client = apiRef.current;
+  const save = useCallback(async (draft: NoteEditorDraft) => {
+    const client = apiRef.current;
     if (!client || !editor) return;
     const token = saveToken.current + 1;
     saveToken.current = token;
@@ -280,8 +281,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
     const controller = new AbortController();
     saveAbort.current = controller;
 
-    const noteMarkdown = draft.noteMarkdown.trim();
-    const sig = JSON.stringify([noteMarkdown, draft.color, draft.tags]);
+    const sig = JSON.stringify([draft.noteMarkdown, draft.color, draft.tags]);
     const reuseAttempt = editor.attemptSig === sig && Boolean(editor.idempotencyKey) && Boolean(editor.updatedAt);
     const idempotencyKey = reuseAttempt ? editor.idempotencyKey : freshKey(editor.externalNoteId, editor.version);
     const updatedAt = reuseAttempt ? editor.updatedAt : new Date().toISOString();
@@ -292,7 +292,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
       updatedAt,
       target: editor.target,
       highlightText: editor.highlightText,
-      draft: { noteMarkdown, color: draft.color, tags: draft.tags },
+      draft,
     });
     const sizeProblem = checkPublicNoteSize(event);
     if (sizeProblem) {
