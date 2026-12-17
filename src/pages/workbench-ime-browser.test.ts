@@ -43,6 +43,7 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
         if (pathname === "/api/agent/sessions") return json(response, { sessions: [], total: 0, hasMore: false });
         if (pathname === "/api/research/studies") return json(response, { studies: [], total: 0, offset: 0, limit: 20 });
         if (pathname === "/api/agent/local-files") return json(response, { files: [], total: 0, offset: 0, limit: 100 });
+        if (request.method === "GET" && pathname === "/api/feedback/v1/topic-comments") return json(response, { items: [], next: null });
         if (pathname === "/api/notes/v1/items") return json(response, { items: [], total: 0, offset: 0, limit: 100 });
         if (pathname === "/api/agent/usage") return json(response, {
           track1: { charged: 0, dailyGenerationLimit: 10, active: 0, activeJobLimit: 2 },

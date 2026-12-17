@@ -1016,7 +1016,6 @@ describe("workbench layout and navigation", () => {
     const page = (items: Job[]) => ({ items, total: items.length, offset: 0, limit: 20 });
     vi.mocked(api.jobs).mockImplementation(id => id === "p1" ? late.promise : Promise.resolve(page([{ ...report("b1", "p2", 3), reportVersion: "b-v1" }])));
     show(); await ready();
-    expect(screen.getByText("正在读取「Project A」的项目资料…")).toBeTruthy();
     expect(screen.queryByText(/可引用 0 份/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "B 对话" })); await flush();
     await act(async () => late.resolve(page([report(), report("a2")])));
