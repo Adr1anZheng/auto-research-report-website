@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { lazy, Suspense } from "react";
 import { AsyncLoadBoundary } from "../shell/AsyncLoadBoundary";
 import "./workbench-note-field.css";
@@ -26,6 +27,6 @@ export function NoteField(props: NoteFieldProps) {
     value={value} onChange={event => onChange(event.target.value)} disabled={disabled}
     readOnly={readOnly} required={required} placeholder="记录你的想法，支持 Markdown…" />;
   return <AsyncLoadBoundary fallback={fallback}>
-    <Suspense fallback={<div role="status">正在加载编辑器…</div>}><RichEditor {...props} /></Suspense>
+    <Suspense fallback={<LoadingSkeleton layout="inline" label="正在加载编辑器…" />}><RichEditor {...props} /></Suspense>
   </AsyncLoadBoundary>;
 }

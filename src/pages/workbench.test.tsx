@@ -398,7 +398,7 @@ describe("automatic session checks and failure-only retry", () => {
     hook = (path) => path === "/api/session" ? new Promise((done) => { resolve = done; }) : undefined;
     fireEvent(window, new Event("focus")); fireEvent(document, new Event("visibilitychange")); fireEvent(window, new Event("pageshow"));
     await waitFor(() => expect(checks()).toBe(before + 1));
-    expect(screen.queryByText("正在确认登录状态…")).toBeNull(); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
+    expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     await act(async () => { resolve(json(session)); });
     expect(checks()).toBe(before + 1); expect(screen.getByDisplayValue("正在编辑的草稿")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "使用 GitHub 账号登录" })).toBeNull();

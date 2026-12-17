@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { NoteBody } from "./WorkbenchNoteField";
 import { useEffect, useRef, useState } from "react";
 import type { NotesClientLike, PrivateNoteItem, PrivateNoteUpsertEvent, NoteQuota } from "./workbench-agent-contracts";
@@ -86,7 +87,7 @@ export default function WorkbenchLocalFileNotes({ notesApi, fileId, context, can
       onReloadLatest={() => { setEditor(undefined); retry.current = undefined; setConflict(""); callbacks.current.onSelectionHandled(); setRevision(value => value + 1); }}
       onSubmit={save} onCancel={() => { setEditor(undefined); retry.current = undefined; callbacks.current.onSelectionHandled(); setError(""); }} />
       : <div className="public-notes-body">
-        {loading && <p className="public-notes-empty" role="status">正在加载笔记…</p>}{error && <p className="public-notes-error" role="alert">{error}</p>}
+        {loading && <LoadingSkeleton layout="inline" label="正在加载笔记…" />}{error && <p className="public-notes-error" role="alert">{error}</p>}
         {!context.sessionId && <p className="public-notes-empty">请从可使用此文件的对话打开，选中文字添加笔记。</p>}
         {!loading && !error && !items.length && <p className="public-notes-empty">当前没有笔记。选中正文文字后点「添加笔记」。</p>}
         <ul className="public-notes-list">{items.map(note => {

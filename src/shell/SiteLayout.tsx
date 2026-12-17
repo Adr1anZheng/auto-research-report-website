@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
   ChartColumn,
@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import type { Catalog } from "../pages/report-preview-data";
-import { preloadTopicDirectory } from "../pages/topic-directory-loader";
+import { TopicDirectoryRoute } from "../pages/reader-pages";
 import { workbenchEntry } from "../pages/workbench-api";
 import DeferredCommandSearch from "./DeferredCommandSearch";
 import ResearchAssistant from "./ResearchAssistant";
@@ -69,11 +69,13 @@ export default function SiteLayout({
   const latestDay = days[0];
   const mirrorOrigin = getPublicMirrorOrigin();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMobileMenuOpen(false);
     if (previousPath.current === pathname) return;
     previousPath.current = pathname;
-    window.scrollTo(0, 0);
+    // The directory can be much taller than the incoming reader. Start at the heading
+    // before paint instead of animating through the footer of the new page.
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     mainRef.current?.focus({ preventScroll: true });
   }, [pathname]);
 
@@ -157,7 +159,7 @@ export default function SiteLayout({
               <CalendarDays size={15} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={15} aria-hidden />
               技术专题
             </NavLink>
@@ -222,7 +224,7 @@ export default function SiteLayout({
               <CalendarDays size={16} aria-hidden />
               日报档案
             </NavLink>
-            <NavLink to="/topics" onPointerEnter={preloadTopicDirectory} onFocus={preloadTopicDirectory}>
+            <NavLink to="/topics" onPointerEnter={TopicDirectoryRoute.preload} onFocus={TopicDirectoryRoute.preload}>
               <BookOpen size={16} aria-hidden />
               技术专题
             </NavLink>

@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 
 type Part = { text: string; url?: string };
 export type Counts = { upstream: number; ascend: number; papers: number };
@@ -91,12 +91,48 @@ async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   return response.json();
 }
 
-export function useJson<T>(path: string | undefined, { transition = false } = {}) {
+export function canPrefetch() {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  return !document.hidden && !connection?.saveData;
+}
+
+export function useJson<T>(path: string | undefined, { transition = false, prepareOnly = false } = {}) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
+  // Only the next navigation in this hook can consume a speculative request.
+  const prepared = useRef<{ request: Promise<T>; controller: AbortController } | undefined>(undefined);
+  useEffect(() => () => {
+    prepared.current?.controller.abort();
+    prepared.current = undefined;
+  }, [path]);
   useEffect(() => {
     if (!path) return;
-    const controller = new AbortController();
-    readJson<T>(path, controller.signal)
+    if (prepareOnly) {
+      setState(undefined);
+      if (!canPrefetch()) return;
+      // Give the directory first paint priority. Never hold a mutable index indefinitely.
+      const timer = window.setTimeout(() => {
+        const controller = new AbortController();
+        const request = readJson<T>(path, controller.signal);
+        prepared.current = { request, controller };
+        void request.catch(() => {
+          if (prepared.current?.request === request) prepared.current = undefined;
+        });
+      }, 200);
+      const expiry = window.setTimeout(() => {
+        prepared.current?.controller.abort();
+        prepared.current = undefined;
+      }, 15000);
+      return () => { window.clearTimeout(timer); window.clearTimeout(expiry); };
+    }
+    const warm = prepared.current;
+    prepared.current = undefined;
+    const controller = warm?.controller ?? new AbortController();
+    const fetchNow = () => readJson<T>(path, controller.signal);
+    const request = warm ? warm.request.catch(error => {
+      if (controller.signal.aborted) throw error;
+      return fetchNow();
+    }) : fetchNow();
+    request
       .then((data) => {
         if (controller.signal.aborted) return;
         // Only defer the arriving data. Leaving a route must clear its index immediately.
@@ -108,6 +144,6 @@ export function useJson<T>(path: string | undefined, { transition = false } = {}
         if (!controller.signal.aborted) setState({ path, error: error.message });
       });
     return () => controller.abort();
-  }, [path, transition]);
-  return state?.path === path ? state : undefined;
+  }, [path, transition, prepareOnly]);
+  return !prepareOnly && state?.path === path ? state : undefined;
 }

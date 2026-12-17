@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { NoteBody } from "./WorkbenchNoteField";
 import { useEffect, useState } from "react";
 import type { NotesClientLike, PrivateNoteItem, PrivateNoteUpsertEvent } from "./workbench-agent-contracts";
@@ -17,7 +18,7 @@ export default function WorkbenchLocalNotesLibrary({ api, onOpen }: { api: Notes
   }, [api, open, cursor, revision]);
   return <details className="wb-file-note-library" onToggle={event => setOpen(event.currentTarget.open)}><summary>文献笔记（含已删除来源）</summary>
     {open && <><p>保留服务端仍允许读取的自写批注。来源不可用时隐藏原文摘录；查看原文时重新核对原会话范围。</p>
-      {loading && <p role="status">正在读取本页文献笔记…</p>}{error && <p role="alert">{error}</p>}
+      {loading && <LoadingSkeleton layout="inline" label="正在读取本页文献笔记…" />}{error && <p role="alert">{error}</p>}
       {notes.map(note => <article className="wb-note-card" key={note.noteId}>
         {note.sourceState === "deleted" || note.sourceDeleted ? <p>来源已删除</p> : note.sourceState === "scope_unavailable" || note.sourceUnavailable ? <p>当前范围不可用</p> : <><strong>{note.target.title || "文献笔记"}</strong>{note.highlightText && <blockquote>{note.highlightText}</blockquote>}</>}
         {note.noteMarkdown && <NoteBody text={note.noteMarkdown} />}

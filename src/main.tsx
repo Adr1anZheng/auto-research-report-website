@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 import { AsyncLoadBoundary, PageLoadError } from "./shell/AsyncLoadBoundary";
 import "./base.css";
+import LoadingSkeleton from "./shell/LoadingSkeleton";
 const Site = import.meta.env.MODE === "legacy"
   ? lazy(() => import("./App"))
   : lazy(() => import("./pages/DocxPreview"));
@@ -12,7 +13,7 @@ createRoot(document.getElementById("root")!).render(
     <HashRouter>
       <WorkbenchSessionProvider>
         <AsyncLoadBoundary fallback={<PageLoadError siteUnavailable />}>
-          <Suspense fallback={<p role="status">正在打开社区研报…</p>}>
+          <Suspense fallback={<div className="site-boot"><LoadingSkeleton label="社区研报" layout="page" /></div>}>
             <Site />
           </Suspense>
         </AsyncLoadBoundary>

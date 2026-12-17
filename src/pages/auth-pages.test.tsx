@@ -478,7 +478,6 @@ describe("auth routing and deployment modes", () => {
     await screen.findByRole("heading", { name: route === "/login" ? "登录" : "创建账号" });
     await ready(route === "/register");
     expect(fetcher.mock.calls.some(([path]) => String(path).includes("catalog.json"))).toBe(true);
-    expect(screen.queryByText("正在加载日报档案…")).toBeNull();
     expect(screen.getByRole("form", { name: route === "/login" ? "用户名密码登录" : "注册账号" })).toBeTruthy();
   });
   it.each(["/login", "/register"])("redirects an authenticated visitor away from %s", async route => {

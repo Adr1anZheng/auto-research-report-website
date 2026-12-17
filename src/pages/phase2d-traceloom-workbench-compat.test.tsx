@@ -288,6 +288,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
   it("returns from questions and sources to the current MOD directory", async () => {
     mount("/group-mods?view=community&team=other");
     await screen.findByRole("heading", {name: "MOD 与社区对照", level: 1});
+    expect(calls("/word-reports/catalog.json")).toHaveLength(0);
     for (const name of ["后续研究问题", "来源与口径"]) {
       fireEvent.click(await screen.findByRole("link", {name}));
       await screen.findByRole("heading", {name, level: 1});
@@ -346,7 +347,7 @@ describe("Phase 2D real DocxPreview public deep links", () => {
     mount(path);
     if (path === "/reports") {
       await screen.findByRole("heading", { name: "日报档案", level: 1 });
-      expect(document.querySelector(`a[href='/reports/${latestDay}']`)).toBeTruthy();
+      await waitFor(() => expect(document.querySelector(`a[href='/reports/${latestDay}']`)).toBeTruthy());
       fireEvent.click(mainNav().getByRole("link", { name: "研报阅读" }));
     }
     await screen.findByRole("heading", { name: dailyReport.title, level: 1 });

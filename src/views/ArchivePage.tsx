@@ -1,10 +1,10 @@
+import { DailyReportReader } from "../pages/reader-pages";
+import { useReaderIntent } from "../pages/useReaderIntent";
 import "./report-controls.css";
 import { useMemo } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
-  CalendarDays,
-  Download,
   GitPullRequest,
   RotateCcw,
   Search,
@@ -14,7 +14,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
 import ReportCounts from "../pages/ReportCounts";
-import { historyArchive, useJson, type Catalog } from "../pages/report-preview-data";
+import { ArchiveHeading } from "./ReportFrame";
+import { useJson, type Catalog } from "../pages/report-preview-data";
 import "./archive.css";
 
 const stageOptions = [
@@ -37,6 +38,7 @@ function getWeekday(day: string) {
 }
 
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
+  const intent = useReaderIntent(DailyReportReader.preload);
   const [params, setParams] = useSearchParams();
   const flowResult = useJson<FlowIndex>("flow-index.json");
 
@@ -139,20 +141,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
   return (
     <div className="archive-v3">
       {/* Masthead */}
-      <header className="archive-hero">
-        <div className="archive-hero-copy">
-          <span className="docx-eyebrow">
-            <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
-          </span>
-          <h1>日报档案</h1>
-          <p>按北京时间自然日归档每一期社区推理性能研报，支持跨期检索工程 PR 与推理环节。</p>
-        </div>
-
-        <a className="docx-secondary archive-zip-btn" href={historyArchive}>
-          <Download size={16} aria-hidden />
-          <span>历史 Word 原件归档 ZIP（10-23 至 11-08）</span>
-        </a>
-      </header>
+      <ArchiveHeading />
 
       {/* Archive Summary Strip */}
       <dl className="archive-kpi-strip" aria-label="档案累计规模">
@@ -314,7 +303,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                     const total = c.upstream + c.ascend + c.papers;
                     return (
                       <li key={day} className="archive-issue-item">
-                        <Link className="archive-row archive-row-v3" to={`/reports/${day}`}>
+                        <Link {...intent} className="archive-row archive-row-v3" to={`/reports/${day}`}>
                           <div className="archive-date-badge">
                             <strong>{day.slice(8)}</strong>
                             <small>{getWeekday(day)}</small>
@@ -374,6 +363,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                               return (
                                 <li key={pr.workId + pr.number}>
                                   <Link
+                                    {...intent}
                                     className="archive-pr-hit"
                                     to={{ pathname: `/reports/${day}`, search: search.toString() }}
                                   >
