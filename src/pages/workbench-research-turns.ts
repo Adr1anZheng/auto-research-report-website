@@ -24,7 +24,7 @@ export function mergeTurns(items: ResearchItem[], updates: ResearchItem[]) {
 }
 
 export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, projectId: string | null, sid: string | null,
-  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void) {
+  enabled: boolean, invalidate: (notice: SkillRunInvalidation) => void, paused = false) {
   const [items, setItems] = useState<ResearchItem[]>([]);
   const [writable, allow] = useState(false);
   const [target, select] = useState<ResearchReference>();
@@ -32,36 +32,53 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
   const [epoch, bump] = useState(0);
   const [controller, setController] = useState(() => new AbortController());
   const version = useRef(0);
+  const pausedRef = useRef(paused); pausedRef.current = paused;
+  const initialRead = useRef({ complete: false, pending: false, resume: false });
+  const activeController = useRef(controller);
   const refresh = useCallback(async (signal: AbortSignal) => {
-    if (!enabled || !sid || !projectId || signal.aborted) return;
+    if (!enabled || pausedRef.current || !sid || !projectId || signal.aborted) return;
     const token = ++version.current;
+    initialRead.current.pending = !initialRead.current.complete;
     let cursor: string | null = null;
     const rows: ResearchItem[] = [];
     try {
       let active = false;
       do {
         const page: HistoryPage = await api.researchTurns(sid, cursor, { projectId, signal, onInvalidated: notice => {
-          if (!signal.aborted && notice.reason !== "not_found") invalidate(notice);
+          if (!signal.aborted && version.current === token && !pausedRef.current && notice.reason !== "not_found") invalidate(notice);
         } });
-        if (signal.aborted || version.current !== token) return;
+        if (signal.aborted || pausedRef.current || version.current !== token) return;
         rows.push(...page.items);
         active = page.writable;
         cursor = page.cursor;
       } while (cursor);
       const revisions = new Map(rows.map(row => [row.runId, row.revision]));
       setItems(old => mergeTurns(rows, old.filter(i => (revisions.get(i.runId) ?? Infinity) < i.revision)));
+      initialRead.current = { complete: true, pending: false, resume: false };
       allow(active);
       select(prev => prev && rows.some(i => i.runId === prev.runId) ? prev : undefined);
     } catch {
       if (!signal.aborted && version.current === token) { setItems([]); allow(false); select(undefined); }
-    }
+    } finally { if (version.current === token) initialRead.current.pending = false; }
   }, [api, projectId, sid, enabled, invalidate]);
   useLayoutEffect(() => {
     const request = new AbortController();
+    activeController.current = request; initialRead.current = { complete: false, pending: false, resume: false };
     setController(request); setItems([]); allow(false); select(undefined); focus("");
     void refresh(request.signal);
     return () => request.abort();
   }, [scope, refresh]);
+  // Keep loaded history stable, but recover an interrupted initial read exactly
+  // once per authorized resume. Never replay a preview, confirmation or task.
+  useLayoutEffect(() => {
+    if (paused) {
+      if (!initialRead.current.complete && initialRead.current.pending) initialRead.current.resume = true;
+      version.current++;
+    } else if (enabled && initialRead.current.resume) {
+      initialRead.current.resume = false;
+      void refresh(activeController.current.signal);
+    }
+  }, [paused, enabled, refresh]);
   const signal = controller.signal;
   const record = (view: SkillRunView) => {
     if (signal.aborted || view.sessionId !== sid || view.projectId !== projectId || view.workflowVersion !== "research-v2") return;
@@ -74,7 +91,7 @@ export function useResearchTurns(api: WorkbenchSkillRunsApi, scope: string, proj
         nextAction: view.state === "running" || view.state === "queued" ? "cancel" : "read" }]);
     });
   };
-  return { items, writable, target, select, record, focused, focus, epoch,
+  return { items, writable: writable && enabled && !paused, target, select, record, focused, focus, epoch,
     options: { signal, projectId: projectId ?? undefined, onInvalidated: invalidate },
     reload: () => refresh(signal),
     async accepted(id: string) { await refresh(signal); if (!signal.aborted) { focus(id); bump(n => n+1); } },

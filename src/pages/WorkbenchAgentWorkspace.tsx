@@ -166,7 +166,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { viewportWidth, defaultReaderOpen, setDefaultReaderOpen, readerRef, splitRef, textareaRef,
     sidebarRef, memoryDrawerRef, memoryBackdropRef, memoryReturnFocusRef } = layout;
   const canWrite = () => propsRef.current.available && propsRef.current.session.member.role !== "viewer" && !cleared.current && !sourceRevoked.current;
-  const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${renderedGeneration}:${renderedContext}`;
+  const authzEpoch = `${session.member.user_id}:${session.member.authz_version ?? 0}:${session.member.role}:${renderedGeneration}:${renderedContext}`;
   const localFiles = useScopedLocalFiles(localFilesApi, state.activeProjectId, state.activeSessionId,
     authzEpoch, props.available && !cleared.current, canWrite, contextCurrent);
   const dialogs = useWorkbenchFileDialogs({ current, cleared, writeLock, available: props.available, localFilesApi,
@@ -174,6 +174,8 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
   const { resetDialogs, setSourcesOpen, openLocalFile, openFileUpload } = dialogs;
   const nature = useWorkbenchNatureSkills({ catalog: localFiles.files, draft: state.composer, auth, projectId: state.activeProjectId, sessionId: state.activeSessionId,
     authzEpoch,
+    routineRevalidating: props.routineRevalidating && !cleared.current && !sourceRevoked.current && !props.floating,
+    sessionExpiresAt: session.expires_at, loginGeneration: props.sessionValidation?.loginGeneration,
     available: props.available && !cleared.current && !props.floating,
     canWrite: session.member.role !== "viewer" && !cleared.current,
     ensureSession, request,
@@ -617,7 +619,7 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
       }
     } finally { if (epoch === generation.current && context === contextEpoch.current) { writeLock.current = false; if (alive.current) setBusy(false); } }
   }
-  async function ensureSession(signal: AbortSignal) {
+  async function ensureSession(signal: AbortSignal, onCreated?: (id: string) => void) {
     const selected = current.current;
     if (selected.activeSessionId) {
       if (selected.sessionDetail?.sessionId !== selected.activeSessionId || selected.sessionDetail.studyId !== selected.activeProjectId)
@@ -627,6 +629,10 @@ function AgentWorkspaceSession(props: WorkbenchAgentWorkspaceProps) {
     const projectId = selected.activeProjectId;
     const reuseEmpty = !selected.parkedDrafts.some(draft => draft.projectId === projectId && draft.page.startsWith("session:"));
     const item = await request(next => agentApi.createSession({ studyId: projectId, title: "新对话", memoryMode: "confirm_first", reuseEmpty }, next), signal);
+    if (signal.aborted || !canWrite() || current.current.activeProjectId !== projectId || current.current.activeSessionId
+      || item.studyId !== projectId) throw abortError();
+    // Only the request that created this session may adopt it before publication.
+    onCreated?.(item.sessionId);
     dispatch({ type: "PATCH", patch: { activeSessionId: item.sessionId, sessionLoading: false, sessionError: "", sessionFailure: undefined, researchCardsLoading: false, sessions: [...current.current.sessions.filter(old => old.sessionId !== item.sessionId), item], sessionDetail: { ...item, messages: [], turns: [], turnsNextCursor: null } } });
     indexFlight.current?.additions.set(item.sessionId, item);
     const query = new URLSearchParams(); if (item.studyId) query.set("project", item.studyId); query.set("session", item.sessionId);
