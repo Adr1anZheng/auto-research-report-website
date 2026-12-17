@@ -109,7 +109,7 @@ export function TopicCommentForm({ selection, visible, drafts, inPanel = false, 
   if (!member) return <p>登录后参与讨论</p>;
   return <form className="topic-discussion" onSubmit={event => { event.preventDefault(); void submit(); }}>
     {!inPanel && <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>}
-    {loading && !items.length && <p role="status">正在加载评论…</p>}
+    {loading && !items.length && <div className="wb-comments-loading" role="status" aria-label="读取评论" />}
     {more && <button type="button" disabled={loading} onClick={more}>查看更早评论</button>}
     {items?.length ? <ol aria-label="选文评论" aria-live="polite" ref={list}>
       {items.map(item => <li key={item.id}>
