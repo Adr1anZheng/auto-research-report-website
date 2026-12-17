@@ -1,3 +1,6 @@
+import { preloadDaily } from "../pages/daily-reader-loader";
+import { useReaderIntent } from "../pages/useReaderIntent";
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import "./report-controls.css";
 import { useMemo, useRef } from "react";
 import {
@@ -38,6 +41,7 @@ export default function OverviewPage({
   days: string[];
   result?: { data?: FlowIndex; error?: string };
 }) {
+  const intent = useReaderIntent(preloadDaily);
   const [query, setQuery] = useSearchParams();
   const contentRef = useRef<HTMLDivElement>(null);
   const source = query.get("source") ?? "";
@@ -157,7 +161,7 @@ export default function OverviewPage({
           </div>
         </div>
 
-        <Link className="overview-latest-card" to={`/reports/${latestDay}`}>
+        <Link {...intent} className="overview-latest-card" to={`/reports/${latestDay}`}>
           <div className="latest-card-top">
             <span className="latest-live-badge">
               <span className="latest-pulse" aria-hidden="true" />
@@ -221,9 +225,7 @@ export default function OverviewPage({
           无法读取 PR 索引。{localReports && "请检查本地日报导入结果。"}
         </div>
       ) : !data ? (
-        <div className="overview-status-card" role="status">
-          正在读取日报与推理环节索引…
-        </div>
+        <LoadingSkeleton label="日报与推理环节索引" layout="grid" />
       ) : data.schemaVersion !== 1 || !Array.isArray(data.entries) ? (
         <div className="overview-status-card error" role="alert">
           PR 索引版本或格式不受支持。

@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { coverageReason } from "./workbench-library-preview";
 import { agentAbortable } from "./workbench-agent-api";
@@ -650,7 +651,7 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
                 setReadErrors(old => ({ ...old, [selectedId]: 0 }));
                 setReload(value => value + 1);
               }}>仅重试读取正文</button></div>
-            : !errors[run.id] && <p role="status">正在读取正文…</p>)}
+            : !errors[run.id] && <LoadingSkeleton layout="inline" label="正在读取正文…" />)}
           {outputs.map(artifact => {
             const unavailable = artifactUnavailable(artifact);
             const anchors = new Map<string, { anchor: LocalFileAnchor; label: string }>();

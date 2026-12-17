@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import PublicPageNotes, {type PageNotesDocument} from "./PublicPageNotes";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -63,12 +64,9 @@ export function PinnedPublicPage() {
   }, [version]);
   const doc = result?.version === version && result.doc?.page === id ? result.doc : undefined;
   const blocks = useMemo(() => (doc ? projection(doc) : new Map<string, string>()), [doc]);
-  if (!doc)
-    return (
-      <p role="status">
-        {result?.version === version ? "该版本的页面原文暂不可用。" : "正在读取固定版本原文…"}
-      </p>
-    );
+  if (!doc) return result?.version === version
+    ? <p role="status">该版本的页面原文暂不可用。</p>
+    : <LoadingSkeleton label="正在读取固定版本原文…" layout="page" />;
   return (
     <PublicContentSelection source={{ kind: "page", id: doc.page, version }} blocks={blocks} onAddNote={setNoteSelection} onOpenNotes={setRequestedNotes}>
       <article className="feedback-card page-feedback-source">

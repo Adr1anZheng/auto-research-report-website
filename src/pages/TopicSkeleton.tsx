@@ -1,13 +1,8 @@
 import { ArrowLeft } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+import { SkeletonLines } from "../shell/LoadingSkeleton";
 import "./topic-frame.css";
 import "./topic-skeleton.css";
-
-function Lines() {
-  return <div aria-hidden="true" className="topic-skeleton-lines">
-    <span /><span /><span /><span />
-  </div>;
-}
 
 export default function TopicSkeleton({ directory = false }: { directory?: boolean }) {
   const { pathname, state } = useLocation();
@@ -16,7 +11,7 @@ export default function TopicSkeleton({ directory = false }: { directory?: boole
   if (directory) return (
     <div className="topic-skeleton topic-skeleton-directory" data-selection-ignore="true" aria-busy="true" aria-label="技术专题" role="status">
       <h1>技术专题</h1>
-      <Lines /><Lines /><Lines /><Lines />
+      <SkeletonLines /><SkeletonLines /><SkeletonLines /><SkeletonLines />
     </div>
   );
   return (
@@ -29,7 +24,7 @@ export default function TopicSkeleton({ directory = false }: { directory?: boole
           <p className="topic-detail-subtitle"><span className="topic-skeleton-description" /></p>
         </header>
         <div className="topic-skeleton-tabs" aria-hidden="true"><span /><span /><span /></div>
-        <Lines /><Lines />
+        <SkeletonLines /><SkeletonLines />
       </div>
     </div>
   );

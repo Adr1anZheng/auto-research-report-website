@@ -5,6 +5,9 @@ import { localReports, useJson, type Catalog, type Report } from "./report-previ
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
 import type { TopicIndex } from "./TopicPages";
 import TopicSkeleton from "./TopicSkeleton";
+import LoadingSkeleton from "../shell/LoadingSkeleton";
+import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
+import { loadDaily } from "./daily-reader-loader";
 import { loadTopicDirectory } from "./topic-directory-loader";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
@@ -20,7 +23,7 @@ const loadArchive = loadOnce(() => import("../views/ArchivePage"));
 const OverviewPage = lazy(loadOverview);
 const ArchivePage = lazy(loadArchive);
 
-const DailyReportReader = lazy(() => import("./DailyReportReader"));
+const DailyReportReader = lazy(loadDaily);
 const TopicDirectoryRoute = lazy(loadTopicDirectory);
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
@@ -39,7 +42,7 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   const record = catalog.days[day];
   const requested = query.get("version") ?? record?.current;
   const version = record?.versions.find((item) => item.sha256 === requested);
-  const result = useJson<Report>(version?.path);
+  const result = useJson<Report>(version?.path, { transition: true });
 
   if (!version) {
     return (
@@ -50,7 +53,7 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
   }
 
   return (
-    <Suspense fallback={<div className="overview-status-card" role="status">正在打开日报…</div>}>
+    <Suspense key={version.sha256} fallback={<DailySkeleton day={day} days={days} />}>
       <DailyReportReader catalog={catalog} days={days} day={day} version={version} result={result} />
     </Suspense>
   );
@@ -58,11 +61,13 @@ function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
 
 export default function DocxPreview() {
   const { pathname, search } = useLocation();
+  const daily = useMatch("/reports/:day");
+  const archive = !!useMatch("/reports");
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
-    const load = pathname === "/" ? loadOverview : pathname === "/reports" ? loadArchive : undefined;
+    const load = pathname === "/" ? loadOverview : archive ? loadArchive : daily ? loadDaily : undefined;
     if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
-  }, [pathname]);
+  }, [pathname, archive, daily]);
   const sourceRoute = /^\/feedback-source\/[a-z0-9-]+$/.test(pathname);
   const authRoute = pathname === "/login" || pathname === "/register";
   const workloadRoute = !!useMatch("/workloads/:slug?");
@@ -86,67 +91,51 @@ export default function DocxPreview() {
   const prepareOnly = topicDirectoryRoute && !import.meta.env.DEV;
   const topics = useJson<TopicIndex>(needsTopicIndex ? "topics.json" : undefined, { transition: true, prepareOnly });
   const awaitingIndex = needsTopicIndex && !prepareOnly && !topics?.data && !topics?.error;
-  const topicFallback = <TopicSkeleton directory={topicDirectoryRoute} />;
+  // Route imports and their data dependencies must show the same frame.
+  const requestedDay = daily?.params.day;
+  const day = requestedDay === "latest" ? days[0] : requestedDay;
+  const title = sourceRoute ? "固定版本原文" : authRoute ? (pathname === "/login" ? "登录" : "注册")
+    : feedbackRoute ? "内容反馈" : workloadRoute ? "负载分析" : groupRoute ? "组内 MOD"
+    : pathname === "/contributors" ? "贡献者" : workbenchRoute ? "研究查询" : "推理性能研报";
+  const fallback = topicRoute ? <TopicSkeleton directory={topicDirectoryRoute} />
+    : archive ? <ArchiveSkeleton />
+    : daily ? <DailySkeleton day={day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined} days={days} />
+    : <LoadingSkeleton title={title} label={`正在打开${title}…`}
+        layout={authRoute ? "form" : workloadRoute || groupRoute || overview ? "grid" : "page"} />;
 
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
-      {sourceRoute ? <Suspense fallback={<p role="status">正在打开固定版本…</p>}><Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage/>}/></Routes></Suspense> : authRoute ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开登录页面…</div>}>
-          <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
-        </Suspense>
-      ) : feedbackRoute ? (
-        <Suspense fallback={<p role="status">正在打开反馈…</p>}><ContentFeedback /></Suspense>
-      ) : workloadRoute ? (
-        <Suspense fallback={<div role="status">正在打开负载分析…</div>}>
-          <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
-        </Suspense>
-      ) : groupRoute ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开组内 MOD…</div>}><Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes></Suspense>
-      ) : pathname === "/contributors" ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开贡献者页面…</div>}>
-          <Contributors />
-        </Suspense>
-      ) : workbenchRoute ? (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开研究查询…</div>}>
-          <ResearchQuery />
-        </Suspense>
-      ) : topicRoute ? (
-        <Suspense key={topicReaderKey(pathname, search)} fallback={topicFallback}>
-          <AsyncLoadBoundary fallback={<PageLoadError />}>
-            {awaitingIndex ? topicFallback : topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
-              <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>}
-          </AsyncLoadBoundary>
-        </Suspense>
-      ) : result?.error ? (
-        <div className="overview-status-card error" role="alert">
-          {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
-          {result.error}
-        </div>
-      ) : !catalog ? (
-        <div className="overview-status-card" role="status">
-          正在加载日报索引…
-        </div>
-      ) : !days.length ? (
-        <div className="overview-status-card error" role="alert">
-          索引为空或版本不支持。
-        </div>
-      ) : (
-        <Suspense fallback={<div className="overview-status-card" role="status">正在打开页面…</div>}>
-          <Routes>
-            <Route path="/" element={<AsyncLoadBoundary key="overview" fallback={<PageLoadError />}><OverviewPage catalog={catalog} days={days} result={flow} /></AsyncLoadBoundary>} />
-            <Route path="/reports" element={<AsyncLoadBoundary key="archive" fallback={<PageLoadError />}><ArchivePage catalog={catalog} days={days} /></AsyncLoadBoundary>} />
-            <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
-            <Route
-              path="*"
-              element={
-                <div className="overview-status-card">
-                  页面不存在。<Link to="/reports">查看历史日报</Link>
-                </div>
-              }
-            />
-          </Routes>
-        </Suspense>
-      )}
+      <Suspense key={topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : pathname} fallback={fallback}>
+        <AsyncLoadBoundary fallback={<PageLoadError />}>
+          {sourceRoute ? (
+            <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>
+          ) : authRoute ? (
+            <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
+          ) : feedbackRoute ? <ContentFeedback />
+            : workloadRoute ? <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
+            : groupRoute ? <Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes>
+            : pathname === "/contributors" ? <Contributors />
+            : workbenchRoute ? <ResearchQuery />
+            : topicRoute ? (
+              awaitingIndex ? fallback : topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
+                <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>
+            ) : result?.error ? (
+              <div className="overview-status-card error" role="alert">
+                {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
+                {result.error}
+              </div>
+            ) : !catalog ? fallback : !days.length ? (
+              <div className="overview-status-card error" role="alert">索引为空或版本不支持。</div>
+            ) : (
+              <Routes>
+                <Route path="/" element={<OverviewPage catalog={catalog} days={days} result={flow} />} />
+                <Route path="/reports" element={<ArchivePage catalog={catalog} days={days} />} />
+                <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
+                <Route path="*" element={<div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>} />
+              </Routes>
+            )}
+        </AsyncLoadBoundary>
+      </Suspense>
       {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && (
         <AsyncLoadBoundary fallback={<p role="status" data-selection-ignore="true">
           选文功能暂时不可用，请先保存未发送的内容。<button type="button" onClick={() => window.location.reload()}>刷新后重试</button>

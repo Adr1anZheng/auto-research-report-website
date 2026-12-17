@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Github, ShieldCheck } from "lucide-react";
@@ -16,13 +17,13 @@ import "./workbench-agent-layout.css";
 export default function ResearchWorkbench() {
   const state = useWorkbenchSession(), location = useLocation(), navigate = useNavigate();
   const admin = location.pathname === adminLocation, archives = location.pathname === archivesLocation;
-  if (!state) return <div className="workbench"><Notice>正在确认登录状态…</Notice></div>;
+  if (!state) return <div className="workbench"><LoadingSkeleton layout="page" label="正在确认登录状态…" /></div>;
   const { api, session, checking, validating, message, checkError, connection, logoutRetry, checkSession, logout, research, openResearch, rememberResearch } = state;
   const safeNext = safeNextPath(location.pathname + location.search);
   if (!session) return <section className="workbench wb-login" aria-labelledby="wb-title">
     <header><span className="wb-eyebrow"><ShieldCheck size={16} />个人研究工作台</span><h1 id="wb-title">{admin ? "管理后台" : archives ? "已归档报告" : "研究查询"}</h1>
       <p>{admin ? "请先登录，只有管理员可以访问管理后台。" : "在一项研究中持续生成报告，旧报告和生成记录分别保留。"}</p></header>
-    {checking ? <Notice>正在确认登录状态…</Notice> : <>
+    {checking ? <LoadingSkeleton layout="page" label="正在确认登录状态…" /> : <>
       {message && <Notice><p>{message}</p>
         {state.loginDiagnosticId && <p>诊断号：{state.loginDiagnosticId}</p>}
         {logoutRetry === null && <button type="button" aria-label="关闭登录提示" onClick={state.clearLoginResult}>关闭</button>}

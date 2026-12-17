@@ -1,8 +1,8 @@
 import { ArrowUpRight } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { preloadTopicReader } from "./BrowserTopicPages";
 import { Link } from "react-router-dom";
-import { canPrefetch } from "./report-preview-data";
+import { useReaderIntent } from "./useReaderIntent";
 
 type Props = {
   title: string;
@@ -22,20 +22,10 @@ export default function TopicDirectoryCard({
   title, description, path, status = "技术专题", summary, detail, repositories,
   repositoryLabels = { vllm: "vLLM", "vllm-ascend": "vLLM Ascend" }, sections,
 }: Props) {
-  const timer = useRef<number | undefined>(undefined);
-  const cancel = () => window.clearTimeout(timer.current);
-  useEffect(() => cancel, [path]);
-  const preload = () => { cancel(); if (path) preloadTopicReader(path); };
+  const preload = useCallback(() => { if (path) preloadTopicReader(path); }, [path]);
   const intent = {
+    ...useReaderIntent(preload),
     state: { topicPath: path, topicTitle: title },
-    onFocus: preload,
-    onPointerDown: preload,
-    onPointerEnter: (event: React.PointerEvent) => {
-      if (event.pointerType !== "mouse" || !canPrefetch()) return;
-      cancel();
-      timer.current = window.setTimeout(preload, 100);
-    },
-    onPointerLeave: cancel,
   };
   const breakdown = repositories && Object.entries(repositoryLabels).map(([id, label], index) => ({
     id,

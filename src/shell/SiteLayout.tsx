@@ -75,8 +75,7 @@ export default function SiteLayout({
     previousPath.current = pathname;
     // The directory can be much taller than the incoming reader. Start at the heading
     // before paint instead of animating through the footer of the new page.
-    if (pathname.startsWith("/topics/")) window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-    else window.scrollTo(0, 0);
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     mainRef.current?.focus({ preventScroll: true });
   }, [pathname]);
 

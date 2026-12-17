@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -178,7 +179,7 @@ function FeedbackHistory({ api, source }: { api: WorkbenchApi; source: string })
   return <>
     <p className="public-notes-muted">当前原文下的个人反馈</p>
     {error ? <p role="alert">{error} <button type="button" onClick={() => setRetry(n => n + 1)}>重新加载反馈</button></p>
-      : !page ? <p role="status">正在加载反馈…</p>
+      : !page ? <LoadingSkeleton layout="inline" label="正在加载反馈…" />
       : page.total === 0 ? <p className="public-notes-empty">当前没有反馈。选中正文文字后点「反馈意见」。</p>
       : <><ul className="public-notes-list">{page.items.map(item => <li className="public-notes-item" key={item.id}>
           <Link to={"/feedback?id=" + encodeURIComponent(item.id)}>{item.rating === "helpful" ? "有帮助" : "存在问题"}{item.reason ? " · " + (reasonLabels[item.reason] ?? item.reason) : ""}</Link>

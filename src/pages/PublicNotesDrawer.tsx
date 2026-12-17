@@ -1,3 +1,4 @@
+import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { NoteBody } from "./WorkbenchNoteField";
 import OriginalNotesDrawer from "./OriginalNotesDrawer";
 import WorkbenchLocalFileNotes, { type LocalFileNotesProps } from "./WorkbenchLocalFileNotes";
@@ -419,7 +420,7 @@ function PublicSourceNotesDrawer({ source, selection, onSelectionHandled, reques
           />
         ) : (
           <div className="public-notes-body">
-            {loading ? <p className="public-notes-empty">正在加载笔记…</p> : null}
+            {loading ? <LoadingSkeleton layout="inline" label="正在加载笔记…" /> : null}
             {error ? <p className="public-notes-error" role="alert">{error}</p> : null}
             {focusGroup ? (
               <div className="public-notes-group">

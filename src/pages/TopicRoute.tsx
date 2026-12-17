@@ -1,3 +1,4 @@
+import TopicSkeleton from "./TopicSkeleton";
 import type { ComponentProps, ComponentType } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import type { Topic, TopicIndex, readers } from "./TopicPages";
@@ -23,7 +24,7 @@ export function createTopicRoute(views: Readers) {
     if (!topicId) return <TopicDirectory index={index} error={error} />;
     if (topicId === "pipeline-reordering") return <div className="topic-page"><PipelineReorderingTopic /></div>;
     if (error) return <div className="overview-status-card error" role="alert">暂无可用的专题索引。<Link to="/reports">查看日报档案</Link></div>;
-    if (!index) return <div className="overview-status-card" role="status">正在加载专题…</div>;
+    if (!index) return <TopicSkeleton />;
     if (![1, 2].includes(index.schemaVersion) || !Array.isArray(index.topics))
       return <div className="overview-status-card error" role="alert">专题索引格式不受支持。</div>;
 
