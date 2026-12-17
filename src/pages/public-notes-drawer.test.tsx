@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import WorkbenchTopicSelection from "./WorkbenchTopicSelection";
 import PublicNotesDrawer from "./PublicNotesDrawer";
 import { AgentApiError } from "./workbench-agent-contracts";
 import type { PublicSelection } from "./public-content-source";
@@ -121,6 +123,34 @@ describe("public notes drawer", () => {
     });
     expect(options.idempotencyKey).toMatch(/^pub-note-/);
     await waitFor(() => expect(handled).toHaveBeenCalled());
+  });
+
+  it("preserves Markdown from a selection card when editing through the notes drawer", async () => {
+    const original = "    const value = 42;\n\n正文";
+    mocks.upsertItem.mockImplementation(async event => ({ ...receipt("applied"),
+      externalNoteId: event.externalNoteId, version: event.version }));
+    const card = render(<MemoryRouter><WorkbenchTopicSelection range={document.createRange()}
+      selection={selection} message="" canNote onDismiss={vi.fn()} onCopy={vi.fn()} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "记笔记" }));
+    fireEvent.change(screen.getByLabelText("笔记内容"), { target: { value: original } });
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    await screen.findByText("笔记已保存，仅自己可见");
+    const [saved] = mocks.upsertItem.mock.calls[0];
+    expect(saved.noteMarkdown).toBe(original);
+    card.unmount();
+
+    mocks.listItems.mockResolvedValue({ items: [storedNote(saved)], nextCursor: null, hasMore: false });
+    render(<PublicNotesDrawer source={source} selection={null} onSelectionHandled={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "笔记" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const field = screen.getByLabelText("笔记内容") as HTMLTextAreaElement;
+    const updated = field.value + "\n\n补充  \n";
+    fireEvent.change(field, { target: { value: updated } });
+    fireEvent.click(screen.getByRole("button", { name: "保存笔记" }));
+    await waitFor(() => expect(mocks.upsertItem).toHaveBeenCalledTimes(2));
+    expect(mocks.upsertItem.mock.calls[1][0]).toMatchObject({
+      externalNoteId: saved.externalNoteId, version: 2, noteMarkdown: original + "\n\n补充  \n",
+    });
   });
 
   it("recovers from a real 409 by loading the latest version and retrying", async () => {

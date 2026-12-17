@@ -47,7 +47,7 @@ it("captures topic DOM text against a hashed snapshot and hands only fixed coord
   vi.spyOn(sessionModule, "useWorkbenchSession").mockReturnValue({
     api: new WorkbenchApi(), session: {member: {user_id: "reader", role: "researcher"}}
   } as sessionModule.WorkbenchSessionState);
-  const openSelection = vi.fn();
+  const openSelection = vi.fn().mockReturnValue(true);
   render(<MemoryRouter initialEntries={["/topics/sample"]}><AgentSelectionProvider value={{openSelection}}>
     <main id="main-content"><h1>示例专题</h1><p>甲😀乙</p></main><PageContentFeedback/>
   </AgentSelectionProvider></MemoryRouter>);

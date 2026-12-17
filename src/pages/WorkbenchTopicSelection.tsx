@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 import { CircleCheck, Flag, Link2, MessageSquareText, NotebookPen, Quote, Sparkles, X } from "lucide-react";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import { loginRouteFor } from "./workbench-navigation";
-import PublicSelectionAIAction from "./PublicSelectionAIAction";
 import { readerKind, publicSelectionPath, type PublicSelection } from "./public-content-source";
 import { FeedbackSubmission } from "./SelectionFeedback";
 import { useAgentSelection } from "./AgentSelectionContext";
@@ -16,6 +15,8 @@ import WorkbenchNoteEditor, { type NoteEditFields, type NoteEditorDraft } from "
 import { NoteBody } from "./WorkbenchNoteField";
 import { selectionPrompts as prompts } from "./workbench-selection-prompts";
 import "./workbench-topic-selection.css";
+
+const pendingQuestionSelector = ".wb-selection-assistant-panel .wb-selection-pending";
 
 interface Props {
   range: Range;
@@ -136,6 +137,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   const [noteId, setNoteId] = useState(notes?.[0]?.externalNoteId);
   const existing = notes?.find(note => note.externalNoteId === noteId) ?? notes?.[0];
   const open = !!editor || !!existing;
+  const resolvingQuestion = editor === "ask" && questionBlocked;
   function collapse() {
     setEditor(undefined);
     trigger.current?.focus({ preventScroll: true });
@@ -145,6 +147,17 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   }, [editor]);
   const state = useWorkbenchSession();
   const member = state?.session?.member;
+  const aiDisabled = !state || state.checking || state.validating || !!state.checkError;
+  function prepareSelection(prompt?: string) {
+    if (!assistant || !selection || aiDisabled) return;
+    const accepted = assistant.openSelection({
+      id: `public:${crypto.randomUUID()}`, kind: "public_selection", label,
+      dailyReportId: selection.target.dailyReportId, anchor: selection.target.anchor,
+    }, selection.highlightText, prompt);
+    if (accepted) onDismiss();
+    else setQuestionBlocked(true);
+  }
+
   const dismiss = useRef(onDismiss);
   dismiss.current = () => {
     const native = window.getSelection();
@@ -163,6 +176,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     const node = panel.current;
     if (!node) return;
     const viewport = window.visualViewport;
+    const pending = resolvingQuestion ? document.querySelector(pendingQuestionSelector) : null;
     function place() {
       if (!node || !range.startContainer.isConnected) return;
       const width = viewport?.width ?? window.innerWidth;
@@ -182,21 +196,34 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
         else if (above >= top + 8) y = above;
         y = Math.max(top + 8, y);
       }
+      // Keep the previous question's actions reachable while this quote waits for a retry.
+      if (pending?.isConnected) {
+        const area = pending.getBoundingClientRect();
+        if (area.left - left >= size.width + 20) {
+          x = Math.min(x, area.left - size.width - 12);
+        } else {
+          const above = area.top - top, below = top + height - area.bottom;
+          node.style.maxHeight = Math.max(0, Math.max(above, below) - 24) + "px";
+          y = above >= below ? top + 12 : area.bottom + 12;
+        }
+      }
       node.style.left = x + "px";
       node.style.top = y + "px";
     }
     place();
-    // Keep the last line of the saved selection above the mobile editor as it loads.
-    const revealNote = () => {
+    const onResize = () => {
+      if (pending && !pending.isConnected) setQuestionBlocked(false);
       place();
+      // Keep the last line of the saved selection above the mobile editor as it loads.
       if (!existing || revealed.current || !node.querySelector(".tiptap") || host !== document.body ||
           !((viewport?.width ?? window.innerWidth) <= 600 || window.matchMedia?.("(pointer: coarse)").matches)) return;
       revealed.current = true;
       const overlap = range.getBoundingClientRect().bottom + 12 - node.getBoundingClientRect().top;
       if (overlap > 0) window.scrollBy({ top: overlap, behavior: "instant" });
     };
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(revealNote);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(onResize);
     observer?.observe(node);
+    if (pending) observer?.observe(pending);
     window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
     viewport?.addEventListener("resize", place);
@@ -208,7 +235,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       viewport?.removeEventListener("resize", place);
       viewport?.removeEventListener("scroll", place);
     };
-  }, [range, host, open, existing]);
+  }, [range, host, open, existing, resolvingQuestion]);
 
   useLayoutEffect(() => {
     if (typeof Highlight === "undefined" || !CSS.highlights) return;
@@ -228,6 +255,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     }
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && panel.current?.contains(event.target)) return;
+      if (resolvingQuestion && event.target instanceof Element && event.target.closest(pendingQuestionSelector)) return;
       if (open && !existing && !threadOnly && !(event.target instanceof Element && event.target.closest("[data-topic-comment]"))) setEditor(undefined);
       else dismiss.current();
     }
@@ -237,7 +265,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       document.removeEventListener("keydown", close, true);
       document.removeEventListener("pointerdown", outside, true);
     };
-  }, [open, threadOnly, existing]);
+  }, [open, threadOnly, existing, resolvingQuestion]);
 
   const switchTo = (mode: Mode, button: HTMLButtonElement) => {
     trigger.current = button;
@@ -309,13 +337,8 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
         : <>
           {assistant && <form hidden={editor !== "ask"} onSubmit={event => {
             event.preventDefault();
-            if (!question.trim() || state.checking || state.validating || state.checkError) return;
-            const accepted = assistant.openSelection({
-              id: `public:${crypto.randomUUID()}`, kind: "public_selection", label,
-              dailyReportId: selection.target.dailyReportId, anchor: selection.target.anchor,
-            }, selection.highlightText, question.trim());
-            if (accepted === false) { setQuestionBlocked(true); return; }
-            onDismiss();
+            const prompt = question.trim();
+            if (prompt) prepareSelection(prompt);
           }}>
             <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>
             {(!question.trim() || prompts.some(([, text]) => text === question)) && <div role="group" aria-label="选文快捷提问">
@@ -325,8 +348,12 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
             </div>}
             <textarea ref={questionField} rows={2} maxLength={4000} aria-label="向小马 AI 提问"
               placeholder="关于这段话，问小马 AI…" value={question} onChange={e => setQuestion(e.target.value)} />
-            {questionBlocked && <p role="status">请先在小马里处理上一条选文问题，再发送这条。</p>}
-            <footer>{question.trim() ? <span>将附上选文</span> : <PublicSelectionAIAction selection={selection} onPrepared={onDismiss} />}<button type="submit" disabled={!question.trim() || state.checking || state.validating || !!state.checkError}>发送给小马</button></footer>
+            {questionBlocked && <p role="status">请先在小马里处理上一条选文问题，再重试。</p>}
+            <footer>
+              {question.trim() ? <span>将附上选文</span> :
+                <button type="button" disabled={aiDisabled} onClick={() => prepareSelection()}>放入AI助手</button>}
+              <button type="submit" disabled={!question.trim() || aiDisabled}>发送给小马</button>
+            </footer>
           </form>}
           {canNote && noteOpened && <div hidden={editor !== "note"}>
             <QuoteNote api={state.api} selection={selection} visible={editor === "note"} />
