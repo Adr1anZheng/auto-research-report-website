@@ -96,8 +96,8 @@ export function canPrefetch() {
   return !document.hidden && !connection?.saveData;
 }
 
-export function useJson<T>(path: string | undefined, { transition = false, prepareOnly = false } = {}) {
-  const [state, setState] = useState<{ path: string; data?: T; error?: string }>();
+export function useJson<T>(path: string | undefined, { attempt = 0, transition = false, prepareOnly = false } = {}) {
+  const [state, setState] = useState<{ path: string; attempt: number; data?: T; error?: string }>();
   // Only the next navigation in this hook can consume a speculative request.
   const prepared = useRef<{ request: Promise<T>; controller: AbortController } | undefined>(undefined);
   useEffect(() => () => {
@@ -136,14 +136,14 @@ export function useJson<T>(path: string | undefined, { transition = false, prepa
       .then((data) => {
         if (controller.signal.aborted) return;
         // Only defer the arriving data. Leaving a route must clear its index immediately.
-        const publish = () => setState({ path, data });
+        const publish = () => setState({ path, attempt, data });
         if (transition) startTransition(publish);
         else publish();
       })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) setState({ path, error: error.message });
+        if (!controller.signal.aborted) setState({ path, attempt, error: error.message });
       });
     return () => controller.abort();
-  }, [path, transition, prepareOnly]);
-  return !prepareOnly && state?.path === path ? state : undefined;
+  }, [path, attempt, transition, prepareOnly]);
+  return !prepareOnly && state?.path === path && state?.attempt === attempt ? state : undefined;
 }

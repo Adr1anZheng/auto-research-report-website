@@ -10,6 +10,7 @@ import ResearchWorkbench from "./ResearchWorkbench";
 import WorkbenchSelectionAssistant from "../shell/WorkbenchSelectionAssistant";
 import { useAgentSelection } from "./AgentSelectionContext";
 import { WorkbenchSessionProvider, useWorkbenchSession, type WorkbenchSessionState } from "./WorkbenchSession";
+import { homeQuestion, prepareHomeQuestion } from "./research-prefill";
 import WorkbenchAgentWorkspace, { type WorkbenchAgentReportSlotProps, type WorkbenchAgentWorkspaceProps } from "./WorkbenchAgentWorkspace";
 import { WorkbenchAgentApi } from "./workbench-agent-api";
 import WorkbenchReportPanel from "./WorkbenchReportPanel";
@@ -393,7 +394,7 @@ describe("floating assistant session revalidation and IME draft isolation", () =
   it("does not expose an editor to an anonymous member", async () => {
     serverSession = undefined; await showAssistant();
     expect(screen.queryByRole("textbox", { name: "消息" })).toBeNull();
-    expect(screen.getByRole("link", { name: "登录工作台" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "登录并返回此处" }).getAttribute("href")).toContain("/login?next=");
   });
 
   it("keeps a viewer's textarea and actions disabled during checks", async () => {
@@ -823,6 +824,26 @@ describe('Independent performance audit: cached history authorization lifetime',
 });
 
 describe("v3/v4 routing and private workspace lifetime", () => {
+  it("prefills an editable homepage question once without starting an agent turn", async () => {
+    prepareHomeQuestion("推测解码如何验证候选？");
+    showResearch();
+    await ready();
+    expect(composer().value).toBe("推测解码如何验证候选？");
+    expect(homeQuestion()).toBe("");
+    expect(channels).toHaveLength(0);
+    fireEvent.change(composer(), { target: { value: "继续编辑" } });
+    expect(composer().value).toBe("继续编辑");
+  });
+  it("places a homepage question in a new legacy draft without a submission", async () => {
+    serverSession = login("legacy");
+    delete serverSession.member.authz_version;
+    delete serverSession.member.role;
+    prepareHomeQuestion("KV Cache");
+    showResearch();
+    await screen.findByText("开始一次研究");
+    expect((screen.getByLabelText("报告内容") as HTMLTextAreaElement).value).toBe("KV Cache");
+    expect(homeQuestion()).toBe("");
+  });
   it("renders the real PR #111 workspace for a v3 session", async () => {
     serverSession = login("legacy"); delete serverSession.member.authz_version; delete serverSession.member.role; showResearch();
     await screen.findByText("开始一次研究"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();

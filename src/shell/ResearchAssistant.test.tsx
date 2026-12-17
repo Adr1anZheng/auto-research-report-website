@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import OriginalNotesDrawer from "../pages/OriginalNotesDrawer";
 import ResearchAssistant from "./ResearchAssistant";
 import SiteLayout from "./SiteLayout";
 
@@ -104,7 +105,81 @@ describe("research assistant minimize and restore", () => {
     expect(screen.getByText("隐藏时继续生成")).toBeTruthy();
   });
 
-  it("keeps the PR #88 private /research guard", async () => {
+  it("keeps a single home search launcher in the header without a floating launcher or footer toggle", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter initialEntries={["/"]}><SiteLayout days={[]}><p>首页</p></SiteLayout></MemoryRouter>);
+    const trigger = screen.getByRole("button", { name: "打开小马检索" });
+    expect(trigger.closest("header")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "打开小马 AI 检索" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "小马检索" })).toBeTruthy();
+  });
+
+  it.each(["/reports", "/reports/2026-12-14", "/topics", "/topics/kv-reuse", "/group-mods", "/contributors"])(
+    "floats a single search trigger on %s and dismisses its sign-in notice on outside press", path => {
+      vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+      vi.stubEnv("VITE_CHAT_API_URL", "");
+      render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
+      const trigger = screen.getByRole("button", { name: "打开小马检索" });
+      expect(trigger.closest("header")).toBeNull();
+      expect(document.querySelector(".wb-selection-assistant-trigger[data-side]")).toBe(trigger);
+      expect(document.querySelector(".site-assistant-slot")).toBeNull();
+      expect(screen.queryByRole("button", { name: /检索入口/ })).toBeNull();
+      fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "小马检索" });
+      expect(dialog.querySelector("a")?.getAttribute("href")).toContain("login");
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    }
+  );
+  it("moves the launcher on navigation and closes the old prompt without duplicating the assistant", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter><SiteLayout days={[]}>
+      <Link to="/reports">读日报</Link><Link to="/">回总览</Link>
+    </SiteLayout></MemoryRouter>);
+    const trigger = () => screen.getByRole("button", { name: "打开小马检索" });
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByText("读日报"));
+    expect(trigger().hasAttribute("data-side")).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "小马检索" })).toBeNull();
+    fireEvent.click(trigger());
+    fireEvent.keyDown(trigger(), { key: "Escape" });
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByText("回总览"));
+    expect(trigger().closest("header")).toBeTruthy();
+    expect(document.querySelector(".wb-selection-assistant-trigger")).toBeNull();
+  });
+
+  it.each(["/research", "/login", "/register"])("avoids redundant controls on %s", path => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    render(<MemoryRouter initialEntries={[path]}><SiteLayout days={[]}><p>内容</p></SiteLayout></MemoryRouter>);
+    expect(screen.queryByRole("button", { name: /打开小马|检索入口/ })).toBeNull();
+  });
+
+  it("keeps the report controls outside the text and returns keyboard focus when closing navigation", () => {
+    vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
+    vi.stubEnv("VITE_CHAT_API_URL", "");
+    const onOpen = vi.fn();
+    render(<MemoryRouter initialEntries={["/reports/2026-12-14"]}><SiteLayout days={[]}>
+      <OriginalNotesDrawer open={false} onOpen={onOpen} onClose={vi.fn()} onCollapse={vi.fn()}>内容</OriginalNotesDrawer>
+    </SiteLayout></MemoryRouter>);
+    const tools = screen.getByRole("group", { name: "阅读工具" });
+    expect(tools.closest("main")).toBeNull();
+    fireEvent.click(within(tools).getByRole("button", { name: "笔记" }));
+    expect(onOpen).toHaveBeenCalledOnce();
+    const menu = screen.getByRole("button", { name: "展开导航菜单" });
+    fireEvent.click(menu);
+    const nav = screen.getByRole("navigation", { name: "移动端主导航" });
+    fireEvent.keyDown(within(nav).getByRole("link", { name: "贡献者" }), { key: "Escape" });
+    expect(document.activeElement).toBe(menu);
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the PR #88 private /research guard and the footer visibility toggle", async () => {
     vi.stubEnv("VITE_WORKBENCH_MODE", "enabled");
     vi.stubEnv("VITE_CHAT_API_URL", "/api/chat");
     render(<MemoryRouter><SiteLayout days={[]}>

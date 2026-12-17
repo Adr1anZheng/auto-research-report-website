@@ -34,7 +34,7 @@ export default function TopicDirectory({ index, error }: { index?: TopicIndex | 
           <h1>技术专题</h1>
           <p>综合前沿论文与多期社区工程证据，深入理解关键推理技术机制、优化路线与适用边界。</p>
         </div>
-        <div className="topic-dir-summary">
+        <div className="topic-dir-summary directory-summary">
           <div>
             <strong>{publishedTopics.length + 1}</strong>
             <span>核心专题</span>

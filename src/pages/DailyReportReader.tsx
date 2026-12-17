@@ -106,7 +106,7 @@ export default function DailyReportReader({
   version: Version;
   result?: { data?: Report; error?: string };
 }) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const record = catalog.days[day];
   const report = result?.data;
   const readerIntro = useMemo(() => report ? publicDailyIntro(report) : [], [report]);
@@ -115,8 +115,15 @@ export default function DailyReportReader({
   const flow = useMemo(() => (report ? reportFlow(report, version.sha256) : []), [report, version.sha256]);
   const section = query.get("section");
 
-  const [sourceFilter, setSourceFilter] = useState<"" | "vllm" | "ascend" | "paper">("");
-  const [searchTerm, setSearchTerm] = useState("");
+  const source = query.get("readerSource");
+  const sourceFilter = source === "vllm" || source === "ascend" || source === "paper" ? source : "";
+  const searchTerm = query.get("readerQuery") ?? "";
+  function updateFilters(source: string, term: string) {
+    const next = new URLSearchParams(query);
+    if (source) next.set("readerSource", source); else next.delete("readerSource");
+    if (term) next.set("readerQuery", term); else next.delete("readerQuery");
+    setQuery(next, { replace: true });
+  }
   const [activeSection, setActiveSection] = useState<string>("");
   const [tocMobileOpen, setTocMobileOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string>("");
@@ -124,10 +131,35 @@ export default function DailyReportReader({
   const articleRef = useRef<HTMLElement>(null);
   const [noteSelection, setNoteSelection] = useState<PublicSelection | null>(null);
   const [requestedNotes, setRequestedNotes] = useState<string[] | null>(null);
+  const needle = searchTerm.trim().toLowerCase().replace(/^#\s*/, "");
+  const isFiltering = Boolean(sourceFilter || needle);
+  // Preserve original indexes for chapter numbers, feedback and note pointers.
+  const { sections, totalEntries, matchedEntryCount } = useMemo(() => {
+    let totalEntries = 0;
+    let matchedEntryCount = 0;
+    const sections = (report?.sections ?? []).flatMap((item, sectionIndex) => {
+      const matches = new Set<number>();
+      item.blocks.forEach((block, index) => {
+        if (block.kind !== "entry") return;
+        totalEntries++;
+        if (sourceFilter && entrySourceKind(block.number, block.workId) !== sourceFilter) return;
+        if (needle) {
+          const body = block.paragraphs.flatMap(p => p.map(x => x.text)).join(" ");
+          if (!`${block.number} ${block.title} ${block.workId ?? ""} ${body}`.toLowerCase().includes(needle)) return;
+        }
+        matches.add(index);
+      });
+      matchedEntryCount += matches.size;
+      if (isFiltering && !matches.size && item.key !== "summary" && item.key !== "flow") return [];
+      return [{ item, sectionIndex, matches }];
+    });
+    return { sections, totalEntries, matchedEntryCount };
+  }, [report, isFiltering, sourceFilter, needle]);
+  const filteredAnchor = isFiltering && section && !sections.some(({ item, matches }) =>
+    item.key === section || item.blocks.some((block, i) => matches.has(i) && block.kind === "entry" && block.number === section),
+  );
 
   useEffect(() => {
-    setSourceFilter("");
-    setSearchTerm("");
     setTocMobileOpen(false);
   }, [day, version.sha256]);
 
@@ -159,8 +191,8 @@ export default function DailyReportReader({
       return () => window.removeEventListener("scroll", onScroll);
     }
 
-    const elements = report.sections
-      .map((s) => document.getElementById(s.key))
+    const elements = sections
+      .map(({ item }) => document.getElementById(item.key))
       .filter((el): el is HTMLElement => Boolean(el));
 
     const observer = new IntersectionObserver(
@@ -178,7 +210,7 @@ export default function DailyReportReader({
       window.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
-  }, [report]);
+  }, [report, sections]);
 
   if (result?.error) {
     return (
@@ -204,22 +236,6 @@ export default function DailyReportReader({
     next.set("section", anchor);
     return { pathname: `/reports/${day}`, search: next.toString() };
   };
-
-  const needle = searchTerm.trim().toLowerCase().replace(/^#\s*/, "");
-  const isFiltering = Boolean(sourceFilter || needle);
-
-  const entryMatch = (block: Extract<Report["sections"][number]["blocks"][number], { kind: "entry" }>) => {
-    const kind = entrySourceKind(block.number, block.workId);
-    if (sourceFilter && kind !== sourceFilter) return false;
-    if (!needle) return true;
-    const textBody = block.paragraphs.flatMap((p) => p.map((x) => x.text)).join(" ");
-    return `${block.number} ${block.title} ${block.workId ?? ""} ${textBody}`.toLowerCase().includes(needle);
-  };
-
-  const allEntries = report.sections.flatMap((s) =>
-    s.blocks.filter((b): b is Extract<typeof b, { kind: "entry" }> => b.kind === "entry"),
-  );
-  const matchedEntryCount = isFiltering ? allEntries.filter(entryMatch).length : allEntries.length;
 
   function copyAnchorLink(anchor: string) {
     const url = new URL(window.location.href);
@@ -316,7 +332,7 @@ export default function DailyReportReader({
         <div className="segmented-pills" role="group" aria-label="按来源筛选本期条目">
           {(
             [
-              ["", `全部 (${allEntries.length})`],
+              ["", `全部 (${totalEntries})`],
               ["vllm", `vLLM (${report.counts.upstream})`],
               ["ascend", `Ascend (${report.counts.ascend})`],
               ...(report.counts.papers > 0 ? ([["paper", `论文 (${report.counts.papers})`]] as const) : []),
@@ -327,7 +343,7 @@ export default function DailyReportReader({
               type="button"
               aria-pressed={sourceFilter === key}
               className={sourceFilter === key ? "pill-btn active" : "pill-btn"}
-              onClick={() => setSourceFilter(key as typeof sourceFilter)}
+              onClick={() => updateFilters(key, searchTerm)}
             >
               {label}
             </button>
@@ -339,7 +355,7 @@ export default function DailyReportReader({
           <input
             type="search"
             value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
+            onChange={(event) => updateFilters(sourceFilter, event.target.value)}
             placeholder="在本期正文中检索算子、模型、PR 编号…"
             aria-label="在本期正文中检索"
             autoComplete="off"
@@ -349,7 +365,7 @@ export default function DailyReportReader({
               type="button"
               className="archive-clear-input"
               aria-label="清空页内搜索"
-              onClick={() => setSearchTerm("")}
+              onClick={() => updateFilters(sourceFilter, "")}
             >
               <X size={13} />
             </button>
@@ -359,17 +375,17 @@ export default function DailyReportReader({
         {isFiltering && (
           <div className="reader-filter-status" role="status">
             <span>
-              命中 <strong>{matchedEntryCount}</strong> / {allEntries.length} 条
+              命中 <strong>{matchedEntryCount}</strong> / {totalEntries} 条
             </span>
             <button
               type="button"
               className="filter-reset-btn"
               onClick={() => {
-                setSourceFilter("");
-                setSearchTerm("");
+                updateFilters("", "");
+                if (filteredAnchor) requestAnimationFrame(() => document.getElementById(section)?.scrollIntoView({ block: "start" }));
               }}
             >
-              <RotateCcw size={12} aria-hidden /> 重置
+              <RotateCcw size={12} aria-hidden /> {filteredAnchor ? "清除筛选并跳转" : "重置"}
             </button>
           </div>
         )}
@@ -377,7 +393,12 @@ export default function DailyReportReader({
 
       {/* Main 2-Column Reader Workspace */}
       <div className="docx-columns reader-columns">
-        <aside className="reader-toc-wrap">
+        <aside className="reader-toc-wrap" onKeyDown={event => {
+          if (event.key === "Escape") {
+            setTocMobileOpen(false);
+            event.currentTarget.querySelector("button")?.focus();
+          }
+        }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTocMobileOpen(false); }}>
           <button
             type="button"
             className="reader-toc-mobile-btn"
@@ -385,7 +406,7 @@ export default function DailyReportReader({
             onClick={() => setTocMobileOpen((v) => !v)}
           >
             <ListTree size={16} aria-hidden />
-            <span>本期章节目录（{report.sections.length} 章）</span>
+            <span>本期章节目录（{sections.length} 章）</span>
             <ChevronDown size={15} aria-hidden />
           </button>
 
@@ -398,15 +419,18 @@ export default function DailyReportReader({
               <strong>本期目录</strong>
             </div>
 
-            {report.sections.map((item, idx) => {
-              const sectionEntries = item.blocks.filter((b) => b.kind === "entry").length;
+            {sections.map(({ item, sectionIndex: idx, matches }) => {
+              const sectionEntries = matches.size;
               const isCurrent = currentHighlightedSection === item.key;
               return (
                 <Link
                   key={item.key}
                   to={reportLink(item.key)}
                   aria-current={isCurrent ? "location" : undefined}
-                  onClick={() => setTocMobileOpen(false)}
+                  onClick={() => {
+                    setTocMobileOpen(false);
+                    if (section === item.key) document.getElementById(item.key)?.scrollIntoView({ block: "start" });
+                  }}
                 >
                   <span className="toc-index">{String(idx + 1).padStart(2, "0")}</span>
                   <span className="toc-text">{stripLeadingIndex(item.title)}</span>
@@ -418,17 +442,7 @@ export default function DailyReportReader({
         </aside>
 
         <article className="docx-article reader-article" ref={articleRef}>
-          {report.sections.map((item, sectionIndex) => {
-            const entryBlocks = item.blocks.filter(
-              (b): b is Extract<typeof b, { kind: "entry" }> => b.kind === "entry",
-            );
-            const visibleEntries = isFiltering ? entryBlocks.filter(entryMatch) : entryBlocks;
-
-            // Hide empty content chapters when filtering entries, keeping summary & flow visible if not searching
-            if (isFiltering && item.key !== "summary" && item.key !== "flow" && visibleEntries.length === 0) {
-              return null;
-            }
-
+          {sections.map(({ item, sectionIndex, matches }) => {
             const isSummary = item.key === "summary";
 
             return (
@@ -496,6 +510,17 @@ export default function DailyReportReader({
                     }
                     if (block.kind === "group") {
                       if (isFiltering) return null;
+                      const next = item.blocks[index + 1];
+                      const after = item.blocks[index + 2];
+                      if (next?.kind === "entry" && (!after || after.kind === "group")) {
+                        const title = next.title.replace(/\s/g, "");
+                        const group = block.title.replace(/\s/g, "");
+                        // Single-entry headings sometimes omit a short qualifier in the entry title.
+                        let prefix = 0;
+                        while (prefix < group.length && group[prefix] === title[prefix]) prefix++;
+                        if (group === title || (group.length >= 14 && prefix >= 10 && title.length - group.length <= 3
+                          && title.length > group.length && title.endsWith(group.slice(prefix)))) return null;
+                      }
                       return (
                         <h3 key={index} className="reader-group-heading">
                           {block.title}
@@ -503,7 +528,7 @@ export default function DailyReportReader({
                       );
                     }
 
-                    if (isFiltering && !entryMatch(block)) return null;
+                    if (!matches.has(index)) return null;
 
                     const sourceTone = entrySourceKind(block.number, block.workId);
                     const parsedRows = block.paragraphs.map((parts, paragraphIndex) => ({ ...parseEntryParagraph(parts), paragraphIndex }));
@@ -607,8 +632,7 @@ export default function DailyReportReader({
                 type="button"
                 className="docx-secondary"
                 onClick={() => {
-                  setSourceFilter("");
-                  setSearchTerm("");
+                  updateFilters("", "");
                 }}
               >
                 显示本期全部内容

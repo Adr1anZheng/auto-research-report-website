@@ -1,8 +1,11 @@
+import inferenceStages from "../inference-stages.json";
+import { normalizeTerms } from "../navigation-terms";
 import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import "./report-controls.css";
 import { useMemo } from "react";
 import {
+  CalendarDays, Download,
   ArrowRight,
   ArrowUpRight,
   GitPullRequest,
@@ -14,20 +17,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "../pages/chapter-intros";
 import type { IndexedPR } from "../pages/InferenceMap";
 import ReportCounts from "../pages/ReportCounts";
-import { ArchiveHeading } from "./ReportFrame";
-import { useJson, type Catalog } from "../pages/report-preview-data";
+import { historyArchive, useJson, type Catalog } from "../pages/report-preview-data";
 import "./archive.css";
 
-const stageOptions = [
-  ["startup", "模型准备"],
-  ["scheduling", "请求调度"],
-  ["prefill", "输入处理"],
-  ["pd_transfer", "P/D 缓存交接"],
-  ["decode", "循环生成"],
-  ["speculative", "推测解码"],
-  ["output_return", "输出返回"],
-  ["resource_reclaim", "资源回收与缓存保留"],
-] as const;
+const stageOptions = Object.entries(inferenceStages);
+const workbench = import.meta.env.VITE_WORKBENCH_MODE === "enabled";
 
 const stageMap: Record<string, string> = Object.fromEntries(stageOptions);
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -84,7 +78,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
     return map;
   }, [flowResult?.data]);
 
-  const needle = q.trim().toLowerCase().replace(/^#\s*/, "");
+  const needle = normalizeTerms(q.trim()).replace(/^#\s*/, "");
   const isEntryFiltering = Boolean(needle || stage);
 
   const filteredIssues = useMemo(() => {
@@ -105,7 +99,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
         if (stage && pr.stage !== stage) return false;
         if (needle) {
           const prNum = pr.workId.split("#").at(-1) ?? "";
-          const hay = `${pr.title} ${prNum} ${pr.number} ${stageMap[pr.stage] ?? ""}`.toLowerCase();
+          const hay = normalizeTerms(`${pr.title} ${prNum} ${pr.number} ${stageMap[pr.stage] ?? ""}`);
           return hay.includes(needle) || day.includes(needle);
         }
         return true;
@@ -141,7 +135,29 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
   return (
     <div className="archive-v3">
       {/* Masthead */}
-      <ArchiveHeading />
+      <header className="archive-hero">
+        <div className="archive-hero-copy">
+          <span className="docx-eyebrow">
+            <CalendarDays size={14} aria-hidden /> REPORT ARCHIVE
+          </span>
+          <h1>日报档案</h1>
+          {!workbench && days[0] && <Link {...intent} className="archive-latest" to={`/reports/${days[0]}`}>阅读最新一期 · {days[0]} ↗</Link>}
+          <p>按北京时间自然日归档，支持跨期检索工程 PR 与推理环节。工程条目按期累计，同一 PR 跨期可重复计入。</p>
+        </div>
+        {workbench && <div className="directory-summary" data-selection-ignore="true">
+          <div><strong>{days.length}</strong><span>收录期数</span></div>
+          {days[0] && <Link {...intent} className="directory-action" to={`/reports/${days[0]}`}>
+            阅读最新一期 <ArrowUpRight size={16} aria-hidden />
+            <small>{days[0]}</small>
+          </Link>}
+        </div>}
+      </header>
+      <details className="archive-history">
+        <summary>历史下载与累计数据</summary>
+        <a className="docx-secondary archive-zip-btn" href={historyArchive}>
+          <Download size={16} aria-hidden />
+          <span>历史 Word 原件归档 ZIP（10-23 至 11-08）</span>
+        </a>
 
       {/* Archive Summary Strip */}
       <dl className="archive-kpi-strip" aria-label="档案累计规模">
@@ -170,6 +186,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
           </dd>
         </div>
       </dl>
+      </details>
 
       {/* Interactive Search & Filter Console */}
       <section className="archive-toolbar" aria-label="档案检索与筛选">
@@ -180,7 +197,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
               type="search"
               value={q}
               onChange={(event) => updateParam("q", event.target.value)}
-              placeholder="跨期搜索日期、PR 标题或 #编号（如 #21519、FlashAttn、推测解码）…"
+              placeholder="搜索日期、PR 标题或 #编号"
               aria-label="搜索日报或 PR"
               autoComplete="off"
             />
@@ -237,6 +254,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
             <div className="archive-month-pills" role="group" aria-label="月份筛选">
               <button
                 type="button"
+                aria-pressed={!month}
                 className={!month ? "preset-chip active" : "preset-chip"}
                 onClick={() => updateParam("month", "")}
               >
@@ -246,6 +264,7 @@ export default function ArchivePage({ catalog, days }: { catalog: Catalog; days:
                 <button
                   key={m}
                   type="button"
+                  aria-pressed={month === m}
                   className={month === m ? "preset-chip active" : "preset-chip"}
                   onClick={() => updateParam("month", m)}
                 >

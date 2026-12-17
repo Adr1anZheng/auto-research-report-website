@@ -5,6 +5,7 @@ import { HashRouter } from "react-router-dom";
 import { AsyncLoadBoundary, PageLoadError } from "./shell/AsyncLoadBoundary";
 import "./base.css";
 import LoadingSkeleton from "./shell/LoadingSkeleton";
+if (import.meta.env.VITE_WORKBENCH_MODE === "enabled") document.documentElement.dataset.edition = "workbench";
 const Site = import.meta.env.MODE === "legacy"
   ? lazy(() => import("./App"))
   : lazy(() => import("./pages/DocxPreview"));
