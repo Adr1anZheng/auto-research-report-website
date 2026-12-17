@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MessageCircle, MessageCircleOff, NotebookPen } from "lucide-react";
+import { NotebookPen } from "lucide-react";
 import { sourceIdentity, resolvePublicSelection, type PublicSource, type PublicProjection, type PublicSelection } from "./public-content-source";
 import { textNodesRange, type NoteMarkSegment } from "./public-selection-range";
 import { useWorkbenchSession } from "./WorkbenchSession";
 import WorkbenchTopicSelection, { type NoteDrafts } from "./WorkbenchTopicSelection";
-import { useTopicThreads } from "./WorkbenchTopicCommentForm";
+import WorkbenchCommentPanel from "./WorkbenchCommentPanel";
+import { useTopicThreads, type CommentDraft } from "./WorkbenchTopicCommentForm";
 import type { PublicNoteView } from "./public-notes-model";
 
 type Props = {
@@ -18,7 +19,13 @@ type Props = {
 
 export default function WorkbenchTopicCommentMarks({ container, source, blocks, segmentsFor, notes }: Props) {
   const identity = sourceIdentity(source);
-  const threads = useTopicThreads(identity);
+  const [panel, setPanel] = useState(false);
+  const [discussion, setDiscussion] = useState<PublicSelection>();
+  const [sending, setSending] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const comments = useTopicThreads(identity, panel);
+  const threads = comments.items;
+  const drafts = useRef(new Map<string, CommentDraft>()).current;
   const [hidden, setHidden] = useState(false);
   const [active, setActive] = useState<string>();
   const [savingNote, setSavingNote] = useState(false);
@@ -26,9 +33,57 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   const noteDrafts = useRef<NoteDrafts>(new Map()).current;
   const onClearMemory = useWorkbenchSession()?.onClearMemory;
   useLayoutEffect(() => onClearMemory?.(() => {
+    drafts.clear();
+    setDiscussion(undefined);
+    setPanel(false);
     noteDrafts.clear();
     setActive(undefined);
-  }), [onClearMemory, noteDrafts]);
+  }), [onClearMemory, noteDrafts, drafts]);
+
+  function closePanel() {
+    setPanel(false);
+    setDiscussion(undefined);
+    setUnavailable(false);
+  }
+
+  function discuss(selection: PublicSelection) {
+    if (savingNote || sending) return;
+    setActive(undefined);
+    setPanel(true);
+    setHidden(false);
+    setDiscussion(selection);
+  }
+
+  // Re-measure after the rail has taken its space. Never select arbitrary matching
+  // text or change the browser selection (which would reopen the authoring toolbar).
+  useLayoutEffect(() => {
+    if (!discussion) return;
+    const frame = requestAnimationFrame(() => {
+      try {
+        const parts = segmentsFor(discussion);
+        if (!parts.length) throw Error();
+        let expanded = false;
+        for (const { block } of parts) {
+          for (let node: HTMLElement | null = block; node && node !== container; node = node.parentElement) {
+            if (node instanceof HTMLDetailsElement && !node.open) { node.open = true; expanded = true; }
+          }
+        }
+        const first = parts[0];
+        const range = textNodesRange(first.nodes, first.start, first.end);
+        if (!range || !range.getClientRects().length) throw Error();
+        first.block.scrollIntoView({ block: "center", behavior: "instant" });
+        const line = range.getClientRects()[0];
+        if (!container.closest("dialog[open]")) {
+          const mobile = window.matchMedia("(max-width: 900px)").matches;
+          const target = (mobile ? window.innerHeight * .46 : window.innerHeight) / 2 + 28;
+          window.scrollBy({ top: line.top - target, behavior: "instant" });
+        }
+        setUnavailable(false);
+        if (expanded) setRevision(n => n + 1);
+      } catch { setUnavailable(true); }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [discussion, container, segmentsFor]);
   const annotations = useMemo(() => {
     const groups = new Map<string, PublicNoteView[]>();
     for (const note of notes) {
@@ -113,7 +168,7 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         }
         badges.push({ left, top, width });
         return [{ thread, matching, count, selection, range, block, top, left, width, lines: rects.map(rect => ({
-          left: rect.left - base.left, top: rect.bottom - base.top - 1, width: rect.width,
+          left: rect.left - base.left, top: rect.top - base.top, width: rect.width, height: rect.height,
         })) }];
       } catch { return []; }
     });
@@ -133,38 +188,46 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
     function openAt(event: MouseEvent) {
       if (event.target instanceof Element && event.target.closest("button,a,input,textarea,[data-selection-ignore=true]")) return;
       if (!window.getSelection()?.isCollapsed) return;
-      const match = marks.find(m => [...m.range.getClientRects()].some(r =>
+      // A note and a discussion can share a quote. The yellow line opens
+      // the public thread, and the separate notebook badge opens the note.
+      const hits = marks.filter(m => [...m.range.getClientRects()].some(r =>
         event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom + 3));
-      if (match && !savingNote) setActive(match.thread.key);
+      const match = hits.find(m => !m.matching) ?? hits[0];
+      if (!match || savingNote || sending) return;
+      if (match.matching) { closePanel(); setActive(match.thread.key); }
+      else discuss(match.selection);
     }
     container.addEventListener("click", openAt);
     return () => container.removeEventListener("click", openAt);
-  }, [container, marks, hidden, savingNote]);
+  }, [container, marks, savingNote, sending]);
 
-  const selected = marks.find(m => m.thread.key === active);
+  const selected = marks.find(m => m.thread.key === active && m.matching);
+  const current = discussion?.target.anchor;
   const host = container.closest("dialog[open]") ?? document.body;
   return <>
     <div ref={layer} className="topic-comment-marks" data-selection-ignore="true" data-topic-comment="">
-      {marks.map(({thread, matching, count, selection, lines, top, left, width}) => <div key={thread.key}>
+      {marks.map(({thread, matching, count, selection, lines, top, left, width}) => <div key={thread.key}
+        data-current={!matching && thread.anchor === current}>
         {!matching && lines.map((rect, i) => <span className="topic-comment-line" key={i} style={rect} />)}
         <button type="button" className={matching ? "topic-comment-count topic-note-badge" : "topic-comment-count"}
-          disabled={savingNote} aria-expanded={thread.key === active}
+          disabled={savingNote || sending} aria-expanded={matching ? thread.key === active : thread.anchor === current}
           aria-label={`查看 ${count} 条${matching ? "笔记" : "评论"}：${selection.highlightText.slice(0, 32)}`} style={{ left, top, width }}
-          onClick={() => setActive(thread.key === active ? undefined : thread.key)}>
+          onClick={() => {
+            if (matching) { closePanel(); setActive(thread.key === active ? undefined : thread.key); }
+            else discuss(selection);
+          }}>
           {matching && <NotebookPen size={12} aria-hidden />}
           {(!matching || count > 1) && (count > 99 ? "99+" : count)}
         </button>
       </div>)}
     </div>
-    {!!threads.length && createPortal(<button type="button" data-selection-ignore="true"
-      className="public-notes-tab topic-comments-toggle" disabled={savingNote} aria-pressed={!hidden}
-      title={hidden ? "显示评论" : "隐藏评论"} aria-label={hidden ? "显示评论" : "隐藏评论"}
-      onClick={() => { setActive(undefined); setHidden(!hidden); }}>
-      {hidden ? <MessageCircle size={15} aria-hidden/> : <MessageCircleOff size={15} aria-hidden/>}
-      评论
-    </button>, host)}
+    {createPortal(<WorkbenchCommentPanel open={panel} source={source} blocks={blocks} comments={comments}
+      discussion={discussion} drafts={drafts} sending={sending} onSaving={setSending} unavailable={unavailable}
+      hidden={hidden} disabled={savingNote} onToggleMarks={() => { setHidden(!hidden); setDiscussion(undefined); }}
+      onOpen={() => { setActive(undefined); setPanel(true); }} onClose={closePanel}
+      onActivate={discuss} />, host)}
     {selected && <WorkbenchTopicSelection key={selected.thread.key} notes={selected.matching}
-      range={selected.range} selection={selected.selection} message="" threadOnly={!selected.matching}
+      range={selected.range} selection={selected.selection} message=""
       noteDrafts={noteDrafts} savingNote={savingNote} onSavingNote={setSavingNote}
       onDismiss={() => { if (!savingNote) setActive(undefined); }} onCopy={() => {}} />}
   </>;

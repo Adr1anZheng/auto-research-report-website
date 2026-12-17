@@ -25,7 +25,6 @@ interface Props {
   onDismiss: () => void;
   onCopy: () => void;
   canNote?: boolean;
-  threadOnly?: boolean;
   notes?: PublicNoteView[];
   noteDrafts?: NoteDrafts;
   savingNote?: boolean;
@@ -120,11 +119,11 @@ function QuoteNote({ selection, api, visible, existing, noteDrafts, onSavingNote
 
 // Render outside the article so buttons never change the projection used by
 // feedback, notes or copied links. Stay inside the top layer for modal readers.
-export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes, noteDrafts, savingNote, onSavingNote, onPageFeedback, feedbackOnly, context, media, imageUrl }: Props) {
+export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, notes, noteDrafts, savingNote, onSavingNote, onPageFeedback, feedbackOnly, context, media, imageUrl }: Props) {
   const panel = useRef<HTMLElement>(null);
   const revealed = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [editor, setEditor] = useState<Mode | undefined>(threadOnly ? "comment" : undefined);
+  const [editor, setEditor] = useState<Mode | undefined>();
   const [noteOpened, setNoteOpened] = useState(false);
   const [feedbackOpened, setFeedbackOpened] = useState(false);
   const [question, setQuestion] = useState("");
@@ -251,12 +250,12 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      if (open && !existing && !threadOnly) collapse(); else dismiss.current();
+      if (open && !existing) collapse(); else dismiss.current();
     }
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && panel.current?.contains(event.target)) return;
       if (resolvingQuestion && event.target instanceof Element && event.target.closest(pendingQuestionSelector)) return;
-      if (open && !existing && !threadOnly && !(event.target instanceof Element && event.target.closest("[data-topic-comment]"))) setEditor(undefined);
+      if (open && !existing && !(event.target instanceof Element && event.target.closest("[data-topic-comment]"))) setEditor(undefined);
       else dismiss.current();
     }
     document.addEventListener("keydown", close, true);
@@ -265,9 +264,10 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       document.removeEventListener("keydown", close, true);
       document.removeEventListener("pointerdown", outside, true);
     };
-  }, [open, threadOnly, existing, resolvingQuestion]);
+  }, [open, existing, resolvingQuestion]);
 
   const switchTo = (mode: Mode, button: HTMLButtonElement) => {
+    document.dispatchEvent(new Event("workbench-close-comments"));
     trigger.current = button;
     if (mode === "note") setNoteOpened(true);
     if (mode === "feedback") setFeedbackOpened(true);
@@ -302,10 +302,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
         event.target.form?.requestSubmit();
       }
     }}>
-    {threadOnly ? <div className="topic-quote-bar topic-thread-heading">
-      <MessageSquareText size={16} aria-hidden /> 选文讨论
-      <button type="button" aria-label="关闭讨论" onClick={onDismiss}><X size={16} aria-hidden /></button>
-    </div> : <div className="topic-quote-bar" role="group" aria-label="选文操作">
+    <div className="topic-quote-bar" role="group" aria-label="选文操作">
       {selection ? <>
         {assistant && <button type="button" aria-pressed={editor === "ask"} onClick={e => switchTo("ask", e.currentTarget)}>
           <Sparkles size={16} aria-hidden />问 AI</button>}
@@ -323,7 +320,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       </>}
       {open ? <button type="button" onClick={collapse}>收起</button>
         : <button type="button" aria-label="清除选文" onClick={() => dismiss.current()}><X size={16} aria-hidden /></button>}
-    </div>}
+    </div>
     {selection && message && <p role="status">{message}</p>}
     {feedbackOnly && context && <p>{context}</p>}
     {media && /^[a-f0-9]{64}$/.test(media) && <img className="public-selection-image" alt="选取的图片" src={import.meta.env.BASE_URL + "feedback-pages/media/" + media + ".png"} />}
@@ -332,7 +329,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
       <div hidden={editor !== "comment"}>
         <TopicCommentForm selection={selection} visible={editor === "comment"} />
       </div>
-      {threadOnly ? null : !state?.session || !member ? <Link to={loginRouteFor(publicSelectionPath(selection.target))}>登录后使用</Link>
+      {!state?.session || !member ? <Link to={loginRouteFor(publicSelectionPath(selection.target))}>登录后使用</Link>
         : member.role === "viewer" || member.read_only ? <p>当前账号仅可查看。</p>
         : <>
           {assistant && <form hidden={editor !== "ask"} onSubmit={event => {
