@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { AgentSelectionProvider, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
+import { AgentSelectionProvider, selectionQuestion, type AgentSelectionDraft } from "../pages/AgentSelectionContext";
 import { useWorkbenchSession } from "../pages/WorkbenchSession";
 import { researchPath } from "../pages/workbench-navigation";
 import { WorkbenchApi } from "../pages/workbench-api";
@@ -72,11 +72,15 @@ export default function WorkbenchSelectionAssistant({ children, hidden = false, 
   const close = () => { setPanel(null); setSearch(""); trigger.current?.focus(); };
   useEffect(() => { setPanel(null); setSearch(""); setDeleted(new Set()); }, [scope]);
   useEffect(() => state?.onClearMemory?.(() => { api.clear(); setPanel(null); setSearch(""); setDeleted(new Set()); }), [api, state?.onClearMemory]);
-  function openSelection(reference: StructuredReferenceChip, quote: string) {
-    if (!enabled || latestScope.current !== scope) return;
+  function openSelection(reference: StructuredReferenceChip, quote: string, question?: string) {
+    if (!enabled || latestScope.current !== scope) return false;
+    const previous = panel?.draft?.question;
+    if (previous && previous.status !== "accepted") return false;
     if (reference.studyId) setSearch(`?${new URLSearchParams({ project: reference.studyId })}`);
     setQuoteExpanded(false);
-    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote } });
+    setPanel({ scope, draft: { id: crypto.randomUUID(), reference: { ...reference }, quote,
+      question: question ? selectionQuestion(question) : undefined } });
+    return true;
   }
   const bridge = enabled ? { openSelection } : null;
   return <AgentSelectionProvider value={bridge}>{children}

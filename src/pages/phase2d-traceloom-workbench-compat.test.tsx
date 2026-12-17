@@ -166,6 +166,8 @@ beforeEach(async () => {
     const url = new URL(String(input), "http://fixture.test"), path = url.pathname, method = init.method ?? "GET";
     const body = init.body ? JSON.parse(String(init.body)) : {};
     // Serve only the actual published index and content-addressed documents.
+    if (method === "GET" && path === "/api/feedback/v1/topic-comments" && url.searchParams.has("source"))
+      return json({ items: [], next: null });
     // Other feedback endpoints still reach the unexpected-request assertion.
     if (method === "GET" && /^\/feedback-pages\/(?:index\.json|documents\/[a-f0-9]{64}\.json)$/.test(path)) {
       const bytes = await publicText(path.slice(1));

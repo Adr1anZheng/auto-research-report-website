@@ -94,9 +94,7 @@ describe.skipIf(process.env.WORKBENCH_IME_BROWSER !== "1")("assistant IME / real
         const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
         element.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
       });
-      const expand = page.getByRole("button", { name: "展开选文面板" });
-      await page.waitForFunction(() => !!document.querySelector('.public-selection-rail[data-present="true"]'));
-      if (await expand.isVisible()) await expand.click();
+      await page.getByRole("button", { name: "问 AI", exact: true }).click();
       await page.getByRole("button", { name: "放入AI助手", exact: true }).click();
       await page.getByRole("dialog", { name: "小马 AI 检索" }).waitFor();
       await page.getByText("日报选文", { exact: true }).waitFor();

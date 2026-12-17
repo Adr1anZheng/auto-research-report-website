@@ -1,3 +1,4 @@
+import { NoteBody } from "./WorkbenchNoteField";
 import { useEffect, useRef, useState } from "react";
 import type { NotesClientLike, PrivateNoteItem, PrivateNoteUpsertEvent, NoteQuota } from "./workbench-agent-contracts";
 import { AgentApiError, isAgentAbortError } from "./workbench-agent-contracts";
@@ -92,7 +93,7 @@ export default function WorkbenchLocalFileNotes({ notesApi, fileId, context, can
           const available = !note.sourceDeleted && !note.sourceUnavailable && (!note.sourceState || note.sourceState === "available");
           return <li className="public-notes-item" key={note.noteId} data-color={note.color}>
             {available ? note.highlightText && <blockquote>{sliceCodePoints(note.highlightText, 160)}</blockquote> : <p>{note.sourceState === "deleted" || note.sourceDeleted ? "来源已删除" : "当前范围已不可用"}</p>}
-            {note.noteMarkdown && <p className="public-notes-note">{note.noteMarkdown}</p>}
+            {note.noteMarkdown && <NoteBody className="public-notes-note" text={note.noteMarkdown} />}
             <div className="public-notes-meta">{note.tags?.map(tag => <span className="public-notes-tag" key={tag}>#{tag}</span>)}<time>{note.updatedAt?.slice(0, 10)}</time></div>
             <div className="public-notes-actions">
               {available && <button type="button" onClick={() => onJump(note.target, note.target.sessionId)}>查看原文</button>}
