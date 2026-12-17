@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { lazyReader } from "./reader-pages";
+import { lazyReader } from "./lazy-reader";
 import { createTopicRoute } from "./TopicRoute";
 
 // Vite remembers CSS URLs even when the network request fails. Keep the
