@@ -1,3 +1,7 @@
+/* Keep the footer below the fold while a full-page frame is visible. */
+.docx-main:has(> [data-selection-ignore="true"] .skeleton-lines) {
+  min-height: calc(100svh - var(--header-height));
+}
 .loading-skeleton {
   position: relative;
   display: grid;

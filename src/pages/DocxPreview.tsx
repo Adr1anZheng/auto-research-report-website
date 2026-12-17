@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo } from "react";
-import { Link, Route, Routes, useLocation, useMatch, useParams, useSearchParams } from "react-router-dom";
+import { Link, Route, Routes, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import type { FlowIndex } from "./chapter-intros";
 import { localReports, useJson, type Catalog, type Report } from "./report-preview-data";
 import TopicPages, { preloadTopicReader, topicReaderKey } from "./BrowserTopicPages";
@@ -22,9 +22,7 @@ const GroupMods = lazy(() => import("./GroupMods"));
 const AuthLoginPage = lazy(() => import("./AuthLoginPage"));
 const AuthRegisterPage = lazy(() => import("./AuthRegisterPage"));
 
-function ReaderRoute({ catalog, days }: { catalog: Catalog; days: string[] }) {
-  const { day: requestedDay } = useParams();
-  const day = !requestedDay || requestedDay === "latest" ? days[0] : requestedDay;
+function ReaderRoute({ catalog, days, day }: { catalog: Catalog; days: string[]; day: string }) {
   const [query] = useSearchParams();
   const record = catalog.days[day];
   const requested = query.get("version") ?? record?.current;
@@ -91,39 +89,40 @@ export default function DocxPreview() {
     : <LoadingSkeleton title={title} label={`正在打开${title}…`}
         layout={authRoute ? "form" : workloadRoute || groupRoute || overview ? "grid" : "page"} />;
 
+  function renderPage() {
+    if (sourceRoute) return <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>;
+    if (authRoute) return pathname === "/login" ? <AuthLoginPage /> : <AuthRegisterPage />;
+    if (feedbackRoute) return <ContentFeedback />;
+    if (workloadRoute) return <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>;
+    if (groupRoute) return <Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes>;
+    if (pathname === "/contributors") return <Contributors />;
+    if (workbenchRoute) return <ResearchQuery />;
+    if (topicRoute) {
+      if (awaitingIndex) return fallback;
+      if (topicDirectoryRoute) return <TopicDirectoryRoute index={topics?.data} error={topics?.error} />;
+      return <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>;
+    }
+    if (!overview && !archive && !daily) {
+      return <div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>;
+    }
+    if (result?.error) return (
+      <div className="overview-status-card error" role="alert">
+        {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
+        {result.error}
+      </div>
+    );
+    if (!catalog) return fallback;
+    if (!days.length) return <div className="overview-status-card error" role="alert">索引为空或版本不支持。</div>;
+    if (overview) return <OverviewPage catalog={catalog} days={days} result={flow} />;
+    if (archive) return <ArchivePage catalog={catalog} days={days} />;
+    return <ReaderRoute catalog={catalog} days={days} day={day ?? days[0]} />;
+  }
+
+  const routeKey = topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : pathname;
   return (
     <SiteLayout catalog={catalog} days={days} wide={overview || workbenchRoute || workloadRoute}>
-      <Suspense key={topicRoute ? topicReaderKey(pathname, search) : workbenchRoute ? "research" : pathname} fallback={fallback}>
-        <AsyncLoadBoundary fallback={<PageLoadError />}>
-          {sourceRoute ? (
-            <Routes><Route path="/feedback-source/:id" element={<PinnedPublicPage />} /></Routes>
-          ) : authRoute ? (
-            <Routes><Route path="/login" element={<AuthLoginPage />} /><Route path="/register" element={<AuthRegisterPage />} /></Routes>
-          ) : feedbackRoute ? <ContentFeedback />
-            : workloadRoute ? <Routes><Route path="/workloads/:slug?" element={<WorkloadAnalysis />} /></Routes>
-            : groupRoute ? <Routes><Route path="/group-mods/*" element={<GroupMods />} /></Routes>
-            : pathname === "/contributors" ? <Contributors />
-            : workbenchRoute ? <ResearchQuery />
-            : topicRoute ? (
-              awaitingIndex ? fallback : topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
-                <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>
-            ) : !overview && !archive && !daily ? (
-              <div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>
-            ) : result?.error ? (
-              <div className="overview-status-card error" role="alert">
-                {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
-                {result.error}
-              </div>
-            ) : !catalog ? fallback : !days.length ? (
-              <div className="overview-status-card error" role="alert">索引为空或版本不支持。</div>
-            ) : (
-              <Routes>
-                <Route path="/" element={<OverviewPage catalog={catalog} days={days} result={flow} />} />
-                <Route path="/reports" element={<ArchivePage catalog={catalog} days={days} />} />
-                <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
-              </Routes>
-            )}
-        </AsyncLoadBoundary>
+      <Suspense key={routeKey} fallback={fallback}>
+        <AsyncLoadBoundary fallback={<PageLoadError />}>{renderPage()}</AsyncLoadBoundary>
       </Suspense>
       {!sourceRoute && !authRoute && !workbenchRoute && !feedbackRoute && (import.meta.env.VITE_WORKBENCH_MODE === "enabled" || import.meta.env.VITE_PUBLIC_SELECTION_PREVIEW === "true" || import.meta.env.VITE_WORKBENCH_ORIGIN) && (
         <AsyncLoadBoundary fallback={<p role="status" data-selection-ignore="true">

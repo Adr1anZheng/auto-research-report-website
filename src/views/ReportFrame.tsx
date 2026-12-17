@@ -69,7 +69,8 @@ export function DailySkeleton({ day, days = [] }: { day?: string; days?: string[
         <SkeletonLines />
       </header>
       <div className="report-frame-columns" role="status" aria-busy="true" aria-label="日报正文">
-        <SkeletonLines /><SkeletonLines />
+        <SkeletonLines />
+        <div className="report-frame-body"><SkeletonLines /><SkeletonLines /></div>
       </div>
     </div>
   );
