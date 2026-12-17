@@ -1,4 +1,4 @@
-import { preloadDaily } from "../pages/daily-reader-loader";
+import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import "./report-controls.css";
 import { useMemo } from "react";
@@ -38,7 +38,7 @@ function getWeekday(day: string) {
 }
 
 export default function ArchivePage({ catalog, days }: { catalog: Catalog; days: string[] }) {
-  const intent = useReaderIntent(preloadDaily);
+  const intent = useReaderIntent(DailyReportReader.preload);
   const [params, setParams] = useSearchParams();
   const flowResult = useJson<FlowIndex>("flow-index.json");
 

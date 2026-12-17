@@ -1,4 +1,4 @@
-import { preloadDaily } from "../pages/daily-reader-loader";
+import { DailyReportReader } from "../pages/reader-pages";
 import { useReaderIntent } from "../pages/useReaderIntent";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import "./report-controls.css";
@@ -41,7 +41,7 @@ export default function OverviewPage({
   days: string[];
   result?: { data?: FlowIndex; error?: string };
 }) {
-  const intent = useReaderIntent(preloadDaily);
+  const intent = useReaderIntent(DailyReportReader.preload);
   const [query, setQuery] = useSearchParams();
   const contentRef = useRef<HTMLDivElement>(null);
   const source = query.get("source") ?? "";

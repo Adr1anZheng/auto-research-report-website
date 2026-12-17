@@ -1,18 +1,3 @@
-.topic-skeleton-directory {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
-  gap: 1rem;
-}
-
-.topic-skeleton-directory h1 {
-  grid-column: 1 / -1;
-  margin: .4rem 0 .8rem;
-  padding: clamp(20px, 2.8vw, 28px);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xl);
-  background: var(--bg-surface);
-}
-
 .topic-skeleton-tabs {
   display: flex;
   align-items: center;

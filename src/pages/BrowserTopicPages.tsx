@@ -1,16 +1,12 @@
-import { lazy, type ComponentType } from "react";
+import type { ComponentType } from "react";
+import { lazyReader } from "./reader-pages";
 import { createTopicRoute } from "./TopicRoute";
 
 // Vite remembers CSS URLs even when the network request fails. Keep the
 // original rejection for React.lazy so it cannot render an unstyled reader.
 let styles: Promise<unknown> | undefined;
 function reader<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
-  let pending: Promise<{ default: T }> | undefined;
-  function preload() {
-    return pending ??= Promise.all([load(), styles ??= import("./topics.css")])
-      .then(([module]) => module);
-  }
-  return Object.assign(lazy(preload), { preload });
+  return lazyReader(() => Promise.all([load(), styles ??= import("./topics.css")]).then(([module]) => module));
 }
 
 const topics = {
@@ -60,9 +56,7 @@ export function topicReaderKey(pathname: string, search: string) {
 }
 
 export function preloadTopicReader(pathname: string, search = "") {
-  void topicTarget(pathname, search)?.reader?.preload().catch(() => {
-    // The mounted reader observes the same promise via React.lazy.
-  });
+  topicTarget(pathname, search)?.reader?.preload();
 }
 
 export default createTopicRoute(views);

@@ -7,24 +7,11 @@ import type { TopicIndex } from "./TopicPages";
 import TopicSkeleton from "./TopicSkeleton";
 import LoadingSkeleton from "../shell/LoadingSkeleton";
 import { ArchiveSkeleton, DailySkeleton } from "../views/ReportFrame";
-import { loadDaily } from "./daily-reader-loader";
-import { loadTopicDirectory } from "./topic-directory-loader";
+import { ArchivePage, DailyReportReader, OverviewPage, TopicDirectoryRoute } from "./reader-pages";
 import SiteLayout from "../shell/SiteLayout";
 import { AsyncLoadBoundary, PageLoadError } from "../shell/AsyncLoadBoundary";
 import "../views/report-controls.css";
 
-// Preload and render must share CSS failures as well as the imported module.
-function loadOnce<T>(load: () => Promise<T>) {
-  let promise: Promise<T> | undefined;
-  return () => (promise ??= load());
-}
-const loadOverview = loadOnce(() => import("../views/OverviewPage"));
-const loadArchive = loadOnce(() => import("../views/ArchivePage"));
-const OverviewPage = lazy(loadOverview);
-const ArchivePage = lazy(loadArchive);
-
-const DailyReportReader = lazy(loadDaily);
-const TopicDirectoryRoute = lazy(loadTopicDirectory);
 const Contributors = lazy(() => import("./Contributors"));
 const ResearchQuery = lazy(() => import("./ResearchQuery"));
 const ContentFeedback = lazy(() => import("./ContentFeedback"));
@@ -65,8 +52,9 @@ export default function DocxPreview() {
   const archive = !!useMatch("/reports");
   // Fetch route code alongside its catalog, while containing failures at the route.
   useEffect(() => {
-    const load = pathname === "/" ? loadOverview : archive ? loadArchive : daily ? loadDaily : undefined;
-    if (load) void load().catch(() => { /* The local boundary supplies recovery when rendered. */ });
+    if (pathname === "/") OverviewPage.preload();
+    else if (archive) ArchivePage.preload();
+    else if (daily) DailyReportReader.preload();
   }, [pathname, archive, daily]);
   const sourceRoute = /^\/feedback-source\/[a-z0-9-]+$/.test(pathname);
   const authRoute = pathname === "/login" || pathname === "/register";
@@ -75,6 +63,7 @@ export default function DocxPreview() {
   const topicRoute = /^\/topics(?:\/|$)/.test(pathname);
   const topicDirectoryRoute = /^\/topics\/?$/.test(pathname);
   const feedbackRoute = pathname === "/feedback" && import.meta.env.VITE_WORKBENCH_MODE === "enabled";
+  const overview = pathname === "/";
   const result = useJson<Catalog>(sourceRoute || authRoute || topicRoute || groupRoute || feedbackRoute || workloadRoute ? undefined : "catalog.json");
   const catalog = result?.data;
   const days = useMemo(
@@ -83,7 +72,6 @@ export default function DocxPreview() {
   );
   const research = useMatch("/research");
   const workbenchRoute = !!research || pathname === "/research/admin" || pathname === "/research/archives";
-  const overview = pathname === "/";
   const flow = useJson<FlowIndex>(overview ? "flow-index.json" : undefined);
   // Start the reader alongside the mutable index, even on a deep link.
   useEffect(() => { preloadTopicReader(pathname, search); }, [pathname, search]);
@@ -119,6 +107,8 @@ export default function DocxPreview() {
             : topicRoute ? (
               awaitingIndex ? fallback : topicDirectoryRoute ? <TopicDirectoryRoute index={topics?.data} error={topics?.error} /> :
                 <Routes><Route path="/topics/:topicId" element={<TopicPages index={topics?.data} error={topics?.error} />} /></Routes>
+            ) : !overview && !archive && !daily ? (
+              <div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>
             ) : result?.error ? (
               <div className="overview-status-card error" role="alert">
                 {localReports ? "请先导入本地日报。" : "日报目录加载失败。"}
@@ -131,7 +121,6 @@ export default function DocxPreview() {
                 <Route path="/" element={<OverviewPage catalog={catalog} days={days} result={flow} />} />
                 <Route path="/reports" element={<ArchivePage catalog={catalog} days={days} />} />
                 <Route path="/reports/:day" element={<ReaderRoute catalog={catalog} days={days} />} />
-                <Route path="*" element={<div className="overview-status-card">页面不存在。<Link to="/reports">查看历史日报</Link></div>} />
               </Routes>
             )}
         </AsyncLoadBoundary>
