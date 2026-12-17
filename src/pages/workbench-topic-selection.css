@@ -97,9 +97,10 @@
 .topic-discussion strong { font-size: 13px; }
 .topic-discussion time { margin-left: 9px; color: var(--ink-tertiary); font-size: 12px; }
 .topic-discussion li p { margin: 2px 0 0; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.topic-discussion footer span { display: inline-flex; gap: 5px; align-items: center; }
+.topic-discussion footer button[type=submit] { margin-left: auto; }
 .topic-comment-marks { pointer-events: none; position: absolute; inset: 0; z-index: 6; }
-.topic-comment-line { position: absolute; height: 2px; background: var(--brand-primary); opacity: .7; border-radius: 2px; }
+.topic-comment-line { position: absolute; box-shadow: inset 0 -2px #e9ae26; border-radius: 2px; }
+.topic-comment-marks [data-current=true] .topic-comment-line { background: rgb(255 201 58 / 32%); }
 .topic-annotated { line-height: max(1.85em, calc(1.2em + 18px)) !important; }
 .topic-comment-marks .topic-comment-count {
   position: absolute; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
@@ -108,7 +109,7 @@
 }
 .topic-comment-count::before { content: ""; position: absolute; inset: -4px; }
 .topic-comment-count:is(:hover, :focus-visible, [aria-expanded=true]) { box-shadow: 0 0 0 3px var(--brand-ring); }
-.public-notes-tab.topic-comments-toggle { white-space: nowrap; padding-block: 4px; top: max(66px, calc(var(--reader-tab-top) - 88px)); color: var(--brand-primary); z-index: 119; }
+.public-notes-tab.topic-comments-toggle { white-space: nowrap; padding-block: 4px; top: max(66px, calc(var(--reader-tab-top) - 88px)); z-index: 119; }
 @media (max-width: 360px) {
   .topic-quote-bar button[aria-pressed] { font-size: 12px; padding-inline: 1px; }
   .topic-quote-bar .quote-copy, .topic-quote-bar button:last-child { min-width: 32px; }

@@ -177,7 +177,9 @@ export function PageContentFeedback() {
     // Reuse the adapter's verified publication; restore notes without requiring a new selection.
     const preload=requestAnimationFrame(()=>{
       const root=publicPageRoot();
-      if(reader && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
+      // DailyReportReader owns the versioned notes and comments. Its lazy fallback
+      // has no report pointers yet, so DOM detection alone can mount a second tab.
+      if(reader && !route?.startsWith("/reports/") && root instanceof HTMLElement && !root.querySelector("[data-report-pointer]")){
         void published(root).then(({doc,version})=>{
           if(!controller.signal.aborted) {
             setNotePage({source:{kind:"page",id:doc.page,version},doc,container:root,route,owner});

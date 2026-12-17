@@ -10,7 +10,7 @@ import { useAgentSelection } from "./AgentSelectionContext";
 import type { WorkbenchApi } from "./workbench-api";
 import { WorkbenchNotesApi } from "./workbench-notes-api";
 import { buildPublicNoteUpsert, checkPublicNoteSize, explainNotesError, newPublicNoteId, receiptProblem, type PublicNoteView } from "./public-notes-model";
-import { TopicCommentForm } from "./WorkbenchTopicCommentForm";
+import { TopicCommentForm, type CommentDraft } from "./WorkbenchTopicCommentForm";
 import WorkbenchNoteEditor, { type NoteEditFields, type NoteEditorDraft } from "./WorkbenchNoteEditor";
 import { NoteBody } from "./WorkbenchNoteField";
 import { selectionPrompts as prompts } from "./workbench-selection-prompts";
@@ -26,6 +26,8 @@ interface Props {
   onCopy: () => void;
   canNote?: boolean;
   threadOnly?: boolean;
+  commentDrafts?: Map<string, CommentDraft>;
+  onSending?: (sending: boolean) => void;
   notes?: PublicNoteView[];
   noteDrafts?: NoteDrafts;
   savingNote?: boolean;
@@ -120,7 +122,7 @@ function QuoteNote({ selection, api, visible, existing, noteDrafts, onSavingNote
 
 // Render outside the article so buttons never change the projection used by
 // feedback, notes or copied links. Stay inside the top layer for modal readers.
-export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, notes, noteDrafts, savingNote, onSavingNote, onPageFeedback, feedbackOnly, context, media, imageUrl }: Props) {
+export default function WorkbenchTopicSelection({ range, selection, message, onDismiss, onCopy, canNote, threadOnly, commentDrafts, onSending, notes, noteDrafts, savingNote, onSavingNote, onPageFeedback, feedbackOnly, context, media, imageUrl }: Props) {
   const panel = useRef<HTMLElement>(null);
   const revealed = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -268,6 +270,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
   }, [open, threadOnly, existing, resolvingQuestion]);
 
   const switchTo = (mode: Mode, button: HTMLButtonElement) => {
+    document.dispatchEvent(new Event("workbench-close-comments"));
     trigger.current = button;
     if (mode === "note") setNoteOpened(true);
     if (mode === "feedback") setFeedbackOpened(true);
@@ -330,7 +333,7 @@ export default function WorkbenchTopicSelection({ range, selection, message, onD
     {imageUrl && /^https?:\/\//.test(imageUrl) && <a href={imageUrl} target="_blank" rel="noreferrer">查看原图</a>}
     {selection && <div className="topic-quote-editor" hidden={!open}>
       <div hidden={editor !== "comment"}>
-        <TopicCommentForm selection={selection} visible={editor === "comment"} />
+        <TopicCommentForm selection={selection} visible={editor === "comment"} drafts={commentDrafts} onSaving={onSending} />
       </div>
       {threadOnly ? null : !state?.session || !member ? <Link to={loginRouteFor(publicSelectionPath(selection.target))}>登录后使用</Link>
         : member.role === "viewer" || member.read_only ? <p>当前账号仅可查看。</p>

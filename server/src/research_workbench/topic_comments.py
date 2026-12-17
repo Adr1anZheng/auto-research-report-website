@@ -17,9 +17,25 @@ def check_reader_source(source):
         raise FeedbackError(422, "invalid_topic")
 
 
-def read(store, source, anchor, before):
+def read(store, source, anchor, before, *, preview=False):
     check_reader_source(source)
     with store.transaction() as db:
+        if anchor is None and preview:
+            # The open sidebar shows the first message of each discussion. Keep
+            # replies and full bodies behind the existing paginated anchor query.
+            rows = db.execute(
+                """WITH threads AS (
+                       SELECT anchor, min(seq) AS first_seq, count(*) AS count
+                       FROM topic_comments WHERE source=? GROUP BY anchor
+                   )
+                   SELECT t.anchor, t.count, c.author, c.created AS createdAt,
+                          substr(c.body, 1, 160) AS text
+                   FROM threads t JOIN topic_comments c ON c.seq=t.first_seq
+                   ORDER BY t.first_seq""",
+                (source,),
+            )
+            return {"items": [dict(row) for row in rows], "next": None}
+
         if anchor is None:
             rows = db.execute(
                 """SELECT anchor, count(*) AS count FROM topic_comments

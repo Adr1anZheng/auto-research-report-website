@@ -166,9 +166,10 @@ def build_feedback_router(store, resolver, reviewer_ids, *, ai=None):
         source: Annotated[str, Query(max_length=300)],
         anchor: Annotated[str | None, Query(max_length=1000)] = None,
         before: UUID | None = None,
+        preview: bool = False,
         member=Depends(require_member),
     ):
-        return guarded(topic_comments.read, store, source, anchor, before)
+        return guarded(topic_comments.read, store, source, anchor, before, preview=preview)
 
     @router.post("/topic-comments", status_code=201)
     def comment(
