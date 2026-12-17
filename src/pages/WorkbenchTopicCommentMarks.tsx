@@ -49,7 +49,8 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
   function discuss(selection: PublicSelection) {
     if (savingNote || sending) return;
     setHidden(false);
-    setDiscussion(selection);
+    // Each activation must reposition the reader, even if this thread is already open.
+    setDiscussion({ ...selection });
   }
 
   // Re-measure after the rail has taken its space. Never select arbitrary matching
