@@ -126,7 +126,7 @@ export default function WorkbenchCommentPanel({
             </button>
             {current && selection && <>
               {unavailable && <p role="status">原文暂不可定位，仍可查看讨论。</p>}
-              <TopicCommentForm selection={selection} visible drafts={drafts} onSaving={onSaving} />
+              <TopicCommentForm selection={selection} visible inPanel drafts={drafts} onSaving={onSaving} />
             </>}
           </li>;
         })}

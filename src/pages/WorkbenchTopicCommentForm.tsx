@@ -64,9 +64,9 @@ export function useTopicThreads(source: string, preview: boolean) {
   return useComments<Thread>(source, true, undefined, preview);
 }
 
-export function TopicCommentForm({ selection, visible, drafts, onSaving }: {
+export function TopicCommentForm({ selection, visible, drafts, inPanel = false, onSaving }: {
   selection: PublicSelection; visible: boolean; drafts?: Map<string, CommentDraft>;
-  onSaving?: (saving: boolean) => void;
+  inPanel?: boolean; onSaving?: (saving: boolean) => void;
 }) {
   const { dailyReportId, anchor } = selection.target;
   const state = useWorkbenchSession();
@@ -80,8 +80,8 @@ export function TopicCommentForm({ selection, visible, drafts, onSaving }: {
   const inFlight = useRef(false);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
-    if (visible && !saving && !drafts) field.current?.focus({ preventScroll: true });
-  }, [visible, saving, drafts]);
+    if (visible && !saving && !inPanel) field.current?.focus({ preventScroll: true });
+  }, [visible, saving, inPanel]);
   useLayoutEffect(() => {
     if (visible && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [visible, items.at(-1)?.id]);
@@ -108,7 +108,7 @@ export function TopicCommentForm({ selection, visible, drafts, onSaving }: {
   }
   if (!member) return <p>登录后参与讨论</p>;
   return <form className="topic-discussion" onSubmit={event => { event.preventDefault(); void submit(); }}>
-    {!drafts && <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>}
+    {!inPanel && <blockquote><Quote size={14} aria-hidden /><span>{selection.highlightText}</span></blockquote>}
     {loading && !items.length && <p role="status">正在加载评论…</p>}
     {more && <button type="button" disabled={loading} onClick={more}>查看更早评论</button>}
     {items?.length ? <ol aria-label="选文评论" aria-live="polite" ref={list}>
@@ -123,7 +123,7 @@ export function TopicCommentForm({ selection, visible, drafts, onSaving }: {
       <textarea ref={field} rows={2} maxLength={2000} aria-label="评论内容" disabled={saving}
         placeholder={items?.length ? "回复这段讨论…" : "说说你对这段话的想法…"} value={text}
         onKeyDown={event => {
-          if (drafts && !event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          if (inPanel && !event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
           }

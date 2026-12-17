@@ -48,8 +48,6 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
 
   function discuss(selection: PublicSelection) {
     if (savingNote || sending) return;
-    setActive(undefined);
-    setPanel(true);
     setHidden(false);
     setDiscussion(selection);
   }
@@ -194,14 +192,14 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         event.clientX >= r.left && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom + 3));
       const match = hits.find(m => !m.matching) ?? hits[0];
       if (!match || savingNote || sending) return;
-      if (match.matching) { closePanel(); setActive(match.thread.key); }
-      else discuss(match.selection);
+      closePanel();
+      setActive(match.thread.key);
     }
     container.addEventListener("click", openAt);
     return () => container.removeEventListener("click", openAt);
   }, [container, marks, savingNote, sending]);
 
-  const selected = marks.find(m => m.thread.key === active && m.matching);
+  const selected = marks.find(m => m.thread.key === active);
   const current = discussion?.target.anchor;
   const host = container.closest("dialog[open]") ?? document.body;
   return <>
@@ -210,11 +208,11 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
         data-current={!matching && thread.anchor === current}>
         {!matching && lines.map((rect, i) => <span className="topic-comment-line" key={i} style={rect} />)}
         <button type="button" className={matching ? "topic-comment-count topic-note-badge" : "topic-comment-count"}
-          disabled={savingNote || sending} aria-expanded={matching ? thread.key === active : thread.anchor === current}
+          disabled={savingNote || sending} aria-expanded={thread.key === active || (!matching && thread.anchor === current)}
           aria-label={`查看 ${count} 条${matching ? "笔记" : "评论"}：${selection.highlightText.slice(0, 32)}`} style={{ left, top, width }}
           onClick={() => {
-            if (matching) { closePanel(); setActive(thread.key === active ? undefined : thread.key); }
-            else discuss(selection);
+            closePanel();
+            setActive(thread.key === active ? undefined : thread.key);
           }}>
           {matching && <NotebookPen size={12} aria-hidden />}
           {(!matching || count > 1) && (count > 99 ? "99+" : count)}
@@ -227,8 +225,9 @@ export default function WorkbenchTopicCommentMarks({ container, source, blocks, 
       onOpen={() => { setActive(undefined); setPanel(true); }} onClose={closePanel}
       onActivate={discuss} />, host)}
     {selected && <WorkbenchTopicSelection key={selected.thread.key} notes={selected.matching}
-      range={selected.range} selection={selected.selection} message=""
+      range={selected.range} selection={selected.selection} message="" threadOnly={!selected.matching}
+      commentDrafts={drafts} onSending={setSending}
       noteDrafts={noteDrafts} savingNote={savingNote} onSavingNote={setSavingNote}
-      onDismiss={() => { if (!savingNote) setActive(undefined); }} onCopy={() => {}} />}
+      onDismiss={() => { if (!savingNote && !sending) setActive(undefined); }} onCopy={() => {}} />}
   </>;
 }
