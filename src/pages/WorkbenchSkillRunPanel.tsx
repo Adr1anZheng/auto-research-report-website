@@ -592,9 +592,12 @@ function SkillRunPanel({ feed, onOriginal, onCitationEvidenceNeeded, onQuote, ev
       {!runIds.length && <p>暂无运行记录。四大科研 Skill 的运行与深度研究记录将在这里显示。</p>}
 
       {runIds.length > 1 && <select aria-label="切换成果" value={focused} onChange={event => { feed?.focus(event.target.value); choose({ latest, id: event.target.value }); }}>
-        {runIds.map((id, index) => <option key={id} value={id}>{index + 1} · {runs[id] ? skillLabels[runs[id].skillKey] : "读取中"}</option>)}
+        {runIds.map((id, index) => <option key={id} value={id}>{runs[id] ? (index + 1) + " · " + skillLabels[runs[id].skillKey] : "成果 " + (index + 1)}</option>)}
       </select>}
-      {!!runIds.length && !runs[focused] && refreshButton}
+      {focused && !runs[focused] && <>
+        {!errors[focused] && <LoadingSkeleton layout="inline" label="读取运行状态" />}
+        {refreshButton}
+      </>}
       {Object.entries(errors).filter(([id]) => !runs[id]).map(([id, message]) => <p key={id} role="alert">{message}</p>)}
       {Object.values(runs).map(run => {
         const failedKey = run.id + "/" + run.revision;
