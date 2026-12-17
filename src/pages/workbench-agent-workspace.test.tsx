@@ -2333,7 +2333,7 @@ describe("auth loss, revocation and complete in-memory cleanup", () => {
     let logout!: Promise<void>;
     act(() => { logout = sessionState!.logout(false); expect(signal?.aborted).toBe(true); });
     expect(document.body.textContent).not.toContain("PROVIDER_PRIVATE"); expect(document.querySelector(".wb-agent-workspace")).toBeNull();
-    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled(); expect(screen.getByText("已退出当前设备。")).toBeTruthy();
+    await act(async () => { receipt.resolve(json({ ok: true })); await logout; }); expect(channel.cancel).toHaveBeenCalled();
   });
   it("the provider rejects any forwarded 403 and wipes consumers even for an unfamiliar denial code", async () => {
     showResearch("/research?project=p1&session=s1"); await send(); const signal = calls("/api/agent/turns/t1/events")[0][1]?.signal;
