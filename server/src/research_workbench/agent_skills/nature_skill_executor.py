@@ -23,9 +23,9 @@ from ..agent_runtime.answer_llm import (
 )
 from ..agent_runtime.sse import AgentRuntimeError
 from .claim_checks import extract, research_block
-from .evidence_packet import frozen_spec
+from .evidence_packet import REQUEST_BYTES, context_fits, frozen_spec
 from .nature_skill_prompts import build_prompt, normalize_output
-from .output_verification import LIMIT, verify
+from .output_verification import LIMIT, complete_reading, verify
 from .workflow_runner import BillingUnknownError, StageExecutionError, StageResult
 
 
@@ -36,6 +36,7 @@ class NatureSkillExecutor:
     def __init__(self, store, config, *, client_factory=OpenAICompatibleAnswerLLMClient):
         self.verification = os.getenv("WORKBENCH_STAGE_VERIFICATION") == "1"
         store.paper_window = config.context_window_tokens
+        store.paper_request_bytes = getattr(config, "max_request_bytes", REQUEST_BYTES)
         self.store, self.config, self.client_factory = store, config, client_factory
 
     def _prepare(self, stage, encoded, config):
@@ -162,6 +163,7 @@ class NatureSkillExecutor:
         previous_receipts = ()
         if self.config.base_url not in ZDR_BASE_URLS or self.config.model not in ZDR_MODELS:
             raise StageExecutionError("stage_admission_denied", cost_units=0)
+        require_reading = False
         if stage.workflowVersion == "research-v2":
 
             def frozen():
@@ -169,9 +171,14 @@ class NatureSkillExecutor:
                     if not values:
                         raise StageExecutionError("source_revoked", cost_units=0)
                     plan = json.loads(values[2]["checkpoint_json"])["paper"]
-                    return replace(stage, stage=frozen_spec(stage.stage, plan))
+                    return replace(
+                        stage, stage=frozen_spec(stage.stage, plan)
+                    ), "requestBytes" in plan
 
-            stage = await asyncio.to_thread(frozen)
+            stage, new_plan = await asyncio.to_thread(frozen)
+            require_reading = (
+                new_plan and stage.stage.stageKey == "causal_chain_reading" and not stage.stage.turn
+            )
         context = build_prompt(stage)
         remaining = (stage.deadline - monotonic()) if stage.deadline else stage.stage.timeoutSeconds
         if remaining <= 0:
@@ -203,7 +210,11 @@ class NatureSkillExecutor:
             encoded = json.dumps(
                 client.payload(context.messages), ensure_ascii=False, separators=(",", ":")
             ).encode()
-            if len(encoded) + config.max_tokens + 1024 > config.context_window_tokens:
+            if (
+                not context_fits(context.messages, config.max_tokens, config.context_window_tokens)
+                if stage.workflowVersion == "research-v2"
+                else len(encoded) + config.max_tokens + 1024 > config.context_window_tokens
+            ):
                 raise AnswerLLMError("invalid_request", delivery_state="not_sent")
             # Shield the short, synchronous reservation: if cancelled while its
             # thread is running, obtain its identity before releasing it below.
@@ -428,6 +439,9 @@ class NatureSkillExecutor:
                 if not raw.strip() and finish == "stop":
                     finish = "empty_output"
 
+                if require_reading and finish == "stop" and not complete_reading(raw, spans):
+                    finish = "stage_output_invalid"
+
                 def citation(match):
                     s = spans.get(match[1])
                     if not s:
@@ -445,6 +459,8 @@ class NatureSkillExecutor:
                 elapsed=int((monotonic() - start) * 1000),
                 chars=chars,
             )
+            if require_reading and diag["finish"] == "stop" and not diag["located"]:
+                diag.update(finish="stage_output_invalid", nextAction="retry")
             for code in warnings:
                 diag["codes"].append(dict(code=code, count=1))
                 diag["flagged"] += 1
