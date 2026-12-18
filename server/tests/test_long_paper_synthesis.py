@@ -124,6 +124,9 @@ def test_dense_reading(runs, env, paper, go, enabled):
         json.loads(p["messages"][1]["content"])["authorizedExcerpts"] for p in go.payloads
     ]
     assert len({s["sid"] for packet in packets_sent[:-2] for s in packet}) == 1672
+    replay = {s["sid"] for s in packets_sent[-2]}
+    assert all(packet[0]["sid"] in replay for packet in packets_sent[:-2])
+    assert "历史已读文字块 1672/1672" in packets_sent[-2][0]["evidenceCoverage"]["rule"]
     drafts = packets_sent[-2][0]["priorDrafts"]
     assert len(drafts) == maximum - 2
     assert all(key in d["markdown"] for key, d in zip(go.calls[1:-2], drafts[1:], strict=True))
@@ -607,3 +610,227 @@ def test_concise_measurement_or_specific_gap_survives(experiment):
         "## 阅读限制\nGPU memory size was omitted."
     )
     assert complete_reading(text, {sid: {"text": "Fixed load."}})
+
+
+@pytest.mark.parametrize("limit", [1024, 12288])
+def test_stage_budget_and_scope(limit):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.nature_skill_prompts import build_prompt
+    from research_workbench.agent_skills.workflow_specs import WORKFLOWS
+
+    for skill, stages in WORKFLOWS.items():
+        for spec in (*stages, replace(stages[0], stageKey=stages[0].stageKey + "_read_1")):
+            stage = SimpleNamespace(
+                stage=replace(spec, max_output_tokens=limit),
+                skillKey=skill,
+                workflowVersion="research-v2",
+                materials=[],
+                query="q",
+            )
+            prompt = build_prompt(stage).messages[0]["content"]
+            assert "20000" not in prompt and "5,500" not in prompt
+            extra = "_read_" in spec.stageKey
+            body = min(1200 if extra else limit, limit * 52 // 100)
+            appendix = min(600 if extra else limit, limit * 12 // 100)
+            assert f"正文含引文控制在 {body} tokens" in prompt
+            assert f"附录最多 {appendix} tokens" in prompt
+            assert f"预留 {limit - body - appendix} tokens" in prompt
+            if spec.order == 1:
+                assert "不得提前展开下游阶段全文" in prompt
+
+
+def test_selective_draft_replay():
+    tag = "[材料:abc p.1]"
+    drafts = [
+        tag * 80,
+        "本包未注入\n" + "旧文本\n" * 800 + "\n### 补读\n新增证据 A100 45% 视觉待核",
+        "### 最新综合\n" + "补充条件\n" * 48 + "反证 SLO 12ms",
+    ]
+    result = packets._prior_drafts(
+        [(json.dumps(dict(markdown=s, revision=i)),) for i, s in enumerate(drafts)], 1024
+    )
+    assert result[0]["markdown"] == tag
+    assert result[1]["truncated"] and "新增证据 A100 45% 视觉待核" in result[1]["markdown"]
+    assert result[2]["markdown"] == drafts[2]
+    assert sum(len(d["markdown"].encode()) for d in result) <= 1024
+
+
+def test_resume_only_route_card_after_six_stages(runs, env, paper, go, enabled, monkeypatch):
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "8192")
+    populate(env, paper, 19, 88)
+    set_limit(runs, 100000)
+    last = "route_card_drafting"
+    go.failure = (
+        lambda key: fx.nature.response("draft", reason="length") if key == last else answer(go, key)
+    )
+    _, failed = run_skill(runs, paper, "problem_definition")
+    assert failed["errorCode"] == "output_length"
+    assert len(failed["completedStages"]) == 6, go.calls
+    before = list(go.calls)
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384")
+    go.failure = lambda key: answer(go, key)
+    response = call(
+        runs,
+        "POST",
+        f"/api/agent/skill-runs/{failed['id']}/resume",
+        json=dict(expectedRevision=failed["revision"], requestKey="resume-route"),
+    )
+    assert response.status_code == 202
+    final = fx.lib.wf.get(runs, failed).json()
+    assert final["state"] == "completed"
+    assert go.calls == before + [last] and go.payloads[-1]["max_tokens"] == 8192
+    assert "输出上限 8192 tokens" in go.payloads[-1]["messages"][0]["content"]
+    assert go.model_calls == 0
+
+
+def test_one_page_label_keeps_both_sids_in_cursor(runs, env, paper, go, enabled):
+    populate(env, paper, 1, 3)
+
+    def respond(key):
+        excerpts = json.loads(go.payloads[-1]["messages"][1]["content"])["authorizedExcerpts"]
+        first, second = [s["sid"] for s in excerpts[:2]]
+        return fx.nature.response(fx.nature.body(key) + f"\n定位 [{first}][{second}]\n`[{first}]`")
+
+    go.failure = respond
+    _, run = run_skill(runs, paper, "review_diagnosis")
+    assert run["state"] == "completed"
+    with env.kb.connection(fx.OWNER) as db:
+        records = db.execute(
+            "SELECT body_json FROM research_stage_record WHERE run_id=? AND part=-2", (run["id"],)
+        ).fetchall()
+        assert len(records) == 2
+        for record in records:
+            cursor = json.loads(record[0])
+            assert set(cursor["cited"]) == set(cursor["spanIds"][:2])
+    final = next(a for a in run["artifacts"] if a["state"] == "ready")
+    markdown = export(runs, run, final, "md").text
+    assert re.search(r"定位 \[材料:[^\]]+ p\.1\]\n`\[[0-9a-f]{16}\]`", markdown)
+
+
+def test_six_drafts_keep_specific_visual_and_missing_page_limits():
+    visual = "图4视觉待核，图中文字未核实。"
+    missing = "第3页原文缺失，无法核对。"
+    drafts = [
+        "第一段。" * 500 + visual + "末段。" * 500,
+        missing + "\n" + "## 基线与负载\n" * 500,
+        *(["普通内容" * 900] * 4),
+    ]
+    records = [(json.dumps(dict(revision=i, markdown=s)),) for i, s in enumerate(drafts)]
+    result = packets._prior_drafts(records, 32000)
+    assert visual in result[0]["markdown"]
+    assert missing in result[1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in result) <= 32000
+    assert all("缺口说明存在省略" not in d["markdown"] for d in result)
+    tight = packets._prior_drafts(records, 128)
+    assert visual in tight[0]["markdown"] and missing in tight[1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in tight) <= 128
+    assert packets._prior_drafts(records, 0)[0]["notice"] == "缺口说明存在省略"
+
+
+@pytest.mark.parametrize("gap", ["图8视觉另核", "第9页缺页", "表3未提取", "图5无法核对"])
+def test_unbroken_limitation_is_centered_and_explicit_about_omissions(gap):
+    text = "甲" * 300 + gap + "仅见图注" + "乙" * 300
+    result = packets._excerpt(text, 160)
+    assert gap + "仅见图注" in result and result.endswith("缺口说明存在省略")
+    assert len(result.encode()) <= 160
+    result = packets._excerpt("第1页缺页。\n第2页缺页。\n第3页缺页。\n第4页缺页。", 64)
+    assert result.endswith("缺口说明存在省略") and len(result.encode()) <= 64
+
+
+def test_minimum_frozen_budget_prioritizes_closing_appendix(monkeypatch):
+    from types import SimpleNamespace
+
+    from research_workbench.agent_skills.nature_skill_prompts import build_prompt
+    from research_workbench.agent_skills.workflow_specs import workflow
+
+    monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "64")
+    for skill in fx.nature.WORKFLOWS:
+        for spec in workflow(skill, "research-v2"):
+            plan = {"output": {spec.stageKey: 64}}
+            assert packets.frozen_spec(spec, plan).max_output_tokens == spec.max_output_tokens == 64
+            prompt = build_prompt(
+                SimpleNamespace(
+                    stage=spec,
+                    skillKey=skill,
+                    workflowVersion="research-v2",
+                    materials=[],
+                    query="q",
+                )
+            ).messages[0]["content"]
+            assert "输出上限 64 tokens" in prompt and "附录最多 32 tokens" in prompt
+            assert "正文含引文控制在 16 tokens" in prompt and "极小预算" in prompt
+            assert "空 claims 数组" in prompt
+
+
+@pytest.mark.parametrize("allowance", [32000, 1024])
+def test_latest_correction_survives_oversubscribed_gaps(allowance):
+    old = "第3页原文缺失，无法核对。"
+    correction = "补读更正：第3页已取得，数据已核对。"
+    docs = [
+        "甲" * 1100 + f"图{i}视觉待核" + "乙" * 1100 + "。" + old
+        if allowance == 32000
+        else old + "\n" + "第4页吞吐未核实。\n" * 10
+        for i in range(5)
+    ] + [correction]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, allowance)
+    assert [d["revision"] for d in out] == list(range(6))
+    assert out[-1]["markdown"] == correction and not out[-1]["truncated"]
+    assert sum(len(d["markdown"].encode()) for d in out) <= allowance
+    for i, draft in enumerate(out[:-1]):
+        expected = f"图{i}视觉待核" if allowance == 32000 else "第4页吞吐未核实。"
+        assert expected in draft["markdown"]
+        assert old in draft["markdown"]
+        assert draft["truncated"] and "缺口说明存在省略" in draft["markdown"]
+
+
+def test_short_intermediate_update_and_long_synthesis_share_space_with_gaps():
+    docs = ["第3页原文缺失。\n" * 200] * 4 + [
+        "第3页已取得。",
+        "最新综合\n" + "材料已齐全。\n" * 100,
+    ]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, 1024)
+    assert out[4]["markdown"] == docs[4]
+    assert out[5]["markdown"]
+    assert all("第3页原文缺失。" in d["markdown"] for d in out[:4])
+    assert sum(len(d["markdown"].encode()) for d in out) <= 1024
+
+
+@pytest.mark.parametrize("ordinary", ["文" * 81, "普通内容" * 21])
+def test_long_latest_correction_precedes_ordinary_old_drafts(ordinary):
+    old = "第3页原文缺失，无法核对。"
+    update = "补读更正：第3页已取得，数据已核对。"
+    docs = [old] + [ordinary] * 4 + [update + "\n" + "补充条件" * 30]
+    records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+    out = packets._prior_drafts(records, 1024)
+    assert [d["revision"] for d in out] == list(range(6))
+    assert old in out[0]["markdown"] and update in out[-1]["markdown"]
+    assert sum(len(d["markdown"].encode()) for d in out) <= 1024
+    assert all(not d["truncated"] or d.get("notice") or "…" in d["markdown"] for d in out)
+
+
+def test_draft_core_and_weighted_residual_are_separate():
+    update = "补读更正：第3页已取得，数据已核对。"
+    for size in (1, 243, 252, 256, 257, 5000):
+        docs = (
+            ["第3页原文缺失。"]
+            + ["x" * size] * 4
+            + ["背景。\n" + update + "\n" + "条件已核对。" * 300]
+        )
+        sizes = [len(text.encode()) for text in docs]
+        parsed = [packets._draft_lines(text) for text in docs]
+        records = [(json.dumps(dict(revision=i, markdown=text)),) for i, text in enumerate(docs)]
+        for budget in (0, 1, 52, 96, 128, 1024, 32000):
+            floors, _ = packets._draft_floors(parsed, sizes, budget)
+            assert floors[1:5] == [0] * 4
+            assert sum(floors) <= budget
+            assert all(0 <= floor <= size for floor, size in zip(floors, sizes, strict=True))
+            out = packets._prior_drafts(records, budget)
+            assert sum(len(d["markdown"].encode()) for d in out) <= budget
+            if budget >= len(update.encode()):
+                assert update in out[-1]["markdown"]
+    assert packets._waterfill([500, 500, 500], [1, 1, 2], 400) == [100, 100, 200]
+    assert packets._waterfill([10, 500, 500], [1, 1, 2], 400) == [10, 130, 260]

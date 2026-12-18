@@ -12,6 +12,7 @@ from ..project_evidence.resolver import fail
 from ..retrieval.tree_builder import estimate_tokens
 from .claim_checks import verified_fact
 from .nature_skill_prompts import build_prompt, clip_utf8, span_input
+from .output_verification import compact_pages
 from .paper_index import VERSION, digest, evidence_groups, evidence_topics, index, table_parts
 from .workflow_specs import output_cap
 
@@ -287,7 +288,15 @@ def _packet_directory(base, groups, items, fragments, gaps, limit):
 
 
 def _select(
-    candidates, directory, available, sent, *, groups=(), source_calls=None, token_limit=None
+    candidates,
+    directory,
+    available,
+    sent,
+    *,
+    groups=(),
+    source_calls=None,
+    token_limit=None,
+    replay=(),
 ):
     """Read new groups first and rotate sources by unique SIDs already sent.
 
@@ -318,6 +327,10 @@ def _select(
         by_source.setdefault(entry["source"], []).append(len(entries))
         entries.append(entry)
 
+    replay_order = {sid: i for i, sid in enumerate(dict.fromkeys(replay))}
+    if replay_order:
+        for entry in entries:
+            entry["rows"].sort(key=lambda row: replay_order.get(row["sid"], len(replay_order)))
     costs, tokens = {}, {}
     for entry in entries:
         for span in entry["members"]:
@@ -459,7 +472,8 @@ def _select(
                     accept({n: chosen[n] | {row["sid"]}})
     used = sum(entries[n]["cost"] for n in chosen if chosen[n] is None)
     for n in proposals:
-        if n not in chosen and (entries[n]["fresh"] or not fresh_available):
+        replayable = replay_order and any(s["sid"] in replay_order for s in entries[n]["members"])
+        if n not in chosen and (entries[n]["fresh"] or not fresh_available or replayable):
             cost = entries[n]["cost"] if proposals[n] is None else 0
             if used + cost <= available and accept({n: proposals[n]}):
                 used += cost
@@ -469,6 +483,190 @@ def _select(
     directory.clear()
     directory.update(meta)
     return items
+
+
+_GAP = re.compile(r"视觉待核|视觉另核|视觉未核|原文缺失|无法核对|缺页|未提取|未核实|图表待核")
+_GAP_NOTICE = "缺口说明存在省略"
+
+
+def _draft_lines(text):
+    # Split only lines with limitations. Keep page numbers and qualifiers
+    # together (never split at a comma or decimal point).
+    lines, gaps = [], {}
+    for line in text.splitlines():
+        if not _GAP.search(line):
+            lines.append(line)
+            continue
+        start = 0
+        for sentence in re.finditer(r"[^。！？]+[。！？]?", line):
+            if match := _GAP.search(sentence[0]):
+                if sentence.start() > start:
+                    lines.append(line[start : sentence.start()])
+                gaps[len(lines)] = match
+                lines.append(sentence[0])
+                start = sentence.end()
+        if start < len(line):
+            lines.append(line[start:])
+    return lines, gaps
+
+
+def _gap_cost(lines, gaps):
+    return sum(len(lines[i].encode()) + 6 for i in gaps)
+
+
+def _latest_core(lines):
+    """Prefer the last correction, otherwise the first substantive sentence."""
+    first = None
+    correction = update = None
+    for i, line in enumerate(lines):
+        for match in re.finditer(r"[^。！？]+[。！？]?", line):
+            sentence = match[0].strip()
+            if not sentence:
+                continue
+            if first is None:
+                first = (i, sentence)
+            if re.search(r"更正|纠正|缺口更新", sentence):
+                correction = (i, sentence)
+            elif re.search(r"已取得|已补齐|已核对", sentence):
+                update = (i, sentence)
+    return correction or update or first, bool(correction or update)
+
+
+def _excerpt(text, limit, parsed=None, core=None):
+    if len(text.encode()) <= limit:
+        return text
+    # Keep section landmarks and late corrections, in original reading order.
+    lines, gaps = parsed or _draft_lines(text)
+
+    # Serve each distinct limitation before repeating the same older warning.
+    last_gap = {lines[i]: i for i in gaps}
+
+    def rank(i):
+        line = lines[i]
+        if i in gaps:
+            if last_gap[line] != i:
+                return -1
+            return -3 if len(line.encode()) <= 192 else -2
+        if re.search(r"新增证据|缺口更新|反证|仍需回查|补读|失效条件", line):
+            return 0
+        if line.startswith("#") or re.search(r"材料:|SLO|基线|负载|吞吐|延迟|%", line):
+            return 1
+        return 2
+
+    selected = {}
+    if core and core[0] not in gaps:
+        i, sentence = core
+        # Reserve the actual sentence even when later lines contain more labels.
+        if len(lines[i].encode()) + 6 <= limit:
+            selected[i] = lines[i]
+        elif len(sentence.encode()) + 6 <= limit:
+            selected[i] = sentence
+        else:
+            return clip_utf8(sentence, limit)
+        limit -= len(selected[i].encode()) + 6
+    omitted = sum(len(lines[i].encode()) + 6 for i in gaps if i not in selected) > limit
+    notice = _GAP_NOTICE if omitted and limit >= len(_GAP_NOTICE.encode()) else ""
+    if notice:
+        limit -= len(notice.encode()) + 1
+    for i in sorted(range(len(lines)), key=lambda i: (rank(i), -i)):
+        if limit < 12:
+            break
+        line = lines[i]
+        if i in selected or not line.strip():
+            continue
+        cap = min(limit - 6, max(96, limit // 2))
+        if i in gaps:
+            cap = limit - 6
+            if len(line.encode()) > cap:
+                # An unpunctuated sentence can itself exceed the whole share.
+                match = gaps[i]
+                room = cap - len(match[0].encode()) - 6
+                if room < 0:
+                    continue
+                left = clip_utf8(line[: match.start()][::-1], room // 2)[::-1]
+                right = clip_utf8(line[match.end() :], room - len(left.encode()))
+                line = "…" + left + match[0] + right + "…"
+        elif len(line.encode()) > cap:
+            line = (
+                clip_utf8(line, (cap - 3) // 2) + "…" + clip_utf8(line[::-1], (cap - 3) // 2)[::-1]
+            )
+        selected[i] = line
+        limit -= len(line.encode()) + 6
+    excerpt = "\n".join(
+        ("…\n" if i and i - 1 not in selected else "") + selected[i] for i in sorted(selected)
+    )
+    return "\n".join(filter(None, (excerpt, notice)))
+
+
+def _waterfill(needs, weights, budget):
+    """Capped proportional shares. Satisfy small demands before splitting the rest."""
+    shares = [0] * len(needs)
+    remaining = sum(weights)
+    for i in sorted(range(len(needs)), key=lambda i: needs[i] / weights[i]):
+        shares[i] = min(needs[i], budget * weights[i] // remaining)
+        budget -= shares[i]
+        remaining -= weights[i]
+    return shares
+
+
+def _draft_floors(parsed, sizes, allowance):
+    # Old drafts compete only for distinct limitations, never for ordinary prose.
+    needs = []
+    for size, (lines, gaps) in zip(sizes[:-1], parsed[:-1], strict=True):
+        cost = sum(min(192, len(line.encode()) + 6) for line in {lines[j] for j in gaps})
+        if cost < _gap_cost(lines, gaps):
+            cost += len(_GAP_NOTICE.encode()) + 1
+        needs.append(min(size, cost))
+    core, correction = _latest_core(parsed[-1][0])
+    target = min(sizes[-1], 192)
+    # Keep a short correction intact. Otherwise share a tight budget with
+    # concrete gaps, leaving the latest at least one part of the core pool.
+    minimum = allowance // (2 + sum(bool(n) for n in needs))
+    if correction:
+        minimum = max(minimum, len(core[1].encode()))
+    latest = min(allowance, target, max(minimum, allowance - sum(needs)))
+    return _waterfill(needs, [1] * len(needs), allowance - latest) + [latest], core
+
+
+def _prior_drafts(records, allowance):
+    drafts = [json.loads(record[0]) for record in records]
+    if not drafts:
+        return []
+    texts = [compact_pages(d["markdown"]) for d in drafts]
+    parsed = [_draft_lines(text) for text in texts]
+    sizes = [len(text.encode()) for text in texts]
+    floors, core = _draft_floors(parsed, sizes, allowance)
+    # Only the residual demand participates in the weighted second pass.
+    extra = _waterfill(
+        [size - floor for size, floor in zip(sizes, floors, strict=True)],
+        [1] * (len(texts) - 1) + [2],
+        allowance - sum(floors),
+    )
+    excerpts, notes = [], []
+    for i, text in enumerate(texts):
+        share = floors[i] + extra[i]
+        excerpt = _excerpt(text, share, parsed[i], core if i == len(texts) - 1 else None)
+        excerpts.append(excerpt)
+        note = {}
+        if excerpt != text:
+            if (
+                parsed[i][1]
+                and _GAP_NOTICE not in excerpt
+                and any(parsed[i][0][j] not in excerpt for j in parsed[i][1])
+            ):
+                note["notice"] = _GAP_NOTICE
+            elif "…" not in excerpt:
+                note["notice"] = "草稿存在省略"
+        notes.append(note)
+    return [
+        dict(
+            revision=d["revision"],
+            markdown=excerpts[i],
+            truncated=excerpts[i] != texts[i],
+            **notes[i],
+        )
+        for i, d in enumerate(drafts)
+    ]
 
 
 def build(store, db, manifest, row, spec):
@@ -545,24 +743,23 @@ def build(store, db, manifest, row, spec):
         if spec.stageKey == "ppt_outline_synthesis":
             records = records[-1:]
         allowance = min(32000, max(0, available // 3), max(0, remaining // 3))
-        for record in records:
-            draft = json.loads(record[0])
-            text = draft["markdown"]
-            excerpt = clip_utf8(text, allowance // len(records))
-            drafts.append(
-                dict(revision=draft["revision"], markdown=excerpt, truncated=excerpt != text)
-            )
+        drafts = _prior_drafts(records, allowance)
         draft_json = json.dumps(drafts, ensure_ascii=False, separators=(",", ":"))
         available -= size(draft_json) + 64
         remaining -= content_tokens(draft_json) + 64
     if min(available, remaining) <= 0:
         return [], None, spans, issues
     history = {}
+    claim_replay = []
     for r in db.execute(
         "SELECT body_json FROM research_dossier WHERE run_id=? OR (id,revision) IN (SELECT parent_artifact,parent_revision FROM research_parent WHERE child_run=?) ORDER BY revision DESC",
         (row["run_id"], row["run_id"]),
     ):
         for claim in json.loads(r[0])["claims"]:
+            if synthesis:
+                claim_replay.extend(
+                    i for i in claim.get("counterSpanIds", []) + claim["spanIds"] if i in sent
+                )
             if claim["spanIds"] and (claim["status"] == "inference" or verified_fact(claim, spans)):
                 history.setdefault(claim["spanIds"][0], {})[
                     digest([claim["statement"], claim["conditions"], claim["status"]])
@@ -589,16 +786,28 @@ def build(store, db, manifest, row, spec):
                 ][-1:]
             )
     candidates = []
-    # Prefer fresh sections before reading earlier evidence again.
+    # In synthesis, interleave prior anchors before filling with general text.
     seen = set()
     # Keep a complete small source available for replay, rather than leaving
     # only its first overlap group. The selector still serves unread work first.
     replay = []
     if synthesis:
         # Give every prior pass a cited anchor before filling from a single pass.
-        for group in zip_longest(*(p.get("cited", []) for p in previous)):
+        for group in zip_longest(claim_replay, *(p.get("cited", []) for p in previous)):
             replay.extend(sid for sid in group if sid)
-    for i in dict.fromkeys([*first.values(), *overlap, *fresh, *replay, *history, *ids]):
+        replay.extend(
+            i
+            for i in ids
+            if i in sent
+            and (
+                spans[i]["kind"] == "table_header"
+                or re.search(
+                    r"(?i)\b(SLO|TTFT|TPOT|baseline|workload|latency|throughput)\b|负载|基线|吞吐|延迟",
+                    spans[i]["text"],
+                )
+            )
+        )
+    for i in dict.fromkeys([*replay, *first.values(), *overlap, *fresh, *history, *ids]):
         if i not in spans:
             raise fail(409, "source_unavailable")
         if i in seen:
@@ -643,12 +852,18 @@ def build(store, db, manifest, row, spec):
         ],
         rule="未完整注入的图表不得用于断言作者没做实验；未核实/需回查原文。",
     )
+    if synthesis:
+        readable = set().union(*source_ids.values())
+        directory_info["rule"] += (
+            f"历史已读文字块 {len(sent & readable)}/{len(readable)}，本包仅所列 sid 有原文，视觉另核。"
+        )
     items = _select(
         candidates,
         directory_info,
         available,
         sent,
         groups=directory,
+        replay=replay,
         source_calls=source_calls,
         token_limit=remaining if "requestBytes" in plan else None,
     )

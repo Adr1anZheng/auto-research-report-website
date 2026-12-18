@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
+import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
   encodeSkillRunEvent as encode, skillRunEventFixture as event, researchArtifactsFixture as data,
@@ -57,7 +58,7 @@ const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "当
 function citationProps(state: "ready" | "partial" = "ready") {
   const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
   const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf" as const, page: 123 } };
-  const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
+  const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123][材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
   const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }] };
   const feed = { items: [{ runId: run.id, projectId: "p1", sessionId: "s1", state: "completed", anchors: { [artifact.id]: [anchor] } }],
     options: { signal: new AbortController().signal }, reload: vi.fn(), record: vi.fn(), writable: true,
@@ -72,6 +73,7 @@ it("wires each body citation to the same authorized PDF page as the original men
   await screen.findByRole("heading", { name: "真实正文" });
   const buttons = container.querySelectorAll<HTMLButtonElement>(".wb-research-markdown button.wb-citation");
   expect(buttons).toHaveLength(2);
+  expect(buttons[0].textContent).toBe("材料 1 · p.123");
   buttons.forEach(button => fireEvent.click(button));
   expect(props.onOriginal).toHaveBeenNthCalledWith(1, props.anchor);
   expect(props.onOriginal).toHaveBeenNthCalledWith(2, props.anchor);
@@ -869,4 +871,80 @@ describe("retained drafts after SSE closes", () => {
       noTransfer();
     });
   });
+});
+
+
+const halfPage = "[材料:authorized p.123]";
+const fullPage = "[材料：authorized p.123]";
+function renderCitations(text: string) {
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor, label: "查看原文", shortLabel: "材料 1 · p.123" };
+  const anchors = new Map([[halfPage, target], [fullPage, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown(text, { anchors, onOriginal })}</>);
+  return { container, anchor, onOriginal };
+}
+
+it.each([
+  ["`", "`"],
+  ["```md\n", "\n```"],
+  ["~~~md\n", "\n~~~"],
+  ["  ~~~~md\n", "\n  ~~~~~"],
+])("keeps citation examples literal in %s code", (open, close) => {
+  const sample = halfPage + halfPage + fullPage;
+  const { container } = renderCitations(open + sample + close);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("ignores shorter, mismatched and nonempty closing fences", () => {
+  const sample = "~~~\n````\n~~~~md\n" + halfPage + fullPage;
+  const { container } = renderCitations("~~~~\n" + sample + "\n~~~~~\n" + fullPage);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+});
+
+it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
+  "folds mixed-width colons only across an empty separator %s", (separator, count) => {
+    const { container, anchor, onOriginal } = renderCitations(halfPage + separator + fullPage + halfPage);
+    const buttons = container.querySelectorAll("button");
+    expect(buttons).toHaveLength(count);
+    expect(buttons[0].textContent).toBe("材料 1 · p.123");
+    fireEvent.click(buttons[0]);
+    expect(onOriginal).toHaveBeenCalledWith(anchor);
+  },
+);
+
+
+it("matches equal-length inline backtick runs before interpreting citations", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const half = "[材料:" + id + " p.2]";
+  const full = "[材料：" + id + " p.2]";
+  const sample = "示例`" + half + full;
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor: { ...anchor, location: { kind: "pdf" as const, page: 2 } }, label: "原文" };
+  const anchors = new Map([[half, target], [full, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown("``" + sample + "``", { anchors, onOriginal })}</>);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("leaves unmatched runs literal and folds only outside matched inline code", () => {
+  const pair = halfPage + fullPage;
+  const { container } = renderCitations("`未闭合 ```a``" + pair + "```" + pair);
+  expect(container.querySelector("code")?.textContent).toBe("a``" + pair);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  expect(container.textContent).toContain("`未闭合");
+});
+
+
+it.each([
+  ["`", "TTFT"],
+  ["``", "示例`[材料:12345678-1234-1234-1234-123456789abc p.2][材料：12345678-1234-1234-1234-123456789abc p.2]"],
+  ["``", "内含 ** 和 `" + halfPage + fullPage],
+])("keeps %s code atomic inside emphasis", (ticks, sample) => {
+  const { container } = renderCitations("**正文 " + ticks + sample + ticks + " 用时**");
+  expect(container.querySelector("strong > code")?.textContent).toBe(sample);
+  expect(container.querySelector("strong")?.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.querySelectorAll("button, .wb-citation")).toHaveLength(0);
 });
