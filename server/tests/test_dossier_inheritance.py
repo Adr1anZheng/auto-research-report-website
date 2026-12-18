@@ -897,3 +897,157 @@ def test_review3_only_grounded_facts_survive(
     assert sorted(map(identity, facts)) == sorted(expected)
     project(child)
     assert go.model_calls == 0
+
+
+def resolution(runs, preview, **patch):
+    return lib.pins.call(
+        runs,
+        "POST",
+        f"/api/agent/sessions/{runs.session}/material-manifests/{preview['manifestId']}/resolve-start",
+        json=dict(
+            skillKey="problem_definition",
+            workflowVersion="research-v2",
+            confirmExplicit=True,
+            expectedRevision=preview["revision"],
+            expectedDigest=preview["scopeDigest"],
+            requestKey="child-start",
+        )
+        | patch,
+    )
+
+
+@pytest.mark.parametrize("loss", ["expired", "revoked"])
+def test_resolve_rechecks_parent_and_redacts_without_execution(runs, env, paper, enabled, go, loss):
+    mock(go)
+    parent = start(runs, paper)
+    preview = lib.post(runs, [paper], requestKey="child-preview").json()
+    child = lib.confirm(
+        runs,
+        preview,
+        skillKey="problem_definition",
+        workflowVersion="research-v2",
+        requestKey="child-start",
+    ).json()
+    before = len(go.calls), len(nature.calls(runs)), env.control.get_daily_usage_summary(OWNER)
+    for patch in [
+        dict(requestKey="foreign"),
+        dict(workflowVersion="v1"),
+        dict(expectedRevision=99),
+    ]:
+        assert resolution(runs, preview, **patch).status_code == 409
+    valid = resolution(runs, preview).json()["run"]
+    assert valid["id"] == child["id"] and valid["state"] == "completed"
+    with env.kb.transaction(OWNER) as db:
+        assert db.execute(
+            "SELECT 1 FROM research_parent WHERE child_run=? AND parent_run=?",
+            (child["id"], parent["id"]),
+        ).fetchone()
+        if loss == "expired":
+            db.execute(
+                "UPDATE research_dossier SET readable_until=0 WHERE run_id=?", (parent["id"],)
+            )
+        else:
+            db.execute(
+                "UPDATE agent_skill_runs SET state='revoked' WHERE run_id=?", (parent["id"],)
+            )
+    for _ in range(2):
+        receipt = resolution(runs, preview).json()["run"]
+        assert receipt["id"] == child["id"] and receipt["state"] == "revoked"
+        assert receipt["sourceRedacted"] and not receipt["receipts"] and not receipt["artifacts"]
+    with env.kb.connection(OWNER) as db:
+        assert db.execute("SELECT count(*) FROM agent_skill_runs").fetchone()[0] == 2
+    assert before == (
+        len(go.calls),
+        len(nature.calls(runs)),
+        env.control.get_daily_usage_summary(OWNER),
+    )
+
+
+def test_resolve_reconciles_interrupted_v2_without_retry(
+    runs, env, paper, enabled, go, monkeypatch
+):
+    import httpx
+
+    def timeout(key):
+        raise httpx.ConnectTimeout("offline")
+
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("private connection lost")
+
+    go.failure = timeout
+    preview = lib.post(runs, [paper]).json()
+    with monkeypatch.context() as patch:
+        patch.setattr(runs.runs, "record_model_billing", interrupt)
+        run = lib.confirm(
+            runs,
+            preview,
+            skillKey="problem_definition",
+            workflowVersion="research-v2",
+            requestKey="child-start",
+        ).json()
+    with env.kb.connection(OWNER) as db:
+        assert db.execute(
+            "SELECT 1 FROM research_stage_record WHERE record_kind='call_cursor'"
+        ).fetchone()
+    final = resolution(runs, preview).json()["run"]
+    assert final["id"] == run["id"]
+    assert all(item["status"] != "consumed" for item in final["receipts"])
+    assert nature.attempts(runs)[0]["billing_state"] == "none"
+    assert len(go.calls) == 1
+    assert env.control.get_daily_usage_summary(OWNER) == dict(turns=0, tokens=0, cost_nusd=0)
+
+
+def test_resolve_unstarted_v2_rejects_late_delivery(runs, env, paper, enabled, go):
+    preview = lib.post(runs, [paper]).json()
+    result = resolution(runs, preview)
+    assert result.json() == {"state": "not_started", "run": None}
+    late = lib.confirm(
+        runs,
+        preview,
+        skillKey="problem_definition",
+        workflowVersion="research-v2",
+        requestKey="child-start",
+    )
+    assert late.status_code == 409
+    assert resolution(runs, preview).json() == result.json()
+    with env.kb.connection(OWNER) as db:
+        assert not db.execute("SELECT 1 FROM agent_skill_runs").fetchone()
+    assert not nature.calls(runs) and not go.calls
+
+
+def test_resolve_v2_respects_lease_and_unknown_settlement(
+    runs, env, paper, enabled, go, monkeypatch
+):
+    def interrupt(*args, **kwargs):
+        raise RuntimeError("site interrupted")
+
+    preview = lib.post(runs, [paper]).json()
+    with monkeypatch.context() as patch:
+        patch.setattr(runs.runs.ledger, "_settle_site", interrupt)
+        run = lib.confirm(
+            runs,
+            preview,
+            skillKey="problem_definition",
+            workflowVersion="research-v2",
+            requestKey="child-start",
+        ).json()
+    before = env.control.get_daily_usage_summary(OWNER), env.control.site_budget.summary()
+    with env.kb.transaction(OWNER) as db:
+        db.execute(
+            """UPDATE agent_skill_runs SET lease_until=?,
+                    checkpoint_json=json_set(checkpoint_json,'$.errorCode','stage_execution_failed')
+                    WHERE run_id=?""",
+            (env.clock() + 10, run["id"]),
+        )
+    assert resolution(runs, preview).json()["run"]["errorCode"] == "stage_execution_failed"
+    with env.kb.transaction(OWNER) as db:
+        db.execute("UPDATE agent_skill_runs SET lease_until=NULL WHERE run_id=?", (run["id"],))
+    for _ in range(2):
+        receipt = resolution(runs, preview).json()["run"]
+        assert receipt["errorCode"] == "billing_unknown" and receipt["state"] == "failed"
+        assert nature.attempts(runs)[0]["billing_state"] == "unknown_pending"
+        assert len(go.calls) == len(nature.calls(runs)) == 1
+        assert before == (
+            env.control.get_daily_usage_summary(OWNER),
+            env.control.site_budget.summary(),
+        )

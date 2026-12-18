@@ -60,6 +60,37 @@ class ArtifactStore(MaterialManifestStore):
             raise fail(404, "not_found")
         return row
 
+    def _checked_run(self, db, control, identity, row):
+        """Validate and reconcile an authorized receipt under the caller's writers."""
+        manifest = None
+        try:
+            manifest_row = self._row(db, row["manifest_id"])
+            manifest = self._valid(manifest_row, db, control, identity.owner, identity.epoch)
+            if manifest_row["state"] != "confirmed":
+                raise fail(409, "confirmation_required")
+            self._verify_dependencies(db, row, manifest)
+            if row["workflow_version"] == "research-v2":
+                try:
+                    paper_dossier.validate(self, db, control, identity, row, manifest)
+                except HTTPException:
+                    raise fail(409, "source_unavailable") from None
+            if stage_record.reconcile(self, db, control, row, identity.owner):
+                manifest = self._valid(
+                    self._row(db, row["manifest_id"]),
+                    db,
+                    control,
+                    identity.owner,
+                    identity.epoch,
+                )
+        except HTTPException as caught:
+            if caught.status_code != 409:
+                raise
+            revoke_manifest_records(
+                db, [row["manifest_id"]], reason="source_unavailable", now=self.clock()
+            )
+        current = self.run_row(db, row["run_id"])
+        return current, None if current["state"] == "revoked" else manifest
+
     @contextmanager
     def access(self, identity, run_id, *, write=False):
         # Reads may have to persist an immediate privacy purge. Hold both writers
@@ -85,34 +116,7 @@ class ArtifactStore(MaterialManifestStore):
                 error = caught
             manifest = None
             if error is None and row["state"] != "revoked":
-                try:
-                    manifest_row = self._row(db, row["manifest_id"])
-                    manifest = self._valid(
-                        manifest_row, db, control, identity.owner, identity.epoch
-                    )
-                    if manifest_row["state"] != "confirmed":
-                        raise fail(409, "confirmation_required")
-                    self._verify_dependencies(db, row, manifest)
-                    if row["workflow_version"] == "research-v2":
-                        try:
-                            paper_dossier.validate(self, db, control, identity, row, manifest)
-                        except HTTPException:
-                            raise fail(409, "source_unavailable") from None
-                    if stage_record.reconcile(self, db, control, row, identity.owner):
-                        manifest = self._valid(
-                            self._row(db, row["manifest_id"]),
-                            db,
-                            control,
-                            identity.owner,
-                            identity.epoch,
-                        )
-                except HTTPException as caught:
-                    if caught.status_code != 409:
-                        raise
-                    revoke_manifest_records(
-                        db, [row["manifest_id"]], reason="source_unavailable", now=self.clock()
-                    )
-                row = self.run_row(db, run_id)
+                row, manifest = self._checked_run(db, control, identity, row)
             if error is None:
                 try:
                     yield db, control, row, manifest
@@ -407,6 +411,124 @@ class ArtifactStore(MaterialManifestStore):
             )
             self._dependencies(db, view.manifest, "run", run_id, 1)
             return self._run_view(db, self.run_row(db, run_id), view.manifest), True
+
+    def resolve_start(self, identity, session, body, *, confirmation):
+        """Resolve a lost start receipt without ever enqueueing or charging.
+
+        If no run exists, retire the exact old manifest under the same writer
+        lock as create_run. A delayed start cannot consume that manifest even
+        if the original source becomes readable again.
+        """
+        with self.writer_transaction(
+            owner=identity.owner,
+            authz_version=identity.epoch,
+            auth_session_hash=identity.session_hash,
+        ) as writer:
+            db, control = writer.db, writer.control
+            row = self._row(db, body.manifestId)
+            self._authorize(
+                control,
+                identity.owner,
+                identity.epoch,
+                identity.session_hash,
+                row["study_id"],
+                write=True,
+            )
+            self._session_project(db, session, row["study_id"])
+            if row["session_id"] != session:
+                raise fail(404, "not_found")
+            if row["authz_version"] != identity.epoch:
+                raise fail(403, "source_revoked")
+            if (confirmation.expectedDigest, confirmation.expectedRevision) != (
+                row["digest"],
+                row["revision"],
+            ):
+                raise fail(409, "request_key_conflict")
+            self._check_confirmation_key(
+                db,
+                body.requestKey,
+                body.manifestId,
+                confirmation=confirmation,
+                epoch=identity.epoch,
+            )
+            # Check the reverse binding too: an unused key must not retire a
+            # manifest already confirmed by a different operation.
+            stored = json.loads(row["body_json"])
+            binding = stored.get("_confirmation")
+            if binding is not None and binding != dict(
+                requestKey=body.requestKey,
+                digest=confirmation.expectedDigest,
+                revision=confirmation.expectedRevision,
+                authzVersion=identity.epoch,
+            ):
+                raise fail(409, "request_key_conflict")
+            if row["state"] != "revoked" and stored.get("mode") != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
+            prior = db.execute(
+                "SELECT * FROM agent_skill_runs WHERE request_key=?", (body.requestKey,)
+            ).fetchone()
+            if prior is not None:
+                if (
+                    prior["session_id"] != session
+                    or prior["study_id"] != row["study_id"]
+                    or prior["manifest_id"] != body.manifestId
+                    or prior["skill_key"] != body.skillKey
+                    or prior["workflow_version"] != body.workflowVersion
+                ):
+                    raise fail(409, "request_key_conflict")
+                # Revocation intentionally erases the checkpoint digest. The
+                # immutable run identity above and the confirmation binding
+                # still identify the original run without disclosing its text.
+                if prior["state"] == "revoked":
+                    return self._run_view(db, prior, None)
+                normalized = canonical(
+                    body.model_dump(exclude={"requestKey"}) | {"sessionId": session}
+                )
+                digest = hashlib.sha256(normalized.encode()).hexdigest()
+                if json.loads(prior["checkpoint_json"]).get("requestDigest") != digest:
+                    raise fail(409, "request_key_conflict")
+            elif (
+                self._request_key_used(db, body.requestKey)
+                or db.execute(
+                    "SELECT 1 FROM agent_skill_runs WHERE manifest_id=?", (body.manifestId,)
+                ).fetchone()
+            ):
+                # Even an invalid manifest must not be retired on behalf of
+                # a different run; verify ownership before any mutation.
+                raise fail(409, "request_key_conflict")
+
+            if row["state"] == "revoked":
+                if prior is not None:
+                    revoke_manifest_records(
+                        db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                    )
+                    return self._run_view(db, self.run_row(db, prior["run_id"]), None)
+                return None
+
+            if prior is not None:
+                current, manifest = self._checked_run(db, control, identity, prior)
+                if manifest is not None:
+                    self._expire_artifacts(db, current)
+                    current = self.run_row(db, prior["run_id"])
+                return self._run_view(
+                    db, current, None if current["state"] == "revoked" else manifest
+                )
+
+            try:
+                manifest = self._valid(row, db, control, identity.owner, identity.epoch)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                revoke_manifest_records(
+                    db, [body.manifestId], reason="source_unavailable", now=self.clock()
+                )
+                return None
+            if manifest.mode != "local_skill":
+                raise fail(409, "local_skill_manifest_required")
+            revoke_manifest_records(
+                db, [body.manifestId], reason="start_not_committed", now=self.clock()
+            )
+            return None
 
     @staticmethod
     def _dependencies(db, manifest, kind, identity, revision):
