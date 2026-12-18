@@ -27,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
 
-it.each(["public", "enabled"])("links both navigation menus to the external workstation in %s mode", async mode => {
+it.each(["public", "enabled"])("links both navigation menus to the external inference lab in %s mode", async mode => {
   vi.stubEnv("VITE_WORKBENCH_MODE", mode);
   show();
   const header = within(screen.getByRole("banner"));
@@ -35,7 +35,8 @@ it.each(["public", "enabled"])("links both navigation menus to the external work
   fireEvent.click(header.getByRole("button", { name: "展开导航菜单" }));
   for (const name of ["主导航", "移动端主导航"]) {
     const nav = within(header.getByRole("navigation", { name }));
-    const link = nav.getByRole("link", { name: /AI 工作站/ });
+    const link = nav.getByRole("link", { name: /推理实验室/ });
+    expect(nav.getAllByRole("link").at(-1)).toBe(link);
     expect(link.getAttribute("href")).toBe("https://ws.sage.org.ai/");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");

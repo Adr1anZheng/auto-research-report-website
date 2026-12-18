@@ -820,8 +820,8 @@
   .site-nav-desktop a { padding-inline:8px }
 }
 @media (min-width: 1152px) and (max-width: 1440px) {
-  .site-nav-desktop a.site-workstation { display: inline-flex; }
-  .site-nav-mobile a.site-workstation { display: none; }
+  .site-nav-desktop a.site-inference-lab { display: inline-flex; }
+  .site-nav-mobile a.site-inference-lab { display: none; }
 }
 .reading-load { min-height:65vh; padding-top:1rem }
 .reading-load [role=status] { margin:24px 0; color:var(--ink-secondary) }
