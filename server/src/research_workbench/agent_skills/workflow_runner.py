@@ -7,6 +7,7 @@ until one is explicitly configured. Tests inject deterministic offline executors
 """
 
 import asyncio
+import sqlite3
 from dataclasses import dataclass, field
 from time import monotonic
 
@@ -36,6 +37,9 @@ class StageResult:
     kind: str
     markdown: str = field(repr=False)
     cost_units: int = 0
+    verification: dict | None = field(default=None, repr=False)
+    claims: tuple = field(default=(), repr=False)
+    cited: tuple[str, ...] = ()
 
 
 class BillingUnknownError(Exception):
@@ -45,7 +49,17 @@ class BillingUnknownError(Exception):
 class StageExecutionError(Exception):
     """Closed, content-free failure from a metered adapter."""
 
-    def __init__(self, code, *, partial=False, cost_units=None, billing_unknown=False):
+    def __init__(
+        self,
+        code,
+        *,
+        partial=False,
+        cost_units=None,
+        billing_unknown=False,
+        verification=None,
+        draft="",
+    ):
+        self.verification, self.draft = verification, draft
         self.code = code
         self.partial = partial
         self.cost_units = cost_units
@@ -59,6 +73,7 @@ class WorkflowRunner:
     ):
         if not 1 <= lease_seconds <= 3600 or not 0 < heartbeat_seconds < lease_seconds:
             raise ValueError("invalid lease/heartbeat interval")
+        self.continuations = set()
         self.store, self.executor, self.timeouts = store, executor, timeouts
         self.lease_seconds, self.heartbeat_seconds = lease_seconds, heartbeat_seconds
 
@@ -112,9 +127,27 @@ class WorkflowRunner:
             stages = workflow(
                 view.skillKey, view.workflowVersion, timeouts=self.timeouts, request_budget=budget
             )
+            research = view.workflowVersion == "research-v2"
+            if research:
+                stages = await asyncio.to_thread(self.store.paper_plan, identity, lease, stages)
             for index, spec in enumerate(stages):
+                # Completion of an input pass can move the durable cursor
+                # past unused supplementary calls, including across a restart.
+                if research and "_read_" in spec.stageKey and spec.stageKey != view.nextStage:
+                    continue
                 if spec.stageKey in view.completedStages:
                     continue
+                if (
+                    research
+                    and result is not None
+                    and request_deadline - monotonic() < spec.timeoutSeconds
+                ):
+                    if await asyncio.to_thread(self.store.defer_stage, identity, lease):
+                        continuation = asyncio.create_task(self.execute(identity, run_id))
+                        self.continuations.add(continuation)
+                        continuation.add_done_callback(self.continuations.discard)
+                        continuation.add_done_callback(self._observe)
+                    return
                 attempt = None
                 result = None
                 billable = bool(spec.billable and getattr(self.executor, "billable", False))
@@ -140,14 +173,17 @@ class WorkflowRunner:
                         lease,
                         spec,
                         attempt,
-                        state="failed",
-                        error_code="no_readable_material",
+                        state="partial" if research else "failed",
+                        error_code="packet_budget_exhausted"
+                        if research
+                        else "no_readable_material",
                     )
                     return
                 artifacts = tuple(
                     [
                         await asyncio.to_thread(self.store.get_artifact, identity, run_id, item.id)
                         for item in view.artifacts
+                        if not research
                     ]
                 )
                 # The stage key is handed to the adapter for provider idempotency.
@@ -195,10 +231,40 @@ class WorkflowRunner:
                 result = pending.result()
                 next_stage = stages[index + 1].stageKey if index + 1 < len(stages) else None
                 if not isinstance(result, StageResult):
-                    raise ValueError("stage_output_invalid")
-                if not await asyncio.to_thread(
-                    self.store.finish_stage, identity, lease, spec, attempt, result, next_stage
-                ):
+                    raise StageExecutionError("stage_type_invalid")
+                try:
+                    committed = await asyncio.to_thread(
+                        self.store.finish_stage, identity, lease, spec, attempt, result, next_stage
+                    )
+                except sqlite3.Error:
+                    if not result.verification:
+                        raise
+                    # Never invoke the provider again to repair a failed write.
+                    try:
+                        committed = await asyncio.to_thread(
+                            self.store.finish_stage,
+                            identity,
+                            lease,
+                            spec,
+                            attempt,
+                            result,
+                            next_stage,
+                        )
+                    except sqlite3.Error:
+                        detail = result.verification
+                        diagnostic = detail | dict(
+                            finish="store_failed",
+                            nextAction="persist",
+                            flagged=detail["flagged"] + 1,
+                            codes=[*detail["codes"], dict(code="store_failed", count=1)],
+                        )
+                        raise StageExecutionError(
+                            "store_failed",
+                            cost_units=result.cost_units,
+                            verification=diagnostic,
+                            draft=result.markdown,
+                        ) from None
+                if not committed:
                     return
                 view = await asyncio.to_thread(self.store.get_run, identity, run_id)
         except asyncio.CancelledError:
@@ -219,22 +285,26 @@ class WorkflowRunner:
         except HTTPException as error:
             if error.status_code not in {401, 403, 404, 409}:
                 raise
-            if error.status_code == 409 and error.detail.get("code") == "stage_attempt_limit":
+            code = error.detail.get("code") if error.status_code == 409 else None
+            if code in ("stage_attempt_limit", "draft_not_accepted"):
+                # Parent eligibility can fail before admission or at the save fence.
+                # Preserve any already settled provider cost in the latter case.
                 await self._stop(
                     identity,
                     lease,
                     spec,
-                    None,
+                    attempt,
                     state="failed",
-                    error_code="stage_attempt_limit",
+                    error_code=code,
+                    known_cost_units=result.cost_units if isinstance(result, StageResult) else None,
                 )
         except Exception as error:
             if spec is not None:
                 code = (
                     "billing_reconciliation_required"
                     if isinstance(error, BillingUnknownError)
-                    else "stage_output_invalid"
-                    if isinstance(error, ValueError)
+                    else "store_failed"
+                    if isinstance(error, sqlite3.Error)
                     else "stage_execution_failed"
                 )
                 if isinstance(error, StageExecutionError):
@@ -252,6 +322,10 @@ class WorkflowRunner:
                     or isinstance(error, BillingUnknownError)
                     or isinstance(error, StageExecutionError)
                     and error.billing_unknown,
+                    verification=error.verification
+                    if isinstance(error, StageExecutionError)
+                    else None,
+                    draft=error.draft if isinstance(error, StageExecutionError) else "",
                     known_cost_units=error.cost_units
                     if isinstance(error, StageExecutionError)
                     else result.cost_units

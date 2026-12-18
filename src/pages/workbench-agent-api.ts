@@ -100,7 +100,7 @@ export async function readAgentAuthErrorBody(response: Response, signal: AbortSi
 interface RequestOptions<T> {
   method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown; signal?: AbortSignal;
   idempotencyKey?: string; headers?: Record<string, string>; parse?: (value: unknown) => T;
-  rawBody?: Blob; responseType?: "blob" | "none"; priority?: "auto" | "low"; onUploadProgress?: (loaded: number, total: number) => void;
+  rawBody?: Blob; responseType?: "blob" | "none" | "nullable-json"; priority?: "auto" | "low"; onUploadProgress?: (loaded: number, total: number) => void;
 }
 /** Shared in-memory transport for the three private SDKs. It never retries writes. */
 export class AgentHttpClient {
@@ -197,7 +197,7 @@ export class AgentHttpClient {
       check();
       if (!response.ok) throw parseAgentApiError(response, data, { dispatched, write });
       try {
-        if (!agentObject(data)) throw new Error("Expected object");
+        if (!agentObject(data) && !(options.responseType === "nullable-json" && data === null)) throw new Error("Expected object");
         return options.parse ? options.parse(data) : data as T;
       } catch (cause) {
         if (cause instanceof AgentApiError) throw cause;
@@ -299,15 +299,20 @@ export function normalizeAgentSessionDetail(value: unknown, expectedSessionId?: 
     if (row.answerKind !== undefined && !isAnswerKind(row.answerKind)) throw new Error("Invalid answer kind");
     const redacted = row.sourceRedacted ?? row.source_redacted;
     if (redacted !== undefined && typeof redacted !== "boolean") throw new Error("Invalid redaction");
+    const body = redacted ? "" : requiredString(row.body);
+    const paragraphs = !redacted && Array.isArray(row.paragraphs) ? normalizeAgentParagraphs(row.paragraphs) : undefined;
+    // A partial projection must never replace the canonical saved answer.
+    const consistent = paragraphs && Array.isArray(row.paragraphs) && paragraphs.length === row.paragraphs.length
+      && body.trim() && paragraphs.map(part => part.text).join("\n\n") === body;
     if (row.citations !== undefined && !Array.isArray(row.citations)) throw new Error("Invalid citations");
     if (row.references !== undefined && !Array.isArray(row.references)) throw new Error("Invalid references");
     return {
       messageId, turnId, sessionId: owner, role: row.role as AgentMessage["role"],
-      body: redacted ? "" : requiredString(row.body), sourceRefs: redacted ? [] : refs, createdAt,
+      body, sourceRefs: redacted ? [] : refs, createdAt,
       requestedSkill: !redacted && row.role === "user" ? normalizeRequestedSkill(row.requestedSkill) : null,
       ...(!redacted && row.role === "assistant" && row.answerKind ? { answerKind: row.answerKind } : {}),
       ...(redacted !== undefined ? { sourceRedacted: redacted } : {}),
-      ...(!redacted && row.paragraphs !== undefined ? { paragraphs: normalizeAgentParagraphs(row.paragraphs) } : {}),
+      ...(consistent ? { paragraphs } : {}),
       ...(!redacted && row.citations !== undefined ? { citations: row.citations as AgentMessage["citations"] } : {}),
       ...(!redacted && typeof row.citationNotice === "string" ? { citationNotice: row.citationNotice } : {}),
       ...(!redacted && row.references !== undefined ? { references: row.references as AgentMessage["references"] } : {}),

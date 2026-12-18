@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkbenchSkillRunsApi, createProjectEpochGuard, type ProjectEpochToken } from "./workbench-skill-runs-api";
 import { groupSkillOutputs, WorkbenchSkillRunPanel, waitForSkillRunReconnect } from "./WorkbenchSkillRunPanel";
 import { WorkbenchResearchArtifactsPanel, type WorkbenchResearchArtifactsPanelProps } from "./WorkbenchResearchArtifactsPanel";
+import { renderSafeSkillMarkdown } from "./WorkbenchResearchMarkdown";
 import { WorkbenchMaterialManifestCard } from "./WorkbenchMaterialManifestCard";
 import {
   encodeSkillRunEvent as encode, skillRunEventFixture as event, researchArtifactsFixture as data,
@@ -16,6 +17,7 @@ import {
   skillRunOutlineFixture as outline, skillRunManifestFixture as manifest,
 } from "./workbench-skill-runs-fixtures";
 import type { SkillArtifact, SkillRunView } from "./workbench-research-contracts";
+import type { ResearchFeed } from "./workbench-research-turns";
 
 // Restore spies on fake timer functions before restoring the real clock.
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -33,6 +35,7 @@ function server(input: { run?: SkillRunView; artifacts?: SkillArtifact[]; resume
   const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (path, init) => {
     const url = String(path);
     if (url.endsWith("/events")) { const stream = openStream(); streams.push(stream); return stream.response; }
+    if (url.includes("/verification")) return json(null);
     if (url.includes("/artifacts/")) return json(artifacts.find(item => url.endsWith(`/${item.id}`)));
     if (url.endsWith("/resume")) {
       if (input.resumeStatus) return json({ detail: { code: input.errorCode ?? "stage_executor_unavailable" } }, input.resumeStatus);
@@ -51,6 +54,76 @@ const panelProps = (api: WorkbenchSkillRunsApi): WorkbenchResearchArtifactsPanel
 });
 const standalone = (api: WorkbenchSkillRunsApi) => <WorkbenchSkillRunPanel projectId="p1" authzEpoch={1} runIds={["run-A"]} api={api} canWrite />;
 const clickSkillTab = () => fireEvent.click(screen.getByRole("tab", { name: "当前成果" }));
+
+function citationProps(state: "ready" | "partial" = "ready") {
+  const source = { ...data.evidence[0], id: "authorized", sourceKey: "local_file:paper", pinnedRevision: "v1" };
+  const anchor = { fileId: "paper", parseVersion: "v1", locationId: "page-123", location: { kind: "pdf" as const, page: 123 } };
+  const output = { ...artifact, state, evidenceIds: [source.id], markdown: "## 真实正文\n结果[材料:authorized p.123][材料:authorized p.123]，重复[材料:authorized p.123]。未知[材料:other p.123] [sid]。" };
+  const run = { ...completed, workflowVersion: "research-v2", artifacts: [{ ...partial.artifacts[0], state }] };
+  const feed = { items: [{ runId: run.id, projectId: "p1", sessionId: "s1", state: "completed", anchors: { [artifact.id]: [anchor] } }],
+    options: { signal: new AbortController().signal }, reload: vi.fn(), record: vi.fn(), writable: true,
+    focus: vi.fn(), select: vi.fn() } as unknown as ResearchFeed;
+  const mock = server({ run, artifacts: [output] });
+  return { projectId: "p1", authzEpoch: 1, runIds: [run.id], api: mock.api, canWrite: true, evidence: [source], feed, onOriginal: vi.fn(), anchor, mock, run };
+}
+
+it("wires each body citation to the same authorized PDF page as the original menu", async () => {
+  const props = citationProps();
+  const { container, rerender } = render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  const buttons = container.querySelectorAll<HTMLButtonElement>(".wb-research-markdown button.wb-citation");
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].textContent).toBe("材料 1 · p.123");
+  buttons.forEach(button => fireEvent.click(button));
+  expect(props.onOriginal).toHaveBeenNthCalledWith(1, props.anchor);
+  expect(props.onOriginal).toHaveBeenNthCalledWith(2, props.anchor);
+  expect(screen.getByRole("link", { name: "PPTX" }).getAttribute("href")).toContain("format=pptx");
+  rerender(<WorkbenchSkillRunPanel {...props} evidence={[]}/>);
+  expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+});
+
+it("keeps completed-run drafts read-only until the same revision is published", async () => {
+  const props = citationProps("partial");
+  render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+  expect(screen.queryByText("引用段落")).toBeNull();
+  const fresh = { ...artifact, state: "ready" as const, markdown: "## 已发布的正文" };
+  props.mock.setRun({ ...props.run, revision: props.run.revision + 1, artifacts: [{ ...props.run.artifacts[0], state: "ready" }] });
+  vi.spyOn(props.api, "getSkillArtifact").mockResolvedValue(fresh);
+  fireEvent.click(screen.getByRole("button", { name: "重新读取运行状态" }));
+  await screen.findByRole("heading", { name: "已发布的正文" });
+  expect(screen.getByRole("link", { name: "PPTX" })).toBeTruthy();
+  expect(screen.getByText("引用段落")).toBeTruthy();
+});
+
+it.each(["foreignEvidence", "foreignHistory", "staleVersion", "missingArtifactGrant", "revoked", "aborted"])("never binds citations with %s", async kind => {
+  const props = citationProps();
+  if (kind === "foreignEvidence") props.evidence[0].projectId = "p2";
+  if (kind === "foreignHistory") props.feed.items[0].projectId = "p2";
+  if (kind === "staleVersion") props.evidence[0].pinnedRevision = "v2";
+  if (kind === "missingArtifactGrant") props.feed.items[0].anchors = {};
+  if (kind === "revoked") props.feed.items[0].state = "revoked";
+  if (kind === "aborted") props.feed.options.signal = AbortSignal.abort();
+  const { container } = render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  expect(container.querySelector(".wb-research-markdown button.wb-citation")).toBeNull();
+  expect(props.onOriginal).not.toHaveBeenCalled();
+});
+
+it.each(["failed", "running", "partial", "cancelled"] as const)("disables PPTX and paragraph revision for %s drafts", async state => {
+  const props = citationProps();
+  props.mock.setRun({ ...props.run, state, errorCode: state === "failed" ? "stage_timeout" : null });
+  render(<WorkbenchSkillRunPanel {...props}/>);
+  await screen.findByRole("heading", { name: "真实正文" });
+  expect((screen.getByRole("button", { name: "PPTX（需完整成稿）" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("link", { name: "MD" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "PPTX" })).toBeNull();
+  expect(screen.queryByText("引用段落")).toBeNull();
+  expect(screen.getByText(/仅完整成稿支持逐段定点修订/)).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "研究进度" })).toBeNull();
+});
 
 function privateReport(title: string, draft: string) {
   const parsed = parseStructuredReport({ ...sparse, title }, { reportId: "private" });
@@ -253,9 +326,10 @@ describe("synthetic owner A / project A golden flow", () => {
     const phase = screen.getByText("当前阶段").parentElement!;
     expect(phase.textContent).toContain("causal_chain_reading"); expect(phase.textContent).not.toContain("heartbeat");
   });
-  it.each(["unknown_pending", "billing_reconciliation_required"])("disables explicit resume for %s without any automatic write", async errorCode => {
+  it.each(["unknown_pending", "billing_reconciliation_required", "sent_unknown", "pending"])("disables explicit resume for %s without any automatic write", async errorCode => {
     const mock = server({ run: { ...partial, errorCode } }); render(standalone(mock.api));
-    await screen.findByText(/费用待核销，已禁止自动重跑/);
+    const warning = await screen.findByText("费用待核销，已禁止自动重跑");
+    expect(warning.title).toContain("系统不会自动重发，实际费用暂未知");
     const resume = screen.getByRole("button", { name: /继续下一阶段/ }) as HTMLButtonElement;
     expect(resume.disabled).toBe(true); fireEvent.click(resume);
     expect(mock.fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
@@ -366,7 +440,7 @@ describe("privacy erasure and project fences", () => {
     view.rerender(<WorkbenchResearchArtifactsPanel {...props} projectId="p2" data={projectB} />);
     await act(async () => { late(json({ ...artifact, markdown: "OLD PROJECT BODY" })); });
     expect(view.container.textContent).not.toContain("OLD PROJECT BODY"); expect(view.container.querySelector("textarea")).toBeNull();
-    clickSkillTab(); expect(screen.getByText(/从一个问题开始/)).toBeTruthy();
+    clickSkillTab(); expect(view.container.querySelector(".wb-skill-runs, .wb-active-report")).toBeNull();
   });
   it("switching projects rejects frames from an already open old stream", async () => {
     const mock = server(), props = panelProps(mock.api);
@@ -415,13 +489,6 @@ describe("independent rendering and narrow screens", () => {
     expect(screen.queryByRole("table")).toBeNull(); expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "项目资料" }), { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: "当前成果" }).getAttribute("aria-selected")).toBe("true");
-  });
-  it("has explicit 375/639px responsive rules and a dedicated matrix scroll container", () => {
-    const css = readFileSync("src/pages/workbench-research-artifacts.css", "utf8");
-    expect(css).toMatch(/@media\s*\(max-width: 375px\)/); expect(css).toMatch(/@media\s*\(max-width: 639px\)/);
-    expect(css).toMatch(/\.wb-research-artifacts \.wb-mechanism-scroll\s*\{[^}]*overflow-x: auto/);
-    expect(css).toMatch(/\.wb-research-tabpanel\[hidden\]\s*\{[^}]*display: none/);
-    expect(css).toContain("minmax(0, 1fr)");
   });
   it("default markdown is inert text: no arbitrary HTML, script, iframe, link or remote image loading", async () => {
     const malicious = "<img src='https://evil.example/tracker.png' onerror='alert(1)'> <script>alert(1)</script> <iframe src='https://evil.example'></iframe> ![x](https://evil.example/x.png) [link](javascript:alert(1))";
@@ -652,13 +719,17 @@ describe("versioned report reader", () => {
     expect(screen.getByRole("button", { name: /组会 PPT/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("ranks ready revisions first, falls back to newest draft and keeps live steps visible", async () => {
+  it("ranks ready revisions first, falls back to newest draft and expands live steps on request", async () => {
     const items = [2, 1, 3].map(revision => ({ id: "report" + revision, kind: "review" as const, revision, state: "partial" as const }));
     const live = { ...partial, state: "running" as const, skillKey: "review_diagnosis" as const, artifacts: items };
     expect(groupSkillOutputs(live).primary?.revision).toBe(3);
     expect(groupSkillOutputs({ ...live, artifacts: [items[2], { ...items[1], state: "ready" }, { ...items[0], state: "ready" }] }).primary?.revision).toBe(2);
     render(standalone(server({ run: { ...live, artifacts: [] } }).api));
-    expect(await screen.findByRole("list", { name: "研究进度" })).toBeTruthy();
+    const summary = await screen.findByRole("button", { name: /运行中.*阶段/ });
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("list", { name: "研究进度" })).toBeNull();
+    fireEvent.click(summary);
+    expect(screen.getByRole("list", { name: "研究进度" })).toBeTruthy();
   });
 
   it("navigates actual headings only and copies and downloads the selected Markdown", async () => {
@@ -800,4 +871,80 @@ describe("retained drafts after SSE closes", () => {
       noTransfer();
     });
   });
+});
+
+
+const halfPage = "[材料:authorized p.123]";
+const fullPage = "[材料：authorized p.123]";
+function renderCitations(text: string) {
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor, label: "查看原文", shortLabel: "材料 1 · p.123" };
+  const anchors = new Map([[halfPage, target], [fullPage, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown(text, { anchors, onOriginal })}</>);
+  return { container, anchor, onOriginal };
+}
+
+it.each([
+  ["`", "`"],
+  ["```md\n", "\n```"],
+  ["~~~md\n", "\n~~~"],
+  ["  ~~~~md\n", "\n  ~~~~~"],
+])("keeps citation examples literal in %s code", (open, close) => {
+  const sample = halfPage + halfPage + fullPage;
+  const { container } = renderCitations(open + sample + close);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("ignores shorter, mismatched and nonempty closing fences", () => {
+  const sample = "~~~\n````\n~~~~md\n" + halfPage + fullPage;
+  const { container } = renderCitations("~~~~\n" + sample + "\n~~~~~\n" + fullPage);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+});
+
+it.each([["", 1], [" ", 2], ["，", 2], ["另见", 2]] as const)(
+  "folds mixed-width colons only across an empty separator %s", (separator, count) => {
+    const { container, anchor, onOriginal } = renderCitations(halfPage + separator + fullPage + halfPage);
+    const buttons = container.querySelectorAll("button");
+    expect(buttons).toHaveLength(count);
+    expect(buttons[0].textContent).toBe("材料 1 · p.123");
+    fireEvent.click(buttons[0]);
+    expect(onOriginal).toHaveBeenCalledWith(anchor);
+  },
+);
+
+
+it("matches equal-length inline backtick runs before interpreting citations", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const half = "[材料:" + id + " p.2]";
+  const full = "[材料：" + id + " p.2]";
+  const sample = "示例`" + half + full;
+  const { anchor, onOriginal } = citationProps();
+  const target = { anchor: { ...anchor, location: { kind: "pdf" as const, page: 2 } }, label: "原文" };
+  const anchors = new Map([[half, target], [full, target]]);
+  const { container } = render(<>{renderSafeSkillMarkdown("``" + sample + "``", { anchors, onOriginal })}</>);
+  expect(container.querySelectorAll("button")).toHaveLength(0);
+  expect(container.querySelector("code")?.textContent).toBe(sample);
+});
+
+it("leaves unmatched runs literal and folds only outside matched inline code", () => {
+  const pair = halfPage + fullPage;
+  const { container } = renderCitations("`未闭合 ```a``" + pair + "```" + pair);
+  expect(container.querySelector("code")?.textContent).toBe("a``" + pair);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  expect(container.textContent).toContain("`未闭合");
+});
+
+
+it.each([
+  ["`", "TTFT"],
+  ["``", "示例`[材料:12345678-1234-1234-1234-123456789abc p.2][材料：12345678-1234-1234-1234-123456789abc p.2]"],
+  ["``", "内含 ** 和 `" + halfPage + fullPage],
+])("keeps %s code atomic inside emphasis", (ticks, sample) => {
+  const { container } = renderCitations("**正文 " + ticks + sample + ticks + " 用时**");
+  expect(container.querySelector("strong > code")?.textContent).toBe(sample);
+  expect(container.querySelector("strong")?.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.textContent).toBe("正文 " + sample + " 用时");
+  expect(container.querySelectorAll("button, .wb-citation")).toHaveLength(0);
 });

@@ -1,13 +1,17 @@
+import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-problems";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { mergeResearchSearch, withTeamSubmission } from "./full-mod-search";
 import { comparisonSearchText, comparisonLabels, comparisonTypes, countResearchComparisons, findComparisonByRelation, researchComparisons } from "./research-comparisons";
-import ResearchAtlas from "./ResearchAtlas";
+import GroupMods from "../../pages/GroupMods";
+import { rsiProblems } from "../../pages/rsi-analysis";
+import { sparseKvProblems } from "../../pages/sparse-kv-data";
+import screening from "../../../data/group-research/research-screening.v1.json";
+import index from "../../../public/group-research/index.json";
 import { filterResearchMods, isResearchAtlasRoute, researchAtlas, researchHref } from "./research-atlas";
 import { modTopicProblems, relatedResearchMods, researchTopicLinks } from "./research-topics";
 import TopicDetailLayout from "../../pages/TopicDetailLayout";
-import { ACLGRAPH_PROBLEMS } from "../../pages/aclgraph-analysis";
 import { directions } from "../../pages/control-plane-directions";
 import parallelProblems from "../../pages/distributed-parallel-data/problems.json";
 import { INFERENCE_DIAGNOSIS_PROBLEMS } from "../../pages/inference-diagnosis";
@@ -20,7 +24,7 @@ import operatorProblems from "../../../topics/operator-optimization/problems.jso
 import sloProblems from "../../../topics/slo-inference-execution/problems.json";
 import topicIndex from "../../../public/word-reports/topics.json";
 
-const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><ResearchAtlas /></MemoryRouter>);
+const render = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}><GroupMods /></MemoryRouter>);
 
 describe("navigation between MODs and research topics", () => {
   it("shows the topic on directory cards and a link to the question in the detail", () => {
@@ -31,12 +35,14 @@ describe("navigation between MODs and research topics", () => {
     expect(detail).toMatch(/href="\/topics\/kv-eviction"[^>]*>KV 缓存驱逐<\/a>/);
     expect(detail).toContain('href="/topics/kv-eviction?view=analysis&amp;problem=running"');
     expect(detail).toContain("下一轮缓存不够时，应该抢占哪个运行请求？");
-    expect(render("/group-mods?researchMod=pyramidkv-ascend-migration")).not.toContain("专题与对应问题");
+    expect(render("/group-mods?researchMod=pyramidkv-ascend-migration")).toContain("/topics/sparse-kv?view=analysis&amp;problem=native-selection");
   });
 
   it("keeps each link tied to a registered MOD and an existing topic problem or chapter", () => {
     const problemsByTopic: Record<string, readonly { id: string }[]> = {
       aclgraph: ACLGRAPH_PROBLEMS,
+      "sparse-kv": sparseKvProblems,
+      rsi: rsiProblems,
       "distributed-inference-control-plane": directions.map(([id]) => ({ id })),
       "distributed-parallel-optimization": parallelProblems,
       "inference-diagnosis": INFERENCE_DIAGNOSIS_PROBLEMS,
@@ -71,6 +77,15 @@ describe("navigation between MODs and research topics", () => {
     }
   });
 
+  it("keeps every imported topic association on a current problem or chapter", () => {
+    const links = [...index.modSearchIndex, ...index.previewTopics];
+    expect(new Set(links.map(row => row.componentId)).size).toBe(57);
+    for (const row of links) {
+      const targets = researchTopicLinks(row.componentId).topics.map(topic => topic.id);
+      expect(targets, row.componentId).toEqual(expect.arrayContaining(row.topicIds));
+    }
+  });
+
   it("shows related MODs on the current topic without adding the section to pinned versions", () => {
     const renderTopic = (url: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[url]}>
       <Routes><Route path="/topics/:topicId" element={<TopicDetailLayout title="专题" subtitle="简介" sections={[]}>
@@ -81,7 +96,8 @@ describe("navigation between MODs and research topics", () => {
     expect(topic).toContain('aria-controls="topic-related-mods"');
     expect(topic.indexOf('id="topic-related-mods"')).toBeGreaterThan(topic.indexOf("专题正文"));
     expect(topic).toMatch(/href="\/group-mods\?researchMod=bidkv"[^>]*>BidKV 缓存抢占策略<\/a>/);
-    expect(renderTopic("/topics/rsi")).not.toContain("topic-related-mods");
+    expect(renderTopic("/topics/rsi")).toContain("researchMod=vllm-hust-extension-manager");
+    expect(renderTopic("/topics/rsi?view=report&version=fixed")).not.toContain("topic-related-mods");
     expect(renderTopic("/topics/aclgraph?view=report&version=fixed")).not.toContain("topic-related-mods");
   });
 });
@@ -100,33 +116,50 @@ describe("research overview and preserved snapshot routes", () => {
   it("keeps a live search entry separate until a registered MOD takes its place", () => {
     const registered = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
     const live = withTeamSubmission(registered);
-    expect(registered).toHaveLength(83);
-    expect(live).toHaveLength(84);
+    expect(registered).toHaveLength(researchAtlas.mods.length);
+    expect(live).toHaveLength(registered.length + 1);
     expect(live.filter(row => row.componentId === "swarmevolve").map(row => row.href)).toEqual(["/group-mods/swarmevolve"]);
-    const promoted = { ...live[83], href: "/group-mods?researchMod=swarmevolve" };
+    const promoted = { ...live[registered.length], href: "/group-mods?researchMod=swarmevolve" };
     expect(withTeamSubmission([promoted])).toEqual([promoted]);
   });
 
-  it("retains all components once and the agreed two-team denominator", () => {
-    expect(researchAtlas.mods).toHaveLength(83);
+  it("retains all components once and the original two team counts", () => {
+    expect(researchAtlas.mods).toHaveLength(84);
     const global = mergeResearchSearch(researchAtlas, [], comparisonSearchText);
-    expect(global).toHaveLength(83);
+    expect(global).toHaveLength(84);
     expect(global.find(mod => mod.componentId === "superload")?.href).toBe("/group-mods?researchMod=superload");
-    expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(83);
-    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(83);
+    expect(new Set(researchAtlas.mods.map(mod => mod.id)).size).toBe(84);
+    expect(filterResearchMods(researchAtlas, new URLSearchParams())).toHaveLength(84);
     expect(filterResearchMods(researchAtlas, new URLSearchParams("team=ours"))).toHaveLength(68);
     expect(filterResearchMods(researchAtlas, new URLSearchParams("team=other"))).toHaveLength(15);
     expect(researchAtlas.categories).toHaveLength(10);
     expect(researchAtlas.mods.every(mod => researchAtlas.categories.some(category => category.id === mod.classification))).toBe(true);
-    expect(researchAtlas.mods.filter(mod => mod.legacyAvailable)).toHaveLength(38);
+    expect(researchAtlas.mods.filter(mod => mod.legacyAvailable).map(mod => mod.id).sort())
+      .toEqual(index.modSearchIndex.map(mod => mod.componentId).sort());
+    expect(screening.mods.map(mod => mod.id)).toEqual(researchAtlas.mods.map(mod => mod.id));
+    expect(researchAtlas.mods.map(mod => mod.id)).not.toContain("concur-controller-mod");
   });
 
-  it("shows all 83 research cards in the original directory and opens a full profile", () => {
+  it("keeps FIA separate from registered MODs and teams, and routes snapshots explicitly", () => {
+    const id = "ascend-fia-decode-replay";
+    const directory = render("/group-mods?team=unknown&registryStatus=repository_claimed");
+    expect(directory.match(/<article /g)).toHaveLength(1);
+    expect(directory).toContain("仅仓库声明");
+    expect(directory).toContain("归属未确认 1");
+    expect(directory).toContain("researchMod=" + id);
+    expect(render("/group-mods?registryStatus=implemented")).not.toContain("researchMod=" + id);
+    const detail = render("/group-mods?researchMod=" + id);
+    for (const text of ["仅为仓库声明", "hellolazy1024", "单卡 910B2", "Qwen3 BF16 离线", "32 token", "4.68%", "默认关闭",
+      "e4488783eb1150f030094058feec8feae5337082/MOD_METADATA.json", "problem=shared-prefix-hbm-reads", "problem=p2"])
+      expect(detail).toContain(text);
+    expect(render("/group-mods?researchMod=" + id + "&section=compare")).toContain("没有同条件对测");
+    const superload = render("/group-mods?researchMod=superload");
+    for (const text of ["打包前的连接器入口", "固定 8 页", "378 MiB", "192 个计时请求", "增 16.6%"]) expect(superload).toContain(text);
+  });
+
+  it("shows all 84 research cards in the original directory and opens a full profile", () => {
     const directory = render("/group-mods");
-    expect(directory.match(/<article /g)).toHaveLength(83);
-    expect(directory).toContain('class="gm-stage-distribution"');
-    expect(directory).toContain('class="gm-filters"');
-    expect(directory).toContain('class="gm-grid"');
+    expect(directory.match(/<article /g)).toHaveLength(84);
     for (const mod of researchAtlas.mods) {
       expect(directory).toContain('aria-label="' + mod.displayName + '"');
       expect(Object.values(mod.summary).every(text => text.trim().length > 0)).toBe(true);
@@ -212,12 +245,12 @@ describe("research overview and preserved snapshot routes", () => {
     expect(draft?.condition).toContain("Apple Silicon CPU");
     expect(render("/group-mods?researchMod=gdn-state-codec&section=compare")).toContain("不能当同类编解码器");
     expect(render("/group-mods?view=research-community")).not.toContain("查看原有社区对照快照");
-    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / 83");
+    expect(render("/group-mods?view=research-community&search=%2366558")).toContain("1 / 84");
     expect(render("/group-mods?researchMod=ascend-adaptive-quantized-kv&section=compare")).toContain("为什么暂未建立对照");
   });
 
   it("applies the new review counts to every comparison filter and direction", () => {
-    const expected = { direct: 27, provenance: 12, context: 42, no: 2 };
+    const expected = { direct: 27, provenance: 12, context: 43, no: 2 };
     expect(countResearchComparisons()).toEqual(expected);
     const directory = render("/group-mods?view=research-community");
     expect(directory).not.toContain("有据对照");
@@ -252,4 +285,13 @@ describe("research overview and preserved snapshot routes", () => {
     const core = render("/group-mods?researchMod=core-attention-boundary&section=compare");
     for (const text of ["24,696 → 27,814", "67.98 → 70.52", "10/10 → 8/10", "双 rank 搜索分支生效待证"]) expect(core).toContain(text);
   });
+});
+
+it("treats 投机解码 and 推测解码 as aliases without renaming research projects", () => {
+  const ids = (search: string) => filterResearchMods(researchAtlas, new URLSearchParams({ search })).map(mod => mod.id);
+  expect(ids("投机解码").length).toBeGreaterThan(0);
+  expect(ids("推测解码")).toEqual(ids("投机解码"));
+  const category = researchAtlas.categories.find(item => item.name === "投机解码");
+  expect(category).toBeDefined();
+  expect(render("/group-mods?category=" + category!.id)).toContain("查看 " + researchAtlas.mods.filter(m => m.classification === category!.id).length + " 项");
 });

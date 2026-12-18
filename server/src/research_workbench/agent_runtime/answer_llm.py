@@ -7,19 +7,22 @@ A local fallback never resends a paid request or invents a zero-cost settlement.
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import json
 import logging
 import socket
 import sqlite3
+import ssl
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
 
+from ..logging import BILLING_SOURCES, OPENCODE_KEYS, PROVIDER_ID, USAGE_KEYS
 from ..retrieval.systemone_client import _install_log_guard
 from ..retrieval.transport_security import (
     SecretValue,
@@ -55,6 +58,7 @@ ERROR_CODES = frozenset(
         "missing_api_key",
         "usage_unreconciled",
         "non_go_billing_source",
+        "missing_go_billing_metadata",
         "empty_answer",
         "truncated_empty_answer",
     }
@@ -73,7 +77,18 @@ class AnswerLLMError(ValueError):
         delivery_state="sent_unknown",
         error_kind=None,
         usage=None,
+        transport_kind=None,
+        provably_unsent=False,
     ):
+        self.transportKind = (
+            transport_kind
+            if transport_kind in {"ConnectError", "ConnectTimeout", "ReadTimeout", "PoolTimeout"}
+            else None
+        )
+        self.provably_unsent = provably_unsent and self.transportKind in {
+            "ConnectError",
+            "ConnectTimeout",
+        }
         self.code = code if code in ERROR_CODES else "provider_unavailable"
         self.error_kind = error_kind if error_kind in ERROR_KINDS else self.code
         # Only validated scalar receipt fields, never raw HTTP/parser exceptions.
@@ -250,17 +265,92 @@ class _PublicTransport(httpx.AsyncHTTPTransport):
         return await super().handle_async_request(request)
 
 
+GO_SOURCES = ("go", "go-plus", "go-teams")
+
+
+@dataclass
+class _GoUsage:
+    # Usage frames are snapshots. Never splice a source or price onto newer counts.
+    snapshot: dict = field(default_factory=dict, repr=False)
+    count: int = 0
+    rejection: str | None = None
+    request_id: str | None = None
+
+    def observe(self, value):
+        self.count += 1
+        if not isinstance(value, dict):
+            self.snapshot = {}
+            raise AnswerLLMError("invalid_response")
+        if self.rejection or not value:
+            return
+        self.snapshot = value
+        info = value.get("opencode")
+        # Only an absent key may be filled in later. An explicit invalid
+        # source vetoes the entire stream, including any later Go snapshot.
+        if isinstance(info, dict) and "billing_source" in info:
+            self.rejection = _source_error(info["billing_source"])
+
+    def finalize(self):
+        if self.rejection:
+            raise AnswerLLMError(self.rejection)
+        return _usage(self.snapshot, require_go=True)
+
+    def diagnostics(self):
+        info = self.snapshot.get("opencode")
+        info = info if isinstance(info, dict) else {}
+        source = info.get("billing_source")
+        result = dict(
+            usage_chunk_count=self.count,
+            usage_keys=sorted(USAGE_KEYS.intersection(self.snapshot)),
+            opencode_keys=sorted(OPENCODE_KEYS.intersection(info)),
+            request_id=self.request_id,
+        )
+        if source not in (None, ""):
+            result["billing_source"] = (
+                source if isinstance(source, str) and source in BILLING_SOURCES else "other"
+            )
+        return result
+
+
+def _source_error(source):
+    if not isinstance(source, str) or not source.strip():
+        return "missing_go_billing_metadata"
+    return None if source in GO_SOURCES else "non_go_billing_source"
+
+
+def _cost_nusd(value):
+    try:
+        number = Decimal(str(value))
+    except (ValueError, DecimalException):
+        raise AnswerLLMError("invalid_response") from None
+    if not number.is_finite() or number < 0:
+        raise AnswerLLMError("invalid_response")
+    if number.is_zero():
+        return 0
+
+    # Shift the decimal point by nine places without context rounding.
+    # A nonzero signed-64-bit nUSD amount has 1..19 integer digits and
+    # only zeros after the shifted point. Never expand an unbounded exponent.
+    _, digits, exponent = number.as_tuple()
+    width = len(digits) + exponent + 9
+    if not 1 <= width <= 19 or any(digits[width:]):
+        raise AnswerLLMError("invalid_response")
+    cost = int("".join(map(str, digits[:width])).ljust(width, "0"))
+    if cost >= 2**63:
+        raise AnswerLLMError("invalid_response")
+    return cost
+
+
 def _usage(value, *, require_go=False):
     if value is None:
         return {}
     if not isinstance(value, dict):
         raise AnswerLLMError("invalid_response")
     opencode = value.get("opencode")
-    if require_go and (
-        not isinstance(opencode, dict)
-        or opencode.get("billing_source") not in ("go", "go-plus", "go-teams")
-    ):
-        raise AnswerLLMError("non_go_billing_source")
+    if require_go:
+        source = opencode.get("billing_source") if isinstance(opencode, dict) else None
+        if error := _source_error(source):
+            raise AnswerLLMError(error)
     inp, out = value.get("prompt_tokens"), value.get("completion_tokens")
     if any(type(n) is not int or not 0 <= n < 2**31 for n in (inp, out)):
         raise AnswerLLMError("invalid_response")
@@ -271,18 +361,7 @@ def _usage(value, *, require_go=False):
     cost = None
     # list_cost, not discounted cost or allowance, is the provider's authoritative billable usage.
     if isinstance(opencode, dict) and opencode.get("list_cost") is not None:
-        try:
-            number = Decimal(str(opencode["list_cost"])) * 1_000_000_000
-            if (
-                not number.is_finite()
-                or number < 0
-                or number != number.to_integral_value()
-                or number >= 2**63
-            ):
-                raise ValueError
-            cost = int(number)
-        except (ValueError, InvalidOperation):
-            raise AnswerLLMError("invalid_response") from None
+        cost = _cost_nusd(opencode["list_cost"])
     receipt = dict(input_tokens=inp, output_tokens=out, cached_tokens=cached, cost_nusd=cost)
     details = value.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
@@ -290,6 +369,30 @@ def _usage(value, *, require_go=False):
     if type(reasoning) is int and 0 <= reasoning <= out:
         receipt["reasoning_tokens"] = reasoning
     return receipt
+
+
+def _transient_tcp_error(exc):
+    if type(exc) not in {httpx.ConnectError, httpx.ConnectTimeout}:
+        return False
+    transient = type(exc) is httpx.ConnectTimeout
+    for _ in range(8):
+        exc = exc.__cause__ or exc.__context__
+        if exc is None:
+            return transient
+        if isinstance(exc, (ssl.SSLError, socket.gaierror, socket.herror, PermissionError)):
+            return False
+        if isinstance(exc, OSError):
+            if isinstance(exc, TimeoutError) and exc.errno is None:
+                continue
+            if exc.errno not in {
+                errno.ECONNREFUSED,
+                errno.ENETUNREACH,
+                errno.EHOSTUNREACH,
+                errno.ETIMEDOUT,
+            }:
+                return False
+            transient = True
+    return False
 
 
 class OpenAICompatibleAnswerLLMClient:
@@ -305,6 +408,8 @@ class OpenAICompatibleAnswerLLMClient:
                 trust_env=False,
                 retries=0,
             )
+            self._mock = isinstance(adapter, httpx.MockTransport)
+            self._single_send = self._mock or (transport is None and not self.config.proxy)
             self._http = httpx.AsyncClient(
                 transport=adapter,
                 cookies=no_cookie_jar(),
@@ -375,13 +480,32 @@ class OpenAICompatibleAnswerLLMClient:
             raise asyncio.CancelledError
         queue = asyncio.Queue(maxsize=4)
         receipt = {}
+        go = (
+            _GoUsage()
+            if urlsplit(self.config.base_url).hostname.rstrip(".") == "opencode.ai"
+            else None
+        )
         start = time.monotonic()
+
+        tcp = "idle"
+
+        async def trace(name, info):
+            nonlocal tcp
+            if tcp == "idle" and name == "connection.connect_tcp.started":
+                tcp = "connecting"
+            elif tcp == "connecting" and name == "connection.connect_tcp.failed":
+                tcp = "failed"
+            else:
+                # Includes successful connect, TLS, HTTP, proxy and replay.
+                tcp = "ineligible"
 
         async def produce():
             failure = None
             try:
                 async with asyncio.timeout(self.config.timeout_seconds):
-                    await self._produce(payload, queue, receipt, before_send=before_send)
+                    await self._produce(
+                        payload, queue, receipt, go, before_send=before_send, trace=trace
+                    )
             except AnswerLLMError as exc:
                 # A fresh exception drops parser/HTTP exception context and its
                 # raw request/response references before crossing the boundary.
@@ -392,13 +516,18 @@ class OpenAICompatibleAnswerLLMClient:
                     error_kind=exc.error_kind,
                 )
             except Exception as exc:
-                unsent = isinstance(
-                    exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                unsent = (
+                    self._single_send
+                    and tcp in {"connecting", "failed"}
+                    and "http_status" not in receipt
+                    and _transient_tcp_error(exc)
                 )
                 timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException))
                 failure = AnswerLLMError(
                     "timeout" if timeout else "provider_unavailable",
                     retryable=True,
+                    transport_kind=type(exc).__name__,
+                    provably_unsent=unsent,
                     delivery_state="not_sent" if unsent else "sent_unknown",
                     error_kind="timeout"
                     if timeout
@@ -407,6 +536,14 @@ class OpenAICompatibleAnswerLLMClient:
                     else "stream_error",
                 )
             finally:
+                if go is not None:
+                    # Preserve a definitive receipt on transport failure without
+                    # replacing the original failure with a secondary usage error.
+                    try:
+                        receipt.update(go.finalize())
+                    except AnswerLLMError as exc:
+                        if failure is None:
+                            failure = AnswerLLMError(exc.code)
                 receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
                 metadata = dict(
                     receipt,
@@ -417,10 +554,14 @@ class OpenAICompatibleAnswerLLMClient:
                 )
                 if failure is not None:
                     metadata.update(error_code=failure.code, error_kind=failure.error_kind)
+                if go is not None:
+                    metadata.update(go.diagnostics())
                 LOG.info("answer_llm_request", extra=metadata)
             if failure is not None:
                 failure.usage = AnswerLLMStreamChunk(**receipt)
                 await queue.put(failure)
+            else:
+                await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
 
         producer = asyncio.create_task(produce())
         cancellation = (
@@ -449,7 +590,7 @@ class OpenAICompatibleAnswerLLMClient:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _produce(self, payload, queue, receipt, *, before_send=None):
+    async def _produce(self, payload, queue, receipt, go, *, before_send=None, trace=None):
         start = time.monotonic()
 
         def check_deadline():
@@ -462,8 +603,7 @@ class OpenAICompatibleAnswerLLMClient:
             "Accept-Encoding": "identity",
             "User-Agent": "research-workbench/4.0",
         }
-        is_opencode = urlsplit(self.config.base_url).hostname.rstrip(".") == "opencode.ai"
-        if is_opencode:
+        if go is not None:
             # A fresh opaque identifier never exposes a private runtime session ID.
             headers["x-opencode-session"] = uuid4().hex
         if before_send is not None:
@@ -475,9 +615,19 @@ class OpenAICompatibleAnswerLLMClient:
                 # This callback runs in the actual producer, before transport entry.
                 raise AnswerLLMError("provider_unavailable", delivery_state="not_sent") from None
         async with self._http.stream(
-            "POST", self.config.base_url + "/chat/completions", json=payload, headers=headers
+            "POST",
+            self.config.base_url + "/chat/completions",
+            json=payload,
+            headers=headers,
+            extensions={"trace": trace},
         ) as response:
             check_deadline()
+            if go is not None:
+                for name in ("x-request-id", "request-id", "opencode-request-id"):
+                    candidate = response.headers.get(name, "")
+                    if PROVIDER_ID.fullmatch(candidate):
+                        go.request_id = candidate
+                        break
             status = response.status_code
             receipt["http_status"] = status
             if status != 200:
@@ -505,7 +655,7 @@ class OpenAICompatibleAnswerLLMClient:
             async def consume(data):
                 nonlocal finished
                 try:
-                    value = json.loads(data)
+                    value = json.loads(data, parse_float=Decimal)
                     if not isinstance(value, dict) or "error" in value:
                         raise ValueError
                     if value.get("model") not in {
@@ -515,7 +665,10 @@ class OpenAICompatibleAnswerLLMClient:
                     }:
                         raise ValueError
                     if value.get("usage") is not None:
-                        receipt.update(_usage(value["usage"], require_go=is_opencode))
+                        if go is None:
+                            receipt.update(_usage(value["usage"]))
+                        else:
+                            go.observe(value["usage"])
                     choices = value.get("choices", [])
                     if not isinstance(choices, list) or len(choices) > 1:
                         raise ValueError
@@ -526,9 +679,9 @@ class OpenAICompatibleAnswerLLMClient:
                             raise ValueError
                         text.encode("utf-8")
                         finish_reason = choice.get("finish_reason")
-                        if finish_reason is not None:
-                            if not isinstance(finish_reason, str):
-                                raise ValueError
+                        if finish_reason is not None and not isinstance(finish_reason, str):
+                            raise ValueError
+                        if finish_reason and finish_reason.strip():
                             if self.config.accept_json_completion and (
                                 receipt.get("finish_reason") == "length"
                                 or finish_reason.lower()
@@ -550,7 +703,14 @@ class OpenAICompatibleAnswerLLMClient:
                             await queue.put(AnswerLLMStreamChunk(text=text))
                 except AnswerLLMError:
                     raise
-                except (ValueError, TypeError, AttributeError, UnicodeError, RecursionError):
+                except (
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    UnicodeError,
+                    RecursionError,
+                    DecimalException,
+                ):
                     raise AnswerLLMError("invalid_response") from None
 
             async for chunk in iterator:
@@ -579,10 +739,6 @@ class OpenAICompatibleAnswerLLMClient:
                     if data == b"[DONE]":
                         if not finished:
                             raise AnswerLLMError("invalid_response")
-                        # A definitive receipt is shared with optional consumers.
-                        # The answer generator validates body text after settlement.
-                        receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
-                        await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
                         return
                     await consume(data)
                 if len(buf) > self.config.max_line_bytes:
@@ -592,8 +748,14 @@ class OpenAICompatibleAnswerLLMClient:
                 await consume(buf)
                 if not finished:
                     raise AnswerLLMError("invalid_response")
-                receipt["elapsed_ms"] = int((time.monotonic() - start) * 1000)
-                await queue.put(AnswerLLMStreamChunk(done=True, **receipt))
+                return
+            # Without [DONE], only a recognized terminal reason and a clean
+            # line boundary can distinguish completion from a truncated stream.
+            if (
+                go is not None
+                and receipt.get("finish_reason") in FINISH_REASONS
+                and not buf.strip()
+            ):
                 return
             raise AnswerLLMError("provider_unavailable", retryable=True, error_kind="stream_error")
 

@@ -60,16 +60,17 @@ describe("research questions in the current MOD directory", () => {
 describe("live SwarmEvolve submission", () => {
   it("keeps the atlas denominator separate and restores the filtered directory", () => {
     const router = open("/group-mods");
-    expect(screen.getByText(/83 \/ 83 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
+    expect(screen.getByText(/84 \/ 84 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
     const search = screen.getByRole("textbox", { name: "检索 MOD" });
     fireEvent.change(search, { target: { value: "Ｓｗａｒｍ nonmatching" } });
     expect(screen.queryByRole("link", { name: "SwarmEvolve" })).toBeNull();
     fireEvent.change(search, { target: { value: "Ｓｗａｒｍ Decode" } });
-    expect(screen.getByText(/0 \/ 83 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
+    expect(screen.getByText(/0 \/ 84 项 MOD 与支撑组件 · 另有 1 个组内提交/)).toBeTruthy();
     expect(screen.queryByText(/当前条件没有匹配/)).toBeNull();
     const before = router.state.location.search;
     fireEvent.click(screen.getByRole("link", { name: "SwarmEvolve" }));
     expect(router.state.location.pathname).toBe("/group-mods/swarmevolve");
+    expect(screen.getByRole("link", { name: /Bonus 样例与性能/ }).getAttribute("href")).toBe("https://vllm-hust.sage.org.ai/bonus.html#swarmevolve");
     expect(screen.getByRole("heading", { name: "SwarmEvolve", level: 1 })).toBeTruthy();
     expect(screen.getByText(/dev12\+speed2/)).toBeTruthy();
     expect(document.querySelector("[data-public-reader-version]")).toBeNull();
@@ -81,7 +82,7 @@ describe("live SwarmEvolve submission", () => {
   it("honours legacy Decode, runtime and text filters", () => {
     open("/group-mods?stage=decode&kind=runtime_mod&q=rollout");
     expect(screen.getByRole("link", { name: "SwarmEvolve" })).toBeTruthy();
-    expect(screen.getByText(/暂归循环生成（Decode）/)).toBeTruthy();
+    expect(screen.getByText(/官网归类为循环生成（Decode）/)).toBeTruthy();
   });
 
   it.each(["stage=prefill", "kind=tool_mod", "team=other", "registryStatus=implemented", "comparison=direct", "category=投机解码"])("does not misclassify the submission under %s", filter => {

@@ -43,7 +43,7 @@ SAFE_ERROR_MESSAGES = {
     "rate_limited": "Please wait before trying again.",
     "provider_unavailable": "The model provider is unavailable.",
     "answer_timeout": "The answer generation timed out.",
-    "answer_stream_interrupted": "The answer stream was interrupted.",
+    "answer_stream_interrupted": "本轮连接或执行已中断，请重新提问；已发送请求的费用若未核清，将继续保留待核对，不会自动重发。",
     "answer_invalid_response": "The answer service returned an invalid response.",
     "answer_empty": "The answer service returned no usable text.",
     "tool_failed": "The tool could not complete the operation.",
@@ -129,16 +129,37 @@ LIFECYCLE_EVENTS = frozenset(
         "stream_handshake_rejected",
         "stream_handshake_accepted",
         "turn_started",
+        "executor_ready",
+        "first_token",
         "disconnect",
         "grace_expired",
         "terminal_settlement",
     }
 )
 LIFECYCLE_REASONS = frozenset(SAFE_ERROR_MESSAGES) | {"csrf_rejected", "origin_mismatch"}
+LIFECYCLE_TIMINGS = (
+    "auth_ms",
+    "state_read_ms",
+    "lock_wait_ms",
+    "reconcile_ms",
+    "lease_tx_ms",
+    "handshake_total_ms",
+    "executor_ready_ms",
+    "first_token_ms",
+)
 
 
 def _lifecycle_payload(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     if not isinstance(event, str) or event not in LIFECYCLE_EVENTS:
         return
@@ -166,28 +187,50 @@ def _lifecycle_payload(
         data["status"] = status
     if type(duration_ms) in (int, float) and math.isfinite(duration_ms) and duration_ms >= 0:
         data["duration_ms"] = round(duration_ms, 3)
+    if isinstance(timings, dict):
+        for key in LIFECYCLE_TIMINGS:
+            value = timings.get(key)
+            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+                data[key] = round(value, 3)
+    if isinstance(executor_kind, str) and executor_kind in {"python", "sage"}:
+        data["executor_kind"] = executor_kind
     return data
 
 
 def observe_lifecycle(
-    event, *, at, turn_id=None, request_id=None, reason=None, status=None, duration_ms=None
+    event,
+    *,
+    at,
+    turn_id=None,
+    request_id=None,
+    reason=None,
+    status=None,
+    duration_ms=None,
+    timings=None,
+    executor_kind=None,
 ):
     """Closed schema: never accept request objects, arbitrary fields or exception text.
 
     Callers may supply a turn identity only after verifying its owner. Request
     identities are generated on the server, never copied from HTTP headers.
     """
-    data = _lifecycle_payload(
-        event,
-        at=at,
-        turn_id=turn_id,
-        request_id=request_id,
-        reason=reason,
-        status=status,
-        duration_ms=duration_ms,
-    )
-    if data is not None:
-        LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    try:
+        data = _lifecycle_payload(
+            event,
+            at=at,
+            turn_id=turn_id,
+            request_id=request_id,
+            reason=reason,
+            status=status,
+            duration_ms=duration_ms,
+            timings=timings,
+            executor_kind=executor_kind,
+        )
+        if data is not None:
+            LIFECYCLE_LOG.info("agent_lifecycle %s", json_line(data))
+    except Exception:
+        # Observation must never change business results or cancellation semantics.
+        pass
 
 
 class LifecycleFormatter(logging.Formatter):
@@ -201,6 +244,7 @@ class LifecycleFormatter(logging.Formatter):
             safe = _lifecycle_payload(
                 data.get("event"),
                 at=datetime.fromisoformat(data["at"]).timestamp(),
+                timings={key: data.get(key) for key in LIFECYCLE_TIMINGS},
                 **{
                     key: data.get(key)
                     for key in (
@@ -209,12 +253,13 @@ class LifecycleFormatter(logging.Formatter):
                         "reason",
                         "status",
                         "duration_ms",
+                        "executor_kind",
                     )
                 },
             )
             if safe is not None:
                 return "agent_lifecycle " + json_line(safe)
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        except Exception:
             pass
         # No message interpolation or traceback formatting on any error path.
         return "agent_lifecycle internal_error"
@@ -948,6 +993,8 @@ class TurnRuntimeState:
     retained_source_ids: set[str] = field(default_factory=set)
     references: list[dict] = field(default_factory=list)
     public_sources: dict[str, dict] = field(default_factory=dict)
+    execution_began: float | None = None
+    first_token_observed: bool = False
 
 
 class StreamHandle(NamedTuple):
@@ -1092,8 +1139,25 @@ class CancellableSSEResponse(Response):
 
                 from contextlib import aclosing
 
+                if state.execution_began is None:
+                    state.execution_began = monotonic()
+
+                def ready(elapsed_ms):
+                    observe_lifecycle(
+                        "executor_ready",
+                        at=service.clock(),
+                        turn_id=state.turn_id,
+                        executor_kind=runtime.adapter.config.executor,
+                        timings={"executor_ready_ms": elapsed_ms},
+                    )
+
                 async with aclosing(journal()) as records:
-                    await runtime.adapter.run(None, deliver, frames=records)
+
+                    async def native(send):
+                        async for frame in records:
+                            await send(frame)
+
+                    await runtime.adapter.run(native, deliver, frames=records, on_ready=ready)
 
             async def transport(frame):
                 if abort.is_set() or state.revoked_event.is_set() or handle.superseded.is_set():
@@ -1352,11 +1416,23 @@ class StreamCoordinator:
         # above prevents any subsequent connection from reviving this execution.
         return cancel, grace_expired
 
-    async def connect(self, state, *, auth_session_hash, last_event_id=None):
+    async def connect(self, state, *, auth_session_hash, last_event_id=None, timings=None):
         service = self.service
-        async with state.lock:
-            await self._reconcile_locked(state)
+        began = monotonic()
+        try:
+            await state.lock.acquire()
+        finally:
+            if timings is not None:
+                timings["lock_wait_ms"] = (monotonic() - began) * 1000
+        try:
+            began = monotonic()
+            try:
+                await self._reconcile_locked(state)
+            finally:
+                if timings is not None:
+                    timings["reconcile_ms"] = (monotonic() - began) * 1000
             connection_id = str(uuid4())
+            began = monotonic()
             try:
                 if getattr(state, "local_context_turn", False):
                     from .context_work import context_work
@@ -1391,6 +1467,10 @@ class StreamCoordinator:
                         ):
                             task.cancel()
                 raise
+            finally:
+                if timings is not None:
+                    # Includes worker admission, replay validation and lease/metadata IO.
+                    timings["lease_tx_ms"] = (monotonic() - began) * 1000
             # Expired leases are retained as durable fence high-water marks.
             fence = lease["fence"]
             state.superseded_event.set()
@@ -1419,6 +1499,8 @@ class StreamCoordinator:
                 auth_session_hash,
                 superseded,
             )
+        finally:
+            state.lock.release()
 
     def _prepare_connection(self, state, auth_session_hash, last_event_id, connection_id):
         service = self.service
@@ -1501,13 +1583,11 @@ class StreamCoordinator:
         last_ping = monotonic()
 
         async def read(function):
-            if getattr(state, "local_context_turn", False):
-                from .context_work import context_work
+            from .context_work import context_work
 
-                return await context_work(
-                    service, state, function, content=False, cancellable=False
-                )
-            return function(service, state)
+            # Polling and frame authorization touch the same stores as progress
+            # writes. Ordinary text streams must not stall every other request.
+            return await context_work(service, state, function, content=False, cancellable=False)
 
         def authorized(worker, snapshot, *, renew=False):
             worker.authorize_state(snapshot, write=True)
@@ -1515,17 +1595,32 @@ class StreamCoordinator:
                 snapshot, connection_id, fence, renew=renew
             )
 
+        def private_read(worker, snapshot):
+            with worker.kb_store.connection(snapshot.owner_user_id) as db:
+                private = db.execute(
+                    "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
+                ).fetchone()
+                return private[0] if private else None, worker.streams.metadata_high(
+                    db, snapshot.turn_id
+                )
+
         try:
             while not superseded.is_set():
+                # Settlement may commit the private state before appending its
+                # terminal event. Sample the producer before this poll's reads.
+                settling = state.task and not state.task.done()
 
                 def page_read(worker, snapshot):
                     if not authorized(worker, snapshot, renew=True):
                         return None
-                    return worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    page = worker.journal.page(snapshot.owner_user_id, snapshot.turn_id, after)
+                    private, high = private_read(worker, snapshot)
+                    return page, private, high
 
-                page = await read(page_read)
-                if page is None or state.revoked_event.is_set() or superseded.is_set():
+                poll = await read(page_read)
+                if poll is None or state.revoked_event.is_set() or superseded.is_set():
                     return
+                page, private, high = poll
                 # The full window was authorized before headers. Recheck bounds
                 # and gaps here; frame() reauthorizes the actual content at yield.
                 for event in page:
@@ -1535,13 +1630,25 @@ class StreamCoordinator:
                         return
 
                     def frame_read(worker, snapshot):
+                        validation = worker.kb_store.validation_fence(snapshot.owner_user_id)
+                        revision = validation.snapshot()
                         if not authorized(worker, snapshot):
-                            return None
-                        return worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event)
+                            return validation, revision, None
+                        return (
+                            validation,
+                            revision,
+                            worker.journal.frame(snapshot.owner_user_id, snapshot.turn_id, event),
+                        )
 
-                    frame = await read(frame_read)
-                    if frame is None or superseded.is_set() or state.revoked_event.is_set():
-                        return
+                    while True:
+                        validation, revision, frame = await read(frame_read)
+                        if frame is None or superseded.is_set() or state.revoked_event.is_set():
+                            return
+                        # A writer may commit after the worker's source check
+                        # but before this task resumes. Revalidate off-loop;
+                        # never deliver that stale authorization result.
+                        if validation.unchanged(revision):
+                            break
                     after = event["seq"]
                     yield frame
                     if event["event_type"] == "turn.completed":
@@ -1556,20 +1663,9 @@ class StreamCoordinator:
                     last_ping = monotonic()
                     yield b": ping\n\n"
 
-                def private_read(worker, snapshot):
-                    with worker.kb_store.connection(snapshot.owner_user_id) as db:
-                        private = db.execute(
-                            "SELECT state FROM agent_turns WHERE turn_id=?", (snapshot.turn_id,)
-                        ).fetchone()
-                        return private[0] if private else None, worker.streams.metadata_high(
-                            db, snapshot.turn_id
-                        )
-
-                # Settlement commits terminal state before it appends turn.completed.
-                # Sample the producer *before* the read so a concurrent append
-                # cannot be mistaken for an exhausted replay.
-                settling = hasattr(service, "interactive") and state.task and not state.task.done()
-                private, high = await read(private_read)
+                # Page and terminal metadata share one thread-owned private
+                # pool. This metadata only decides EOF; each frame still gets
+                # its own live authorization/provenance check above.
                 if settling and private in TERMINAL_STATES and high <= after:
                     await asyncio.wait((state.task,), timeout=self.tick)
                     continue
@@ -1578,8 +1674,11 @@ class StreamCoordinator:
                 if state.terminal and not page:
                     # A terminal event may have been appended while a heartbeat
                     # yield was suspended. Re-read before deciding to close.
-                    if high <= after:
-                        return
+                    if private in TERMINAL_STATES and high <= after:
+                        settling = state.task and not state.task.done()
+                        private, high = await read(private_read)
+                        if private in TERMINAL_STATES and high <= after and not settling:
+                            return
                     continue
                 # A takeover/revocation wakes the old iterator without waiting for
                 # the heartbeat. Short ticks also support an externally moved clock.

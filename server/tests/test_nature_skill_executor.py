@@ -33,6 +33,7 @@ from research_workbench.agent_skills.nature_skill_prompts import (
 )
 from research_workbench.agent_skills.workflow_runner import StageInput
 from research_workbench.agent_skills.workflow_specs import WORKFLOWS
+from research_workbench.agent_storage.read_fence import _FencedConnection
 from research_workbench.research_contracts import CancelSkillRun, CreateSkillRun
 from research_workbench.site_budget import SiteBudget, SiteBudgetConfig
 
@@ -139,6 +140,7 @@ class GoMock:
         self.configs = []
 
     async def handle(self, request):
+        await request.extensions["trace"]("connection.connect_tcp.started", {})
         assert request.url == "https://opencode.ai/inference/go/openai/v1/chat/completions"
         payload = json.loads(request.content)
         key = payload["messages"][0]["content"].split("当前阶段：")[1].splitlines()[0]
@@ -305,10 +307,66 @@ def test_provably_unsent_timeout_partial_resume_skips_completed_stage(runs, env,
     ]
 
 
+@pytest.mark.parametrize("source", ["", None, "   ", False, 1, [], {}])
+def test_invalid_source_before_go_holds_budget(runs, env, go, source):
+    def fail(key):
+        result = response(body(key))
+        bad = json.dumps({"usage": {"opencode": {"billing_source": source}}}).encode()
+        raw = b"data: " + bad + b'\n\ndata: {"usage":{}}\n\n' + result.content
+        return httpx.Response(200, headers=result.headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+@pytest.mark.parametrize("single", [True, False])
 @pytest.mark.parametrize(
-    "failure", ["disconnect", "read_timeout", "no_usage", "no_cost", "wrong_billing"]
+    "price",
+    [
+        b"-1e-400",
+        b'"-1e-9999999"',
+        b'"1e-9999999"',
+        b'"0.000000001000000000000000000000000000000001"',
+    ],
 )
-def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure):
+def test_inexact_cost_holds_budget(runs, env, go, single, price):
+    def fail(key):
+        result = response(body(key), single=single)
+        raw = result.content.replace(b'"0.000001234"', price)
+        headers = {"content-type": result.headers["content-type"]}
+        return httpx.Response(200, headers=headers, content=raw)
+
+    assert_frozen_billing(runs, env, go, fail)
+
+
+def assert_frozen_billing(runs, env, go, fail):
+    runs.runner.executor.verification = True
+    go.failure = fail
+    initial, _ = wf.create(runs)
+    final = wf.get(runs, initial).json()
+    assert final["errorCode"] == "billing_unknown" and not final["artifacts"]
+    assert len(go.calls) == 1
+    assert attempts(runs)[0]["billing_state"] == "unknown_pending"
+    assert calls(runs)[0]["state"] == "sent_unknown"
+    assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "disconnect",
+        "read_timeout",
+        "no_usage",
+        "no_cost",
+        "wrong_billing",
+        "missing_source",
+        "empty_usage",
+        "conflict",
+    ],
+)
+@pytest.mark.parametrize("verification", [False, True])
+def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure, verification):
+    runs.runner.executor.verification = verification
+
     def fail(key):
         if failure == "disconnect":
             raise httpx.RemoteProtocolError(PRIVATE + SECRET)
@@ -317,11 +375,17 @@ def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure)
         if failure == "no_usage":
             return response(body(key), usage=False)
         result = response(body(key))
-        raw = (
-            result.content.replace(b'"list_cost": "0.000001234"', b'"list_cost": null')
-            if failure == "no_cost"
-            else result.content.replace(b'"billing_source": "go"', b'"billing_source": "other"')
-        )
+        raw = result.content
+        if failure == "no_cost":
+            raw = raw.replace(b'"list_cost": "0.000001234"', b'"list_cost": null')
+        elif failure == "missing_source":
+            raw = raw.replace(b'"billing_source": "go"', b'"billing_source": null')
+        elif failure == "empty_usage":
+            raw = b'data: {"usage":{}}\n\n' + response(body(key), usage=False).content
+        elif failure == "conflict":
+            raw = b'data: {"usage":{"opencode":{"billing_source":"balance"}}}\n\n' + raw
+        else:
+            raw = raw.replace(b'"billing_source": "go"', b'"billing_source": "balance"')
         return httpx.Response(200, headers=result.headers, content=raw)
 
     go.failure = fail
@@ -329,6 +393,10 @@ def test_uncertain_delivery_never_retries_and_resume_409(runs, env, go, failure)
     final = wf.get(runs, initial).json()
     assert final["state"] in {"failed", "partial"} and final["artifacts"] == []
     assert len(go.calls) == 1
+    if failure in {"wrong_billing", "missing_source", "empty_usage", "conflict", "no_usage"}:
+        assert final["errorCode"] == (
+            "billing_unknown" if verification else "billing_reconciliation_required"
+        )
     assert attempts(runs)[0]["billing_state"] == "unknown_pending"
     assert calls(runs)[0]["state"] == "sent_unknown"
     assert env.control.site_budget.summary()["reserved"]["cost_nusd"] > 0
@@ -486,7 +554,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
         except RuntimeError:
             return False
 
-    class Traced(sqlite3.Connection):
+    class Traced(_FencedConnection):
         def executemany(self, *args, **kwargs):
             counts["executemany"] += int(on_loop())
             return super().executemany(*args, **kwargs)
@@ -497,7 +565,7 @@ def test_async_real_executor_endpoints_sqlite_connect_execute_zero(runs, env, go
 
     def connect(*args, **kwargs):
         counts["connect"] += int(on_loop())
-        kwargs.setdefault("factory", Traced)
+        kwargs["factory"] = Traced
         return original(*args, **kwargs)
 
     with env.kb.connection(OWNER) as db:
@@ -1184,16 +1252,16 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
 
     defaults = AnswerLLMConfig()
     assert (defaults.max_tokens, defaults.timeout_s) == (2048, 45)
-    assert request_budget_seconds() == 465
+    assert request_budget_seconds() == 690
     assert sum(map(len, WORKFLOWS.values())) == 10
-    assert max(sum(s.timeoutSeconds for s in stages) for stages in WORKFLOWS.values()) == 435
+    assert max(sum(s.timeoutSeconds for s in stages) for stages in WORKFLOWS.values()) == 660
     monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16385")
     with pytest.raises(ValueError):
         workflow("paper_reading", "v1")
     monkeypatch.delenv("NATURE_SKILL_MAX_OUTPUT_TOKENS")
     for stages in WORKFLOWS.values():
         for stage in stages:
-            assert (stage.max_output_tokens, stage.timeoutSeconds) == (8192, 145)
+            assert (stage.max_output_tokens, stage.timeoutSeconds) == (12288, 220)
     if override:
         monkeypatch.setenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "6200")
         monkeypatch.setenv("NATURE_SKILL_INGEST_EVIDENCE_MAX_OUTPUT_TOKENS", "4608")
@@ -1224,7 +1292,7 @@ def test_nature_budget_config_and_admission(runs, env, go, monkeypatch, override
     initial, _ = wf.create(runs)
     assert wf.get(runs, initial).json()["state"] == "completed"
     assert [x["max_tokens"] for x in go.payloads] == (
-        [4608, 6200, 6200] if override else [8192] * 3
+        [4608, 6200, 6200] if override else [12288] * 3
     )
     if override:
         assert all(110 < c.timeout_s < 125 for c in go.configs)

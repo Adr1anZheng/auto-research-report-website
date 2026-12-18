@@ -192,7 +192,7 @@ export interface ResearchDraftQuota {
   resetsAt: string; remainingDaily: number; remainingActive: number; timezone: "Asia/Shanghai";
 }
 export type ResearchDraftStatus = "pending_confirmation" | "confirming" | "confirmed" | "rejected" | "expired" | "deleted";
-export type ResearchProgressPhase = "queued" | "searching" | "synthesizing" | "supplementing" | "reviewing" | "revising" | "rendering" | "ready" | "archived" | "failed" | "deleted";
+export type ResearchProgressPhase = "queued" | "processing" | "planning" | "analyzing" | "archiving" | "searching" | "synthesizing" | "supplementing" | "reviewing" | "revising" | "rendering" | "ready" | "archived" | "failed" | "deleted";
 export interface ResearchDraft {
   callId: string; sessionId: string; turnId: string; toolName: "research_query"; createdAt: number;
   projectId: string; query: string; days: ResearchDays; draft: { projectId: string; query: string; days: ResearchDays };
@@ -292,7 +292,7 @@ export interface DeriveSubResearchPayload { projectId?: string; queryDraft: stri
 export interface NotesChangedEvent { action: "upsert" | "delete"; reportId?: string; projectId?: string; noteId?: string; externalNoteId?: string; }
 export interface WorkbenchReportPanelAgentProps {
   enabled: boolean; projectId?: string; memberRole?: AgentRole; notesApi?: NotesClientLike;
-  defaultStructured?: boolean;
+  defaultStructured?: boolean; askDisabled?: boolean;
   activeTab?: ReportPanelTab; activeSectionId?: string; onTabChange?: (tab: ReportPanelTab) => void;
   onSelectSection?: (reference: StructuredReferenceChip) => void;
   onAskAgentAboutSection?: (payload: AskAgentSectionPayload) => void;

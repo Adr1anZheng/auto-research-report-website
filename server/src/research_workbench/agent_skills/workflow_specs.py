@@ -20,11 +20,12 @@ class StageSpec:
     maxBoundedLoops: int
     billable: bool
     max_output_tokens: int
+    turn: str = ""
 
 
 def _stages(*pairs):
     return tuple(
-        StageSpec(key, index, 145.0, 20_000, kind, 1, True, 8192)
+        StageSpec(key, index, 220.0, 20_000, kind, 1, True, 12288)
         for index, (key, kind) in enumerate(pairs, start=1)
     )
 
@@ -52,17 +53,24 @@ WORKFLOWS = {
 
 
 def request_budget_seconds():
-    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "465"))
+    # Three 220s stages plus 30s for admission, storage and lease transitions.
+    # Supplementary reads use the runner's existing bounded continuation path.
+    return float(os.getenv("NATURE_SKILL_REQUEST_BUDGET_S", "690"))
 
 
-def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
-    if version != WORKFLOW_VERSION or skill not in WORKFLOWS:
-        raise ValueError("unsupported_workflow")
-    if request_budget is None:
-        request_budget = request_budget_seconds()
+def output_cap():
     cap = int(os.getenv("NATURE_SKILL_MAX_OUTPUT_TOKENS", "16384"))
     if not 64 <= cap <= 16384:
         raise ValueError("invalid Nature token cap")
+    return cap
+
+
+def workflow(skill, version, *, timeouts=None, request_budget=None, persist_margin=5.0):
+    if version not in (WORKFLOW_VERSION, "research-v2") or skill not in WORKFLOWS:
+        raise ValueError("unsupported_workflow")
+    if request_budget is None:
+        request_budget = request_budget_seconds()
+    cap = output_cap()
     if not 1 <= persist_margin < request_budget <= 3600:
         raise ValueError("invalid workflow request budget")
     stages = []
