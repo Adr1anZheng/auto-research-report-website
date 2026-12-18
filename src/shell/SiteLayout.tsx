@@ -48,6 +48,15 @@ function getInitialTheme(): "light" | "dark" {
 
 const searchShortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 
+function WorkstationLink() {
+  return (
+    <a className="site-workstation" href="https://ws.sage.org.ai/" target="_blank" rel="noopener noreferrer"
+      aria-label="AI 工作站（在新标签页打开）">
+      AI 工作站 <ArrowUpRight size={14} aria-hidden />
+    </a>
+  );
+}
+
 export default function SiteLayout({
   catalog,
   days,
@@ -235,6 +244,7 @@ export default function SiteLayout({
               <Search size={15} aria-hidden />
               研究查询
             </NavLink>
+            <WorkstationLink />
             <NavLink to="/contributors">
               <Users size={15} aria-hidden />
               贡献者
@@ -299,6 +309,7 @@ export default function SiteLayout({
               <Search size={16} aria-hidden />
               研究查询
             </NavLink>
+            <WorkstationLink />
             <NavLink to="/contributors">
               <Users size={16} aria-hidden />
               贡献者

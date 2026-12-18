@@ -27,6 +27,22 @@ afterEach(() => {
   vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks();
 });
 
+it.each(["public", "enabled"])("links both navigation menus to the external workstation in %s mode", async mode => {
+  vi.stubEnv("VITE_WORKBENCH_MODE", mode);
+  show();
+  const header = within(screen.getByRole("banner"));
+  if (mode === "enabled") await header.findByRole("link", { name: "登录" });
+  fireEvent.click(header.getByRole("button", { name: "展开导航菜单" }));
+  for (const name of ["主导航", "移动端主导航"]) {
+    const nav = within(header.getByRole("navigation", { name }));
+    const link = nav.getByRole("link", { name: /AI 工作站/ });
+    expect(link.getAttribute("href")).toBe("https://ws.sage.org.ai/");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(nav.getByRole("link", { name: "研究查询" }).getAttribute("href")).toBe("/research");
+  }
+});
+
 describe.each(["light", "dark"])("public mirror banner in %s theme", theme => {
   it.each(["public", ""])("shows the exact archive notice without requests in public mode %j", async mode => {
     vi.stubEnv("VITE_WORKBENCH_MODE", mode);
