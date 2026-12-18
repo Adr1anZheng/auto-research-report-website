@@ -165,7 +165,7 @@ export default function WorkbenchAgentConversation(props: WorkbenchAgentConversa
           ? () => props.onRetryUncertainTurn(failure.sessionId!) : undefined}
         onDismiss={failure.inspected && (failure.operationKind !== "turn" || !streaming) ? () => props.onDismissFailure?.(failure) : undefined}
         onRetrySupersede={failure.operationKind === "research_supersede" ? () => props.onRetrySupersede(failure) : undefined} />)}
-      {state.researchCardsLoading && <LoadingSkeleton layout="inline" label="正在读取研究任务…" />}{state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
+      {state.researchCardsError && <p role="alert">{state.researchCardsError}</p>}
       {state.researchCards.map(card => card.status === "pending_confirmation" ? <ResearchConfirmCard key={`${card.callId}:${card.draftVersion}`} card={card} projects={state.projects} standalone={standalone} memberRole={props.memberRole}
         disabled={props.disabled || Object.values(state.pendingFailures).some(failure => failure.operationKind === "research_supersede" || (failure.callId === card.callId && failure.category === "status_unknown"))} busy={props.busy} usage={state.usage} onStart={input => props.onStartResearch(input, card)} onPrepare={input => props.onPrepareResearch(input, card)} onConfirm={input => props.onConfirmResearch(card, input)} onCancel={() => props.onRejectResearch(card)} />
         : <ResearchProgressCard key={card.callId} card={card} onOpenReport={props.onOpenReport} onRefresh={() => props.onRefreshResearch(card.callId)} />)}
